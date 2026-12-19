@@ -153,9 +153,14 @@ public final class PadLANServer {
     @ObservationIgnored private var pendingLiveViewStartTask: Task<Void, Never>?
     @ObservationIgnored private var pendingLiveViewStartSessionID: UUID?
     @ObservationIgnored private var isLiveViewMouseButtonHeld = false
+    @ObservationIgnored private var voiceMonitor: Task<Void, Never>?
+    @ObservationIgnored private var voiceInputActive: Bool?
     @ObservationIgnored private var authorizedSessionID: UUID? {
         didSet {
             if oldValue != authorizedSessionID {
+                if oldValue != nil { cancelMicrophoneSetup() }
+                finishMicrophone(notify: false)
+                monitorVoiceInput(for: authorizedSessionID)
                 motionListener?.stop()
                 motionListener = nil
                 clearActiveLiveView(notifyClient: false)
@@ -252,6 +257,9 @@ public final class PadLANServer {
     }
 
     public func stop(completion: (@MainActor () -> Void)? = nil) {
+        cancelMicrophoneSetup()
+        retiringMic?.route.close()
+        retiringMic = nil
         let activeSessions = Array(sessions.values)
         sessions.removeAll()
         sessionTransports.removeAll()
@@ -712,8 +720,134 @@ public final class PadLANServer {
         }
     }
 
+    private var setupRoute: (any MicrophoneRoute)?
+    @ObservationIgnored private var setupTimer: Task<Void, Never>?
+    public var configuringMicrophone: Bool { setupRoute != nil }
+    public private(set) var microphoneSetupError: String?
+
+    /// Publish silence for device selection without requesting audio from the phone.
+    public func prepareMicrophoneSetup() {
+        guard !configuringMicrophone else { return }
+        guard microphone == nil, retiringMic == nil else {
+            microphoneSetupError = "请先结束手机收音。"
+            return
+        }
+        let route = makeMicrophoneRoute()
+        microphoneSetupError = route.prepare()
+        guard microphoneSetupError == nil else {
+            route.close()
+            return
+        }
+        setupRoute = route
+        setupTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(120))
+            guard !Task.isCancelled else { return }
+            self?.cancelMicrophoneSetup()
+        }
+    }
+
+    public func cancelMicrophoneSetup() {
+        setupTimer?.cancel()
+        setupTimer = nil
+        setupRoute?.close()
+        setupRoute = nil
+        microphoneSetupError = nil
+    }
+
+    @ObservationIgnored private var microphone: PhoneMicrophone?
+    @ObservationIgnored private var microphoneWatchdog: Task<Void, Never>?
+    @ObservationIgnored var makeMicrophoneRoute: () -> any MicrophoneRoute = { NativeTapRoute() }
+    @ObservationIgnored private var retiringMic: PhoneMicrophone?
+    private static let voiceKey = PadCommand.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false)
+
+    private func finishMicrophone(error: String? = nil, notify: Bool = true, ended: Bool = false) {
+        guard let mic = microphone else { return }
+        microphone = nil
+        microphoneWatchdog?.cancel()
+        if notify, let id = authorizedSessionID, let session = sessions[id] {
+            send(.microphoneStop(id: mic.id, error: error), to: session)
+        }
+        if mic.triggered && !ended {
+            enqueue(Self.voiceKey)
+        }
+        // Give WeType time to release its input before removing the aggregate.
+        if mic.triggered && notify && !ended {
+            retiringMic = mic
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard self?.retiringMic === mic else { return }
+                mic.route.close()
+                self?.retiringMic = nil
+            }
+        } else {
+            mic.route.close()
+        }
+    }
+
+    private func beginMicrophone(id: UUID, peer: Data, on session: ClientSession) {
+        guard microphone == nil, retiringMic == nil, voiceInputActive != true,
+              let mic = try? PhoneMicrophone(id: id, peer: peer, route: setupRoute ?? makeMicrophoneRoute()) else {
+            send(.microphoneStop(id: id, error: "请先结束当前听写，稍后重试。"), to: session)
+            return
+        }
+        microphone = mic
+        if setupRoute != nil {
+            setupRoute = nil
+            cancelMicrophoneSetup()
+        } else if let error = mic.route.prepare() {
+            finishMicrophone(error: error)
+            return
+        }
+        send(.microphoneReady(id: id, publicKey: mic.wire.publicKey), to: session)
+        microphoneWatchdog = Task { [weak self, weak mic] in
+            let deadline = ContinuousClock.now + .seconds(300)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, let mic, self.microphone === mic else { return }
+                if mic.readerTimedOut(at: .now) {
+                    self.finishMicrophone(error: "未接通云板麦克风。请在 Mac 云板菜单点「配置 iPhone 麦克风」，检查微信输入法的设备选择和仅系统录音权限。", ended: self.voiceInputActive != true)
+                    return
+                }
+                if ContinuousClock.now > deadline {
+                    self.finishMicrophone(error: "本次收音已达 5 分钟，请重新开始。")
+                    return
+                }
+                if mic.lastPacket.duration(to: .now) > .seconds(5) {
+                    self.finishMicrophone(error: "iPhone 麦克风已超时，请重新开始。")
+                    return
+                }
+            }
+        }
+    }
+
     private func handleAuthorizedCommand(_ command: PadCommand, on session: ClientSession) {
+        // A plain F6 uses the Mac microphone. Remove any silent setup device first.
+        if command == Self.voiceKey {
+            if microphone != nil {
+                finishMicrophone()
+                return
+            }
+            cancelMicrophoneSetup()
+            retiringMic?.route.close()
+            retiringMic = nil
+        }
         switch command {
+        case let .microphoneStart(id, peer):
+            beginMicrophone(id: id, peer: peer, on: session)
+        case let .microphoneAudio(id, packet):
+            guard let mic = microphone, mic.id == id else { return }
+            guard mic.receive(packet) else {
+                finishMicrophone(error: "音频中断或 Mac 输入设备已改变。")
+                return
+            }
+            if !mic.triggered {
+                mic.markTriggered()
+                enqueue(Self.voiceKey)
+            }
+        case let .microphoneStop(id, _):
+            if microphone?.id == id { finishMicrophone() }
+        case .microphoneReady:
+            break
         case let .motionStart(epoch):
             guard session.supportsMotion, epoch > session.motion.epoch else { return }
             session.motion = PadMotionSnapshot(epoch: epoch)
@@ -1014,6 +1148,28 @@ public final class PadLANServer {
         }
     }
 
+    private func monitorVoiceInput(for sessionID: UUID?) {
+        voiceMonitor?.cancel()
+        voiceInputActive = nil
+        guard let sessionID, #available(macOS 14.2, *) else { return }
+        voiceMonitor = Task.detached(priority: .utility) { [weak self] in
+            while !Task.isCancelled, self != nil {
+                let active = WeTypeInput.isActive()
+                await self?.updateVoiceInput(active, for: sessionID)
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+        }
+    }
+
+    private func updateVoiceInput(_ active: Bool?, for sessionID: UUID) {
+        guard authorizedSessionID == sessionID, active != voiceInputActive else { return }
+        if voiceInputActive == true, active == false, microphone?.triggered == true {
+            finishMicrophone(ended: true)
+        }
+        voiceInputActive = active
+        pushHostState()
+    }
+
     private func pushHostState() {
         guard let authorizedSessionID, let session = sessions[authorizedSessionID] else { return }
         let command = PadCommand.hostState(
@@ -1025,7 +1181,9 @@ public final class PadLANServer {
             mediaKeys: true,
             imagePaste: true,
             screenCapture: true,
-            liveView: true
+            liveView: true,
+            voiceInputActive: voiceInputActive,
+            phoneMicrophone: true
         )
         send(command, to: session)
     }

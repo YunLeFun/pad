@@ -24,6 +24,8 @@
     <string>$(MACOSX_DEPLOYMENT_TARGET)</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>云板仅将自身收到的 iPhone 语音作为临时麦克风提供给听写工具。</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_yunpad._tcp</string>

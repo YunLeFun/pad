@@ -143,11 +143,15 @@ public enum PadDeviceIdentity {
 /// Wire command exchanged between the iOS controller and macOS host.
 public enum PadCommand: Codable, Equatable, Sendable {
     case hello(clientID: String, clientName: String, protocolVersion: Int, motionV1: Bool? = nil)
+    case microphoneStart(id: UUID, publicKey: Data)
+    case microphoneReady(id: UUID, publicKey: Data)
+    case microphoneAudio(id: UUID, packet: Data)
+    case microphoneStop(id: UUID, error: String?)
     case motionOffer(port: UInt16, key: Data)
     case motionStart(epoch: UInt64)
     case motionSync(PadMotionSnapshot)
     case helloAck(accepted: Bool, status: PadHandshakeStatus, hostName: String, protocolVersion: Int, reason: String?)
-    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil)
+    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, voiceInputActive: Bool? = nil, phoneMicrophone: Bool? = nil)
     case keyTap(keyCode: PadKeyCode, modifiers: PadModifierFlags, emitModifierFlagsChanged: Bool)
     case keyState(keyCode: PadKeyCode, modifiers: PadModifierFlags, isDown: Bool)
     case modifierTap(keyCode: PadKeyCode)
@@ -183,13 +187,15 @@ public enum PadCommand: Codable, Equatable, Sendable {
 
     public var summary: String {
         switch self {
+        case .microphoneStart, .microphoneReady, .microphoneStop, .microphoneAudio:
+            return "iPhone 麦克风"
         case .motionOffer, .motionStart, .motionSync:
             return "运动通道同步"
         case let .hello(clientID, clientName, version, _):
             return "hello(\(clientName) [\(PadDeviceIdentity.shortCode(for: clientID))], v\(version))"
         case let .helloAck(accepted, status, hostName, version, _):
             return "helloAck(\(hostName), \(status.rawValue), accepted=\(accepted), v\(version))"
-        case let .hostState(hostName, appName, _, _, _, _, _, _, _):
+        case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _):
             return "hostState(\(hostName): \(appName))"
         case let .keyTap(keyCode, modifiers, _):
             return "keyTap(\(keyCode), mods=\(modifiers.rawValue))"

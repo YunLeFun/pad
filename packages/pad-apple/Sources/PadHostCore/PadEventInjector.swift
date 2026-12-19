@@ -296,7 +296,7 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
     @discardableResult
     public func execute(_ command: PadCommand) -> PadCommandExecutionResult {
         switch command {
-        case .motionOffer, .motionStart, .motionSync, .hello, .helloAck, .hostState, .pasteResult,
+        case .microphoneStart, .microphoneReady, .microphoneAudio, .microphoneStop, .motionOffer, .motionStart, .motionSync, .hello, .helloAck, .hostState, .pasteResult,
              .approvalRequest, .approvalResponse, .approvalCancelled,
              .screenCaptureRequest, .screenCaptureFrame, .screenCaptureError,
              .screenCaptureCommit, .screenCaptureCommitResult, .screenCaptureCancel,

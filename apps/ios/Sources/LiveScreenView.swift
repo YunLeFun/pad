@@ -478,6 +478,7 @@ struct LiveScreenView: View {
             client.requestLiveViewTargets()
             client.startLiveView(config: currentConfig)
         }
+        .microphoneAlert(client)
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .background, .inactive:
@@ -872,8 +873,12 @@ struct LiveScreenView: View {
                 }
 
                 ForEach(quickDeckButtons) { button in
-                    compactKeyChip(title: button.title, legend: button.subtitle) {
-                        if client.send(button.command) {
+                    let phone = button.id == "voice-f6" && (phoneDictation || client.phoneMicrophoneActive)
+                    compactKeyChip(title: phone ? "手机麦克风" : button.title, legend: button.subtitle) {
+                        if phone {
+                            client.togglePhoneMicrophone()
+                            HapticEngine.shared.play(.voiceTrigger)
+                        } else if client.send(button.command) {
                             HapticEngine.shared.play(.keyTap)
                         }
                     }
@@ -915,21 +920,25 @@ struct LiveScreenView: View {
         return HStack(spacing: 8) {
             Button {
                 HapticEngine.shared.play(.voiceTrigger)
-                _ = client.send(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false))
+                if phoneDictation || client.phoneMicrophoneActive {
+                    client.togglePhoneMicrophone()
+                } else {
+                    _ = client.send(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false))
+                }
             } label: {
-                Image(systemName: "mic.fill")
+                Image(systemName: (client.voiceInputActive || client.phoneMicrophoneRecording) ? "waveform" : phoneDictation ? "iphone" : "mic.fill")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(width: 38, height: 38)
                     .background(Color.accentColor.opacity(0.85), in: Circle())
             }
             .disabled(!client.isConnected)
-            .accessibilityLabel("触发 Mac 语音输入")
+            .accessibilityLabel(client.voiceInputActive ? "Mac 听写中" : client.phoneMicrophoneActive ? "停止手机麦克风" : "触发 Mac 语音输入")
 
             TextField(
                 "输入或听写文字发送到 Mac",
                 text: $draftController.draftText,
-                prompt: Text(phoneDictation ? "点键盘麦克风听写" : "输入或听写文字").foregroundStyle(.white.opacity(0.45)),
+                prompt: Text("输入文字").foregroundStyle(.white.opacity(0.45)),
                 axis: .vertical
             )
             .lineLimit(1...3)

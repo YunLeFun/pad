@@ -172,7 +172,7 @@ struct PadProtocolTests {
     let withMedia = PadCommand.hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: nil, extendedKeys: true, mediaKeys: true)
     let mediaDecoded = try buffer.append(PadFrameCodec.encode(withMedia))
     #expect(mediaDecoded == [withMedia])
-    if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView) = try PadFrameCodec.decodePayload(legacy) {
+    if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, _, _) = try PadFrameCodec.decodePayload(legacy) {
         #expect(mediaKeys == nil)
         #expect(imagePaste == nil)
         #expect(screenCapture == nil)
@@ -483,7 +483,7 @@ func liveViewProtocolRoundTrip() throws {
     {"hostState":{"hostName":"OldMac","appName":"Finder","bundleIdentifier":"com.apple.finder"}}
     """
     let legacyCommand = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
-    if case let .hostState(hostName, appName, bundleID, _, _, _, _, _, liveView) = legacyCommand {
+    if case let .hostState(hostName, appName, bundleID, _, _, _, _, _, liveView, _, _) = legacyCommand {
         #expect(hostName == "OldMac")
         #expect(appName == "Finder")
         #expect(bundleID == "com.apple.finder")

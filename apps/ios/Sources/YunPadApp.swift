@@ -3,6 +3,8 @@ import PadProtocol
 import SwiftUI
 import UIKit
 
+private let fnConflictHint = "微信和微信输入法都用长按 Fn 启动语音时可能冲突。建议在 Mac 微信设置中关闭 Fn 语音快捷键，微信输入法用 F6。"
+
 @main
 struct YunPadApp: App {
     #if DEBUG
@@ -52,7 +54,7 @@ struct ContentView: View {
     @State private var activeSecondaryButtonID: String?
     @State private var secondarySession: UUID?
     @State private var secondaryApp: String?
-    @AppStorage("yunpad.phoneDictation") private var phoneDictation = false
+    @AppStorage("yunpad.phoneMicrophone") private var phoneDictation = false
     @AppStorage("yunpad.queueShortcut") private var queueShortcut = PadQueueShortcut.enter
     @AppStorage("yunpad.primaryReturn") private var primaryReturn = PadQueueShortcut.enter
     @AppStorage("yunpad.codexReturn") private var codexReturn = PadQueueShortcut.enter
@@ -276,7 +278,16 @@ struct ContentView: View {
             updateIdleTimer()
             syncHardwareVolumeMonitoring()
         }
+        .microphoneAlert(client, enabled: !showLiveView)
+        .onChange(of: client.phoneMicrophoneActive) { _, active in
+            if !active { volumeController.stop(); syncHardwareVolumeMonitoring() }
+        }
+        .onChange(of: phoneDictation) { _, _ in
+            client.stopPhoneMicrophone()
+            syncHardwareVolumeMonitoring()
+        }
         .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background { client.stopPhoneMicrophone() }
             if newPhase != .active {
                 airMouse.stop()
                 dismissKeyMenus()
@@ -845,7 +856,7 @@ struct ContentView: View {
 
             HStack(spacing: 0) {
                 TextField("向 Mac 输入文字", text: $draftController.draftText,
-                          prompt: Text(phoneDictation ? "点键盘麦克风听写" : "输入文字或听写").foregroundColor(.secondary),
+                          prompt: Text("输入文字").foregroundColor(.secondary),
                           axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.plain)
@@ -987,15 +998,20 @@ struct ContentView: View {
     }
 
     private func heroTitle(_ button: PadDeckButton) -> String {
-        if button.id == "voice-f6" { return phoneDictation ? "手机听写" : "Mac 语音" }
+        if button.id == "voice-f6" {
+            if client.phoneMicrophoneActive { return client.phoneMicrophoneRecording ? "停止录音" : "取消连接" }
+            if phoneDictation { return "手机麦克风" }
+            return client.voiceInputActive ? "听写中" : "微信输入法"
+        }
         return currentReturn.displayName
     }
 
     private func deckButtonView(_ button: PadDeckButton, height: CGFloat, hero: Bool) -> some View {
+        let listening = button.id == "voice-f6" && (client.voiceInputActive || client.phoneMicrophoneRecording)
         let label = Group {
             if hero {
                 HStack(spacing: 7) {
-                    Image(systemName: button.id == "voice-f6" ? (phoneDictation ? "iphone" : "mic.fill") : (currentReturn == .tab ? "arrow.right.to.line" : "return"))
+                    Image(systemName: button.id == "voice-f6" ? (phoneDictation ? "iphone" : listening ? "waveform" : "mic.fill") : (currentReturn == .tab ? "arrow.right.to.line" : "return"))
                         .font(.title3.weight(.semibold))
                         .contentTransition(.symbolEffect(.replace))
                     Text(heroTitle(button)).font(.headline)
@@ -1049,7 +1065,7 @@ struct ContentView: View {
                 label
                     .foregroundStyle(.white)
                     .padding(.vertical, 5)
-                    .background((voice ? (phoneDictation ? Color.teal : Color.green) : Color.accentColor).gradient,
+                    .background((voice ? (listening ? Color.red : phoneDictation ? Color.teal : Color.green) : Color.accentColor).gradient,
                                 in: RoundedRectangle(cornerRadius: 18))
                     .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: heroTitle(button))
                     .contentShape(Rectangle())
@@ -1196,9 +1212,26 @@ struct ContentView: View {
         }
     }
 
+    private var voiceSetupGuide: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label("微信输入法 · F6", systemImage: "keyboard")
+                .font(.subheadline.weight(.semibold))
+            Text("在 Mac 打开微信输入法设置 → 语音输入。将「启动语音输入」设为单按 F6，开启「快捷键全局生效」。")
+            Text(fnConflictHint)
+            Text("点入 Mac 输入框，轻点语音键，等听写提示出现再说，再点一次结束。")
+                .foregroundStyle(.secondary)
+            if phoneDictation {
+                Text("需 macOS 14.2 以上。先为微信输入法开启「仅系统录音」并重启输入法。在 Mac 云板菜单点「配置 iPhone 麦克风」，再到微信输入法选择「云板 iPhone 麦克风」。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.footnote)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func keyMenuContents(voice: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(voice ? "默认语音方式" : "选择快捷键")
+            Text(voice ? "选择麦克风" : "选择快捷键")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
@@ -1212,7 +1245,7 @@ struct ContentView: View {
                         HapticEngine.shared.play(.caretTick)
                     } label: {
                         HStack {
-                            Label(phone ? "iPhone 听写" : "Mac 语音 · F6", systemImage: phone ? "iphone" : "mic")
+                            Label(phone ? "iPhone 麦克风" : "Mac 麦克风", systemImage: phone ? "iphone" : "mic")
                             Spacer()
                             if phone == phoneDictation { Image(systemName: "checkmark").foregroundStyle(.tint) }
                         }
@@ -1220,9 +1253,11 @@ struct ContentView: View {
                         .frame(minHeight: 46)
                         .contentShape(Rectangle())
                     }
-                    .accessibilityLabel(phone ? "iPhone 听写" : "Mac 语音 · F6")
+                    .accessibilityLabel(phone ? "iPhone 麦克风" : "Mac 麦克风")
                     .accessibilityAddTraits(phone == phoneDictation ? .isSelected : [])
                 }
+                Divider()
+                voiceSetupGuide.padding(12)
             } else {
                 returnMenu
             }
@@ -1321,13 +1356,13 @@ struct ContentView: View {
         Form {
             Section {
                 Picker("语音按钮", selection: $phoneDictation) {
-                    Text("Mac 语音").tag(false)
-                    Text("iPhone 听写").tag(true)
+                    Text("Mac 麦克风").tag(false)
+                    Text("iPhone 麦克风").tag(true)
                 }.pickerStyle(.segmented)
             } header: {
                 Text("轻点语音")
             } footer: {
-                Text(phoneDictation ? "打开手机键盘后，点麦克风听写。" : "向 Mac 发送 F6，使用 Mac 当前音频输入设备。")
+                voiceSetupGuide
             }
             Section {
                 returnPicker("轻点回车", selection: $primaryReturn)
@@ -1517,8 +1552,9 @@ struct ContentView: View {
     }
 
     private func perform(_ button: PadDeckButton) {
-        if button.id == "voice-f6", phoneDictation {
-            isInputFocused = true
+        if button.id == "voice-f6", phoneDictation || client.phoneMicrophoneActive {
+            client.togglePhoneMicrophone()
+            HapticEngine.shared.play(.voiceTrigger)
             return
         }
 
@@ -1949,7 +1985,7 @@ private struct AboutYunPad: View {
                 ])
                 topic("语音输入和文字直传", "mic", [
                     "长按语音可切换默认方式。手机键盘回车换行，纸飞机传送草稿。在 Mac 上先点入目标输入框。选择 Mac 语音后，语音按钮会发送 F6。请在 Mac 输入法中把启动语音输入设为 F6。",
-                    "选择 iPhone 听写后，点手机听写，再点系统键盘的麦克风。确认文字后点纸飞机。云板只传文字，不传录音。",
+                    "手机收音需 macOS 14.2 或更高版本。在 Mac「隐私与安全性 → 录屏与系统录音 → 仅系统录音」添加微信输入法并重启输入法。此权限也允许它录制其他应用的声音。在 Mac 云板菜单点「配置 iPhone 麦克风」，再到微信输入法「语音输入」选择「云板 iPhone 麦克风」。声音加密传给 Mac，单次最长 5 分钟。「停止录音」表示手机已开始收音，请等 Mac 听写就绪再说。",
                     "默认仅粘贴，不自动回车；需要粘贴后立即提交时，可点输入框上方的「仅粘贴」切换到「粘贴并回车」。未收到 Mac 成功回执时，草稿会保留，请先确认 Mac 上是否已粘贴。"
                 ])
                 topic("回车、换行与排队", "return", [
@@ -1996,4 +2032,17 @@ func hostSymbol(_ name: String) -> String {
     if model.contains("macstudio") { return "macstudio" }
     if model.contains("macpro") { return "macpro.gen3" }
     return "desktopcomputer"
+}
+
+extension View {
+    func microphoneAlert(_ client: PadLANClient, enabled: Bool = true) -> some View {
+        alert("iPhone 麦克风", isPresented: Binding(
+            get: { enabled && client.microphoneError != nil },
+            set: { if !$0 { client.microphoneError = nil } }
+        )) {
+            Button("好") { client.microphoneError = nil }
+        } message: {
+            Text(client.microphoneError ?? "")
+        }
+    }
 }

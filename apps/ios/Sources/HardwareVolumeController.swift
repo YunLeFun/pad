@@ -72,7 +72,9 @@ final class HardwareVolumeController {
 
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.ambient, options: [.mixWithOthers])
+            if session.category != .playAndRecord {
+                try session.setCategory(.ambient, options: [.mixWithOthers])
+            }
             try session.setActive(true)
             audioSessionActivated = true
         } catch {
@@ -142,7 +144,10 @@ final class HardwareVolumeController {
 
         if audioSessionActivated {
             audioSessionActivated = false
-            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playAndRecord {
+                try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+            }
         }
     }
 

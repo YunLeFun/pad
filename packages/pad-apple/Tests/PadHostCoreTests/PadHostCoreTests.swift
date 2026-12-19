@@ -551,6 +551,106 @@ struct PadHostInjectorTests {
 
 @Suite("PadHostCore Server Trust")
 struct PadHostServerTrustTests {
+    @Test @MainActor
+    func microphoneRequiresApprovalAndValidAudio() throws {
+        final class Route: MicrophoneRoute {
+            var hasReader = true
+            var prepared = false
+            var samples = Data()
+            var closed = false
+            func prepare() -> String? { prepared = true; return nil }
+            func write(_ pcm: Data, first: Bool) -> Bool { samples.append(pcm); return true }
+            func close() { closed = true }
+        }
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let executor = RecordingExecutor()
+        let server = PadLANServer(executor: executor, defaults: defaults, hostNameProvider: { "Mac" },
+                                  observeWorkspace: false, commandScheduler: { $0() })
+        let route = Route()
+        server.makeMicrophoneRoute = { route }
+        let session = UUID(), id = UUID()
+        let phone = MicrophoneWire()
+        let transport = FakeHostTransport()
+        server.registerSession(id: session, transport: transport)
+        server.handleIncomingCommand(.hello(clientID: "phone-123", clientName: "Phone",
+            protocolVersion: PadServiceConstants.protocolVersion), from: session)
+        let start = PadCommand.microphoneStart(id: id, publicKey: phone.publicKey)
+        server.handleIncomingCommand(start, from: session)
+        #expect(!route.prepared)
+        server.approvePendingDevice()
+        let setup = Route()
+        server.makeMicrophoneRoute = { setup }
+        server.prepareMicrophoneSetup()
+        server.handleIncomingCommand(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false), from: session)
+        #expect(setup.closed && !server.configuringMicrophone)
+        #expect(executor.commands.count == 1)
+        server.makeMicrophoneRoute = { route }
+        server.handleIncomingCommand(start, from: session)
+        guard case let .microphoneReady(token, peer) = transport.sentCommands.last else {
+            Issue.record("Missing microphone offer")
+            return
+        }
+        #expect(token == id)
+        #expect(executor.commands.count == 1)
+        var channel = try phone.channel(peer: peer, id: id)
+        let pcm = Data([1, 2, 3, 4])
+        let packet = try channel.seal(pcm)
+        server.handleIncomingCommand(.microphoneAudio(id: UUID(), packet: packet), from: session)
+        #expect(executor.commands.count == 1)
+        server.handleIncomingCommand(.microphoneAudio(id: id, packet: packet), from: session)
+        server.handleIncomingCommand(.microphoneAudio(id: id, packet: try channel.seal(pcm)), from: session)
+        let f6 = PadCommand.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false)
+        #expect(route.samples == pcm + pcm)
+        #expect(executor.commands == [f6, f6])
+        server.stop()
+        #expect(route.closed)
+        #expect(executor.commands == [f6, f6, f6])
+    }
+
+    @Test @MainActor
+    func microphoneSetupAndMissingReader() throws {
+        final class Route: MicrophoneRoute {
+            var hasReader = false
+            var closed = false
+            func prepare() -> String? { nil }
+            func write(_ pcm: Data, first: Bool) -> Bool { true }
+            func close() { closed = true }
+        }
+        let route = Route()
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults,
+                                  hostNameProvider: { "Mac" }, observeWorkspace: false)
+        server.makeMicrophoneRoute = { route }
+        server.prepareMicrophoneSetup()
+        #expect(server.configuringMicrophone)
+        let mic = try PhoneMicrophone(id: UUID(), peer: MicrophoneWire().publicKey, route: route)
+        #expect(!mic.readerTimedOut(at: .now + .seconds(10)))
+        mic.markTriggered()
+        #expect(!mic.readerTimedOut(at: .now))
+        #expect(mic.readerTimedOut(at: .now + .seconds(4)))
+        route.hasReader = true
+        #expect(!mic.readerTimedOut(at: .now + .seconds(4)))
+        server.stop()
+        #expect(!server.configuringMicrophone && route.closed)
+    }
+
+    @Test func microphoneBufferAndWire() throws {
+        let phone = MicrophoneWire(), mac = MicrophoneWire(), id = UUID()
+        var sender = try phone.channel(peer: mac.publicKey, id: id)
+        var receiver = try mac.channel(peer: phone.publicKey, id: id)
+        let pcm = Data([0, 128, 0, 64])
+        let packet = try sender.seal(pcm)
+        #expect(try receiver.open(packet) == pcm)
+        #expect(throws: (any Error).self) { try receiver.open(packet) }
+        let buffer = MicrophoneBuffer()
+        buffer.append(pcm)
+        var output = [Float](repeating: 1, count: 6)
+        output.withUnsafeMutableBufferPointer { buffer.render($0) }
+        #expect(output == [-1, -1, 0.5, 0.5, 0, 0])
+    }
+
     @Test("Rejects mismatched protocol version and closes session")
     @MainActor
     func rejectsProtocolMismatch() {
@@ -1126,7 +1226,7 @@ struct PadHostMediaKeyTests {
         server.approvePendingDevice()
 
         let advertisedMediaKeys = trustedTransport.sentCommands.contains { command in
-            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView) = command {
+            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, _, _) = command {
                 return mediaKeys == true && imagePaste == true && screenCapture == true && liveView == true
             }
             return false

@@ -1,3 +1,4 @@
+import PadMotionTransport
 import Foundation
 import Network
 import Observation
@@ -207,6 +208,64 @@ public final class PadLANClient {
     public private(set) var supportsImagePaste = false
     public private(set) var supportsMediaKeys = false
     public private(set) var supportsScreenCapture = false
+    public private(set) var supportsPhoneMicrophone = false
+    public var microphoneError: String?
+    private var microphoneID: UUID?
+    public var phoneMicrophoneActive: Bool { microphoneID != nil }
+    public private(set) var phoneMicrophoneRecording = false
+    @ObservationIgnored private var microphoneWire: MicrophoneWire?
+    @ObservationIgnored private var microphoneChannel: MicrophoneWire.Channel?
+    @ObservationIgnored private var pendingAudioPackets = 0
+    @ObservationIgnored private var microphoneTimer: Task<Void, Never>?
+
+    #if os(iOS)
+    @ObservationIgnored private let capture = PhoneCapture()
+
+    public func togglePhoneMicrophone() {
+        if phoneMicrophoneActive { stopPhoneMicrophone(); return }
+        guard isConnected, pendingApprovalRequest == nil else { return }
+        guard supportsPhoneMicrophone else {
+            microphoneError = "请更新 Mac 端云板后再使用 iPhone 麦克风。"
+            return
+        }
+        microphoneError = nil
+        let id = UUID()
+        microphoneID = id
+        microphoneTimer = Task { [weak self] in
+            let allowed = await PhoneCapture.permission()
+            guard self?.microphoneID == id else { return }
+            guard allowed else {
+                self?.microphoneError = "请在 iPhone 设置中允许云板使用麦克风。"
+                self?.stopPhoneMicrophone(notify: false)
+                return
+            }
+            let wire = MicrophoneWire()
+            self?.microphoneWire = wire
+            _ = self?.send(.microphoneStart(id: id, publicKey: wire.publicKey))
+            try? await Task.sleep(for: .seconds(8))
+            guard self?.microphoneID == id else { return }
+            guard self?.phoneMicrophoneRecording == false else { return }
+            self?.microphoneError = "麦克风连接超时，请重试。"
+            self?.stopPhoneMicrophone()
+        }
+    }
+    #endif
+
+    public func stopPhoneMicrophone(notify: Bool = true) {
+        guard let id = microphoneID else { return }
+        microphoneID = nil
+        phoneMicrophoneRecording = false
+        pendingAudioPackets = 0
+        microphoneTimer?.cancel()
+        microphoneChannel = nil
+        microphoneWire = nil
+        #if os(iOS)
+        capture.stop()
+        #endif
+        if notify && isConnected { _ = send(.microphoneStop(id: id, error: nil)) }
+    }
+
+    public private(set) var voiceInputActive = false
     public private(set) var supportsLiveView = false
     public private(set) var liveViewState: PadLiveViewClientState = .idle
     public private(set) var liveViewTargets: [PadLiveViewTargetItem] = []
@@ -879,8 +938,15 @@ public final class PadLANClient {
         case .motionSync, .motionStart: payload = frame
         default: payload = motionSender?.ordered(frame) ?? frame
         }
+        let audioID: UUID?
+        if case let .microphoneAudio(id, _) = command {
+            audioID = id
+            pendingAudioPackets += 1
+        } else {
+            audioID = nil
+        }
         transport.send(data: payload) { [weak self] errorMessage in
-            guard isMove || errorMessage != nil else { return }
+            guard isMove || audioID != nil || errorMessage != nil else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.activeSessionID == sessionID else { return }
                 if let errorMessage {
@@ -889,6 +955,10 @@ public final class PadLANClient {
                         expectedSessionID: sessionID
                     )
                 } else {
+                    if let audioID {
+                        if audioID == self.microphoneID { self.pendingAudioPackets -= 1 }
+                        return
+                    }
                     self.outstandingMoves -= 1
                     if self.outstandingMoves == 0 {
                         self.flushPendingMove(sessionID: sessionID)
@@ -917,6 +987,9 @@ public final class PadLANClient {
         supportsImagePaste = false
         supportsMediaKeys = false
         supportsScreenCapture = false
+        supportsPhoneMicrophone = false
+        stopPhoneMicrophone()
+        voiceInputActive = false
         supportsLiveView = false
         teardownLiveViewLocal(resetTargets: true)
         hostAppIcon = nil
@@ -1037,6 +1110,39 @@ public final class PadLANClient {
 
     private func handleIncoming(_ command: PadCommand, sessionID: UUID) {
         switch command {
+        case let .microphoneStop(id, error):
+            guard id == microphoneID else { return }
+            stopPhoneMicrophone(notify: false)
+            microphoneError = error
+        case let .microphoneReady(id, peer):
+            #if os(iOS)
+            guard microphoneID == id, microphoneChannel == nil, let microphoneWire else { return }
+            do {
+                microphoneChannel = try microphoneWire.channel(peer: peer, id: id)
+                try capture.start { [weak self] pcm in
+                    Task { @MainActor in
+                        guard let self, self.microphoneID == id else { return }
+                        guard self.pendingAudioPackets < 6, let pcm, let packet = try? self.microphoneChannel?.seal(pcm),
+                              self.send(.microphoneAudio(id: id, packet: packet)) else {
+                            self.microphoneError = "无法传输麦克风音频。"
+                            self.stopPhoneMicrophone()
+                            return
+                        }
+                    }
+                }
+                phoneMicrophoneRecording = true
+                microphoneTimer?.cancel()
+                microphoneTimer = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(300))
+                    guard !Task.isCancelled, self?.microphoneID == id else { return }
+                    self?.microphoneError = "本次收音已达 5 分钟，请重新开始。"
+                    self?.stopPhoneMicrophone()
+                }
+            } catch {
+                microphoneError = "无法启动 iPhone 麦克风，请检查音频设备。"
+                stopPhoneMicrophone()
+            }
+            #endif
         case let .motionOffer(port, key):
             guard isConnected, motionSender == nil, key.count == 32, port > 0,
                   let host = (connection as? NWPadClientTransport)?.remoteHost,
@@ -1062,7 +1168,9 @@ public final class PadLANClient {
                     expectedSessionID: sessionID
                 )
             }
-        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView):
+        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView, voiceInputActive, phoneMicrophone):
+            supportsPhoneMicrophone = phoneMicrophone == true
+            self.voiceInputActive = voiceInputActive == true
             supportsImagePaste = imagePaste == true
             supportsExtendedKeys = extendedKeys == true
             supportsMediaKeys = mediaKeys == true

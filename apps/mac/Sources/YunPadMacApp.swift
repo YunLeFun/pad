@@ -352,6 +352,16 @@ struct YunPadMacApp: App {
                     .padding(8)
                     .background(Color.indigo.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
+                if server.configuringMicrophone {
+                    Text("请在微信输入法「语音输入」选择「云板 iPhone 麦克风」。设备保留两分钟，期间不采集手机声音。")
+                        .font(.caption)
+                    Button("结束配置") { server.cancelMicrophoneSetup() }
+                } else {
+                    Button("配置 iPhone 麦克风") { server.prepareMicrophoneSetup() }
+                    if let error = server.microphoneSetupError {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                    }
+                }
                 Toggle("仅用局域网", isOn: $localNetworkOnly)
                     .onChange(of: localNetworkOnly) { _, _ in
                         server.stop()
