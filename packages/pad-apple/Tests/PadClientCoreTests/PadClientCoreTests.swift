@@ -1811,6 +1811,18 @@ struct PadNetworkIssueTests {
     )
     try transport.emitIncoming(.focusNavState(active))
     try await requireEventually { client.focusNavState == active }
+    #expect(client.focusBoundaryTick == 0)
+
+    let boundary = PadFocusNavState(
+        status: .active,
+        appName: "Finder",
+        current: PadFocusElementSummary(title: "确定", role: .button, index: 0, totalCount: 4),
+        boundaryHit: true
+    )
+    try transport.emitIncoming(.focusNavState(boundary))
+    try await requireEventually { client.focusBoundaryTick == 1 }
+    try transport.emitIncoming(.focusNavState(boundary))
+    try await requireEventually { client.focusBoundaryTick == 2 }
 
     client.stopFocusNavigation()
     #expect(client.focusNavState == .inactive)
@@ -1819,4 +1831,5 @@ struct PadNetworkIssueTests {
     client.disconnect()
     #expect(!client.supportsFocusNavigation)
     #expect(client.focusNavState == .inactive)
+    #expect(client.focusBoundaryTick == 0)
 }

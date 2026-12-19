@@ -156,6 +156,73 @@ private final class FocusHighlightOverlayController {
     }
 }
 
+private func focusAXObserverCallback(
+    _: AXObserver,
+    _: AXUIElement,
+    _: CFString,
+    refcon: UnsafeMutableRawPointer?
+) {
+    guard let refcon else { return }
+    let observer = Unmanaged<FocusAXWindowObserver>.fromOpaque(refcon).takeUnretainedValue()
+    MainActor.assumeIsolated {
+        observer.handleNotification()
+    }
+}
+
+/// On-demand Accessibility observer tracking window/sheet changes only while Focus mode is active.
+@MainActor
+private final class FocusAXWindowObserver {
+    private static let notifications: [String] = [
+        kAXFocusedWindowChangedNotification,
+        kAXMainWindowChangedNotification,
+        kAXSheetCreatedNotification,
+        kAXWindowMovedNotification,
+        kAXWindowResizedNotification,
+        kAXWindowMiniaturizedNotification,
+        kAXWindowDeminiaturizedNotification,
+    ]
+
+    private var observer: AXObserver?
+    private var observedPID: pid_t?
+    private var onWindowChange: (@MainActor () -> Void)?
+
+    func attach(to pid: pid_t, onWindowChange: @escaping @MainActor () -> Void) {
+        self.onWindowChange = onWindowChange
+        if observedPID == pid, observer != nil {
+            return
+        }
+        detach()
+        var created: AXObserver?
+        guard AXObserverCreate(pid, focusAXObserverCallback, &created) == .success,
+              let created else {
+            return
+        }
+        let appElement = AXUIElementCreateApplication(pid)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        for name in Self.notifications {
+            _ = AXObserverAddNotification(created, appElement, name as CFString, refcon)
+        }
+        let source = AXObserverGetRunLoopSource(created)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+        observer = created
+        observedPID = pid
+    }
+
+    func detach() {
+        if let observer {
+            let source = AXObserverGetRunLoopSource(observer)
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
+        }
+        observer = nil
+        observedPID = nil
+        onWindowChange = nil
+    }
+
+    func handleNotification() {
+        onWindowChange?()
+    }
+}
+
 /// On-demand macOS accessibility scanner, spatial navigator, activator, and non-activating overlay.
 public final class MacFocusNavigationService: PadFocusNavigationProviding, @unchecked Sendable {
     private static let scanDeadlineDuration: Duration = .milliseconds(450)
@@ -164,6 +231,7 @@ public final class MacFocusNavigationService: PadFocusNavigationProviding, @unch
 
     private let scanQueue = DispatchQueue(label: "fun.yunle.pad.focusnav", qos: .userInteractive)
     @MainActor private let overlay = FocusHighlightOverlayController()
+    @MainActor private var windowObserver: FocusAXWindowObserver?
 
     @MainActor private var isActive = false
     @MainActor private var generation: UInt64 = 0
@@ -194,6 +262,8 @@ public final class MacFocusNavigationService: PadFocusNavigationProviding, @unch
         selectedIndex = nil
         currentAppName = nil
         onStateChange = nil
+        windowObserver?.detach()
+        windowObserver = nil
         overlay.hide()
     }
 
@@ -217,6 +287,13 @@ public final class MacFocusNavigationService: PadFocusNavigationProviding, @unch
         if let next = PadFocusNavigationEngine.nextIndex(from: current, direction: direction, in: candidates) {
             selectedIndex = next
             updateOverlayAndPublish(flashing: false)
+        } else if let summary = currentSummary() {
+            onStateChange?(PadFocusNavState(
+                status: .active,
+                appName: currentAppName,
+                current: summary,
+                boundaryHit: true
+            ))
         }
     }
 
@@ -226,12 +303,22 @@ public final class MacFocusNavigationService: PadFocusNavigationProviding, @unch
         let candidates = entries.map(\.candidate)
         guard let target = PadFocusNavigationEngine.nextTextInputIndex(from: selectedIndex, in: candidates) else {
             if let current = currentSummary() {
-                onStateChange?(PadFocusNavState(status: .active, appName: currentAppName, current: current, message: "当前窗口未发现输入框"))
+                onStateChange?(PadFocusNavState(
+                    status: .active,
+                    appName: currentAppName,
+                    current: current,
+                    message: "当前窗口未发现输入框",
+                    boundaryHit: true
+                ))
             }
             return
         }
         selectedIndex = target
-        updateOverlayAndPublish(flashing: false)
+        updateOverlayAndPublish(flashing: true)
+        let entry = entries[target]
+        scanQueue.async {
+            _ = Self.activateElement(entry.element.element, role: .textInput, fallbackFrame: entry.candidate.frame)
+        }
     }
 
     @MainActor
@@ -286,6 +373,8 @@ public final class MacFocusNavigationService: PadFocusNavigationProviding, @unch
             entries = []
             selectedIndex = nil
             currentAppName = nil
+            windowObserver?.detach()
+            windowObserver = nil
             overlay.hide()
             onStateChange?(PadFocusNavState(
                 status: .permissionDenied,
@@ -304,6 +393,8 @@ public final class MacFocusNavigationService: PadFocusNavigationProviding, @unch
             entries = []
             selectedIndex = nil
             currentAppName = appName
+            windowObserver?.detach()
+            windowObserver = nil
             overlay.hide()
             onStateChange?(PadFocusNavState(
                 status: .unavailable,
@@ -311,6 +402,14 @@ public final class MacFocusNavigationService: PadFocusNavigationProviding, @unch
                 message: "请先切换到需要操作的应用窗口"
             ))
             return
+        }
+
+        let observer = windowObserver ?? FocusAXWindowObserver()
+        windowObserver = observer
+        observer.attach(to: pid) { [weak self] in
+            guard let self, self.isActive else { return }
+            self.overlay.hide()
+            self.scheduleRefresh(after: .milliseconds(160))
         }
 
         scanQueue.async { [weak self] in

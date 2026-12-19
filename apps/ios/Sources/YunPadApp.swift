@@ -485,6 +485,17 @@ struct ContentView: View {
         .onChange(of: padMode) { _, _ in
             syncFocusNavigation()
         }
+        .onChange(of: client.focusNavState) { _, state in
+            if padMode == .focus,
+               focusNavActiveSessionID != nil,
+               state.status == .inactive,
+               state.message != nil {
+                focusNavActiveSessionID = nil
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                    padMode = .pointer
+                }
+            }
+        }
         .onChange(of: client.pendingApprovalRequest) { _, request in
             syncHardwareVolumeMonitoring()
             syncFocusNavigation()
@@ -829,7 +840,13 @@ struct ContentView: View {
         let ready = client.supportsFocusNavigation && client.focusNavState.status == .active
         return HStack(spacing: 6) {
             HStack(spacing: 0) {
-                Button {
+                FocusRepeatableButton(
+                    sessionID: client.activeSessionID,
+                    enabled: ready,
+                    cornerRadius: 22,
+                    accessibilityLabel: "上一个控件",
+                    accessibilityIdentifier: "yunpad.focus.prev"
+                ) {
                     HapticEngine.shared.play(.caretTick)
                     client.moveFocus(.previous)
                 } label: {
@@ -837,11 +854,14 @@ struct ContentView: View {
                         .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
-                .disabled(!ready)
-                .accessibilityLabel("上一个控件")
-                .accessibilityIdentifier("yunpad.focus.prev")
 
-                Button {
+                FocusRepeatableButton(
+                    sessionID: client.activeSessionID,
+                    enabled: ready,
+                    cornerRadius: 22,
+                    accessibilityLabel: "下一个控件",
+                    accessibilityIdentifier: "yunpad.focus.next"
+                ) {
                     HapticEngine.shared.play(.caretTick)
                     client.moveFocus(.next)
                 } label: {
@@ -849,15 +869,12 @@ struct ContentView: View {
                         .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
-                .disabled(!ready)
-                .accessibilityLabel("下一个控件")
-                .accessibilityIdentifier("yunpad.focus.next")
             }
             .overlay { Rectangle().fill(.separator).frame(width: 0.5, height: 18).allowsHitTesting(false) }
             .capsuleSurface()
 
             Button {
-                HapticEngine.shared.play(.caretTick)
+                HapticEngine.shared.play(.click)
                 client.jumpFocusToInput()
             } label: {
                 Text("输入框")
@@ -867,7 +884,7 @@ struct ContentView: View {
             }
             .capsuleSurface()
             .disabled(!ready)
-            .accessibilityLabel("跳到输入框")
+            .accessibilityLabel("跳到并聚焦输入框")
             .accessibilityIdentifier("yunpad.focus.input")
 
             Button {
@@ -2573,10 +2590,10 @@ private struct AboutYunPad: View {
                     "编辑文字时切换到光标模式。单指移动插入点，双指按词跳转。"
                 ])
                 topic("无障碍焦点切换", "viewfinder", [
-                    "在触控板左上角切换到「焦点」模式，Mac 会按需扫描当前前台窗口的可操作控件（有弹窗时优先扫描弹窗），并在屏幕上显示不抢焦点的悬浮高亮框。",
-                    "使用四向方向键或在面板内轻扫可按屏幕位置跳转焦点；顶部胶囊会同步显示当前控件类型、名称和序号，点中央「点击 / 聚焦」即可触发。",
-                    "点底栏「输入框」可在任意应用中一键跳到主输入框，再次点击可在多个输入框间循环；底栏也提供「上一个 / 下一个」顺序切换与重新扫描按钮。",
-                    "切回指针/光标、退到后台或断开连接后，Mac 端高亮框会自动消失，不留后台扫描开销。"
+                    "在触控板左上角切换到「焦点」模式，Mac 会按需扫描当前前台窗口的可操作控件（有弹窗时优先扫描弹窗），并在屏幕上显示不抢焦点的悬浮高亮框；弹窗出现或窗口移动时会自动跟随刷新。",
+                    "轻点或按住四向方向键（或在面板内轻扫）可按屏幕位置跳转焦点，到达边缘会有轻震提示；顶部胶囊同步显示当前控件类型、名称和序号，点中央「点击 / 聚焦」即可触发。",
+                    "点底栏「输入框」可在任意应用中直接跳到并聚焦主输入框，再次点击可在多个输入框间循环；底栏的「上一个 / 下一个」也支持长按连跳。",
+                    "切回指针/光标、在 Mac 菜单栏点「停止焦点」、退到后台或断开连接后，高亮框与窗口监听会立即关闭，不留后台开销。"
                 ])
                 topic("粘贴手机图片", "photo", [
                     "先在 Mac 上点入支持图片的输入框。点手机输入栏左侧的「＋」按钮，从相册选一张照片，或点「粘贴」读取手机剪贴板里的图片。",

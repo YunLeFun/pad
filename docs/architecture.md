@@ -72,8 +72,8 @@ apps/ios/ (YunPad, fun.yunle.pad)
 
 - **能力协商与协议**：Mac 端在 `.hostState` 中声明 `focusNavigation: true`；控制通道新增 `.focusNavStart`、`.focusNavStop`、`.focusNavRefresh`、`.focusNavMove(direction:)`、`.focusNavJumpToInput`、`.focusNavActivate` 与 `.focusNavState` 指令（见 `PadProtocol/PadFocusNavigation.swift`）。
 - **纯值空间导航引擎**：`PadFocusNavigationEngine` 独立于 AX 框架实现，负责可见性裁剪、重叠节点去重、14pt 行分桶阅读序排序、默认按钮/系统焦点优先选择、基于主轴距离与正交重叠的锥形四向空间导航、线性兜底以及主输入框定位与循环。
-- **有界后台扫描与高亮框**：`MacFocusNavigationService` 在独立串行队列（`fun.yunle.pad.focusnav`）执行 AX 树扫描（450ms 超时与 1200 节点上限），优先扫描附加 Sheet，遇到 `AXWebArea` 优先使用 `AXUIElementsForSearchPredicate` 检索控件/输入框/链接并带 BFS 回退；高亮框采用 `.nonactivatingPanel` + `ignoresMouseEvents = true` 的透明 `NSPanel`，按主屏（`frame.origin == .zero`）高度将 AX 左上角坐标精确转换为 AppKit 坐标。
-- **激活与零残留**：输入框优先设置 `AXFocused`，其余控件优先调用 `AXPress`，不生效时回退到控件中心点击；退出焦点模式、断连、服务停止或切换前台应用时立即隐藏悬浮框并取消在途任务。
+- **有界后台扫描与高亮框**：`MacFocusNavigationService` 在独立串行队列（`fun.yunle.pad.focusnav`）执行 AX 树扫描（450ms 超时与 1200 节点上限），优先扫描附加 Sheet，遇到 `AXWebArea` 优先使用 `AXUIElementsForSearchPredicate` 检索控件/输入框/链接并带 BFS 回退；开启期间按需挂载主线程 `AXObserver` 监听窗口切换、Sheet 弹出与窗口移动/缩放并防抖重扫；高亮框采用 `.nonactivatingPanel` + `ignoresMouseEvents = true` 的透明 `NSPanel`，按主屏（`frame.origin == .zero`）高度将 AX 左上角坐标精确转换为 AppKit 坐标。
+- **激活与零残留**：输入框优先设置 `AXFocused`（点「输入框」跳转时同步自动聚焦），其余控件优先调用 `AXPress`，不生效时回退到控件中心点击；方向边界通过 `boundaryHit` 回传触感反馈；退出焦点模式、Mac 菜单栏点「停止焦点」、断连、服务停止或切换前台应用时立即注销 `AXObserver`、隐藏悬浮框并取消在途任务。
 
 ## 8. 安全边界（V1 → V2）
 

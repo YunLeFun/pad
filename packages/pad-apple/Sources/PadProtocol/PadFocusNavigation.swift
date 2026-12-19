@@ -83,6 +83,7 @@ public struct PadFocusNavState: Codable, Equatable, Sendable {
     public let appName: String?
     public let current: PadFocusElementSummary?
     public let message: String?
+    public let boundaryHit: Bool?
 
     public static let inactive = PadFocusNavState(status: .inactive)
 
@@ -90,11 +91,13 @@ public struct PadFocusNavState: Codable, Equatable, Sendable {
         status: PadFocusNavStatus,
         appName: String? = nil,
         current: PadFocusElementSummary? = nil,
-        message: String? = nil
+        message: String? = nil,
+        boundaryHit: Bool? = nil
     ) {
         self.status = status
         self.appName = appName
         self.current = current
         self.message = message
+        self.boundaryHit = boundaryHit
     }
 }

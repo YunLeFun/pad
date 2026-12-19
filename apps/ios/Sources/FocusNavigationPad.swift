@@ -2,10 +2,122 @@ import PadClientCore
 import PadProtocol
 import SwiftUI
 
+/// Press-and-hold repeatable button for spatial and linear focus navigation controls.
+@MainActor
+struct FocusRepeatableButton<Label: View>: View {
+    let sessionID: UUID?
+    let enabled: Bool
+    let cornerRadius: CGFloat
+    let accessibilityLabel: String
+    let accessibilityIdentifier: String
+    let action: @MainActor () -> Void
+    @ViewBuilder let label: () -> Label
+
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var isTracking = false
+    @State private var controller = PadRepeatablePressController(
+        initialDelay: .milliseconds(340),
+        repeatInterval: .milliseconds(130)
+    )
+    @State private var gestureActive = false
+    @State private var isVisualPressed = false
+
+    private var canFire: Bool {
+        enabled && scenePhase == .active && sessionID != nil
+    }
+
+    var body: some View {
+        label()
+            .opacity(enabled ? (isVisualPressed ? 0.65 : 1) : 0.45)
+            .scaleEffect(isVisualPressed && !reduceMotion ? 0.94 : 1)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.14), value: isVisualPressed)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityIdentifier(accessibilityIdentifier)
+            .accessibilityAction {
+                if canFire { action() }
+            }
+            .overlay {
+                GeometryReader { proxy in
+                    let bounds = CGRect(origin: .zero, size: proxy.size)
+                    Color.clear
+                        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .updating($isTracking) { _, state, _ in
+                                    state = true
+                                }
+                                .onChanged { value in
+                                    let inside = bounds.contains(value.location)
+                                    if !gestureActive {
+                                        gestureActive = true
+                                        controller.pressBegan(
+                                            sessionID: sessionID,
+                                            inBounds: inside && canFire,
+                                            firesOnPress: true
+                                        ) { boundSession in
+                                            guard boundSession == sessionID, canFire else { return }
+                                            action()
+                                        }
+                                    } else {
+                                        controller.dragChanged(inBounds: inside && canFire)
+                                    }
+                                    isVisualPressed = controller.isPressed
+                                }
+                                .onEnded { value in
+                                    let inside = bounds.contains(value.location)
+                                    controller.pressEnded(inBounds: inside && canFire) { boundSession in
+                                        guard boundSession == sessionID, canFire else { return }
+                                        action()
+                                    }
+                                    gestureActive = false
+                                    isVisualPressed = false
+                                }
+                        )
+                }
+            }
+            .onChange(of: sessionID) { _, newSessionID in
+                controller.cancelIfSessionChanged(activeSessionID: newSessionID)
+                if !controller.isPressed { isVisualPressed = false }
+            }
+            .onChange(of: enabled) { _, isEnabled in
+                if !isEnabled {
+                    controller.cancel()
+                    gestureActive = false
+                    isVisualPressed = false
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active {
+                    controller.cancel()
+                    gestureActive = false
+                    isVisualPressed = false
+                }
+            }
+            .onChange(of: isTracking) { _, tracking in
+                if !tracking {
+                    controller.cancel()
+                    gestureActive = false
+                    isVisualPressed = false
+                }
+            }
+            .onDisappear {
+                controller.cancel()
+                gestureActive = false
+                isVisualPressed = false
+            }
+    }
+}
+
 /// Compact Apple TV-style spatial D-pad embedded inside the touchpad area during focus navigation.
 struct FocusNavigationPadView: View {
     let client: PadLANClient
     let reduceMotion: Bool
+
+    @State private var boundaryPulse = false
+    @State private var boundaryPulseTask: Task<Void, Never>?
 
     var body: some View {
         GeometryReader { proxy in
@@ -76,6 +188,26 @@ struct FocusNavigationPadView: View {
             .contentShape(Rectangle())
             .gesture(swipeGesture)
         }
+        .onChange(of: client.focusBoundaryTick) { _, tick in
+            guard tick > 0 else { return }
+            HapticEngine.shared.play(.focusBoundary)
+            boundaryPulseTask?.cancel()
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.1)) {
+                boundaryPulse = true
+            }
+            boundaryPulseTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                    boundaryPulse = false
+                }
+            }
+        }
+        .onDisappear {
+            boundaryPulseTask?.cancel()
+            boundaryPulseTask = nil
+            boundaryPulse = false
+        }
     }
 
     private func activePad(
@@ -96,7 +228,7 @@ struct FocusNavigationPadView: View {
                 .frame(maxWidth: min(availableWidth - 16, 360))
 
             VStack(spacing: dpadGap) {
-                directionButton(.up, symbol: "chevron.up", label: "上一个上方控件", size: cell)
+                directionButton(.up, symbol: "chevron.up", label: "向上移动焦点", size: cell)
                 HStack(spacing: dpadGap) {
                     directionButton(.left, symbol: "chevron.left", label: "向左移动焦点", size: cell)
                     activateButton(for: current, size: cell)
@@ -113,7 +245,7 @@ struct FocusNavigationPadView: View {
         HStack(spacing: 6) {
             Image(systemName: symbol(for: current.role))
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(boundaryPulse ? Color.orange : Color.accentColor)
                 .accessibilityHidden(true)
 
             Text(message ?? "\(current.role.displayName) · \(current.title)")
@@ -131,13 +263,25 @@ struct FocusNavigationPadView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .capsuleSurface()
+        .overlay {
+            Capsule()
+                .strokeBorder(boundaryPulse ? Color.orange.opacity(0.75) : .clear, lineWidth: 1.5)
+                .allowsHitTesting(false)
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("当前焦点：\(current.role.displayName)，\(current.title)，第 \(current.index + 1) 项，共 \(current.totalCount) 项")
         .accessibilityIdentifier("yunpad.focus.readout")
     }
 
     private func directionButton(_ direction: PadFocusDirection, symbol: String, label: String, size: CGFloat) -> some View {
-        Button {
+        let radius = min(18, size * 0.32)
+        return FocusRepeatableButton(
+            sessionID: client.activeSessionID,
+            enabled: client.isConnected && client.supportsFocusNavigation && client.focusNavState.status == .active,
+            cornerRadius: radius,
+            accessibilityLabel: label,
+            accessibilityIdentifier: "yunpad.focus.\(direction.rawValue)"
+        ) {
             HapticEngine.shared.play(.caretTick)
             client.moveFocus(direction)
         } label: {
@@ -145,12 +289,9 @@ struct FocusNavigationPadView: View {
                 .font(.system(size: max(15, size * 0.34), weight: .semibold))
                 .foregroundStyle(.primary)
                 .frame(width: size, height: size)
-                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: min(18, size * 0.32), style: .continuous))
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(PadPressStyle())
-        .accessibilityLabel(label)
-        .accessibilityIdentifier("yunpad.focus.\(direction.rawValue)")
     }
 
     private func activateButton(for current: PadFocusElementSummary, size: CGFloat) -> some View {

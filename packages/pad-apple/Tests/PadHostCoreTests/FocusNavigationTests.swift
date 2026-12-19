@@ -177,6 +177,7 @@ struct FocusNavigationTests {
 
         server.handleIncomingCommand(.focusNavStart, from: sessionID)
         #expect(server.isFocusNavActive)
+        #expect(server.focusNavCurrentTitle == "按钮 · 允许")
         #expect(provider.startCount == 1)
         #expect(transport.sentCommands.contains {
             if case let .focusNavState(state) = $0 { return state.status == .active && state.current?.title == "允许" }
@@ -192,9 +193,19 @@ struct FocusNavigationTests {
         #expect(provider.activateCount == 1)
         #expect(provider.refreshCount == 1)
 
+        server.stopFocusNavigation()
+        #expect(!server.isFocusNavActive)
+        #expect(server.focusNavCurrentTitle == nil)
+        #expect(provider.stopCount == 1)
+        #expect(transport.sentCommands.contains {
+            if case let .focusNavState(state) = $0 {
+                return state.status == .inactive && state.message != nil
+            }
+            return false
+        })
+
         server.stop()
         #expect(!server.isFocusNavActive)
-        #expect(provider.stopCount == 1)
     }
 }
 #endif

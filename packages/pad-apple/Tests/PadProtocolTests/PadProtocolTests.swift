@@ -591,7 +591,8 @@ func focusNavigationProtocolRoundTrip() throws {
     let activeState = PadFocusNavState(
         status: .active,
         appName: "Finder",
-        current: PadFocusElementSummary(title: "允许", role: .button, index: 1, totalCount: 6, isEnabled: true)
+        current: PadFocusElementSummary(title: "允许", role: .button, index: 1, totalCount: 6, isEnabled: true),
+        boundaryHit: true
     )
     let samples: [PadCommand] = [
         .hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: "com.apple.finder", focusNavigation: true),

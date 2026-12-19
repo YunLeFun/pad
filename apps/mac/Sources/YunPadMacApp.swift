@@ -298,6 +298,9 @@ struct YunPadMacApp: App {
         if server.isLiveViewActive {
             return "eye.fill"
         }
+        if server.isFocusNavActive {
+            return "viewfinder"
+        }
         return server.connectedDeviceName == nil ? "hand.tap" : "hand.tap.fill"
     }
 
@@ -351,6 +354,22 @@ struct YunPadMacApp: App {
                     }
                     .padding(8)
                     .background(Color.indigo.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                if server.isFocusNavActive {
+                    HStack(spacing: 8) {
+                        Image(systemName: "viewfinder")
+                            .foregroundStyle(.blue)
+                        Text("焦点导航中：\(server.focusNavCurrentTitle ?? server.frontmostAppName)")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer()
+                        Button("停止焦点", role: .destructive) {
+                            server.stopFocusNavigation()
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(8)
+                    .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 if server.configuringMicrophone {
                     Text("请在微信输入法「语音输入」选择「云板 iPhone 麦克风」。设备保留两分钟，期间不采集手机声音。")

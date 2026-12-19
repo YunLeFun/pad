@@ -273,6 +273,7 @@ public final class PadLANClient {
     public private(set) var supportsAppSwitcher = false
     public private(set) var supportsFocusNavigation = false
     public private(set) var focusNavState: PadFocusNavState = .inactive
+    public private(set) var focusBoundaryTick: UInt64 = 0
     public let codexBrowser = PadCodexBrowser()
     public private(set) var supportsCodexSelection = false
     public private(set) var supportsCodexThreads = false
@@ -1097,6 +1098,7 @@ public final class PadLANClient {
         supportsAppSwitcher = false
         supportsFocusNavigation = false
         focusNavState = .inactive
+        focusBoundaryTick = 0
         supportsCodexThreads = false
         supportsCodexSelection = false
         codexBrowser.reset()
@@ -1486,6 +1488,9 @@ public final class PadLANClient {
             composerFocusFailed = true
         case let .focusNavState(state):
             focusNavState = state
+            if state.boundaryHit == true {
+                focusBoundaryTick &+= 1
+            }
         case let .pasteResult(requestID, ok, message):
             finishPendingPaste(requestID: requestID, sessionID: sessionID, ok: ok, message: message)
         case let .approvalRequest(requestID, title, detail, requireBiometric):

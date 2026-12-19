@@ -76,6 +76,7 @@ public final class PadLANServer {
     public private(set) var isLiveViewActive = false
     public private(set) var liveViewTargetTitle: String?
     public private(set) var isFocusNavActive = false
+    public private(set) var focusNavCurrentTitle: String?
     public private(set) var trustedDevices: [PadTrustedDevice] = []
     public private(set) var pendingDevice: PadPendingDevice? {
         didSet {
@@ -1508,10 +1509,16 @@ public final class PadLANServer {
 
     // MARK: - On-Demand Focus Navigation
 
+    /// Stops active accessibility focus navigation (e.g. from the Mac menu bar) and notifies the client.
+    public func stopFocusNavigation() {
+        stopFocusNavigation(notifyClient: true)
+    }
+
     private func startFocusNavigation(for session: ClientSession) {
         let sessionID = session.id
         focusNavSessionID = sessionID
         isFocusNavActive = true
+        focusNavCurrentTitle = nil
         focusNavProvider.start { [weak self] state in
             guard let self,
                   self.focusNavSessionID == sessionID,
@@ -1520,6 +1527,11 @@ public final class PadLANServer {
                   case .authorized = target.authState else {
                 return
             }
+            if let current = state.current {
+                self.focusNavCurrentTitle = "\(current.role.displayName) · \(current.title)"
+            } else {
+                self.focusNavCurrentTitle = state.appName
+            }
             self.send(.focusNavState(state), to: target)
         }
     }
@@ -1527,6 +1539,7 @@ public final class PadLANServer {
     private func stopFocusNavigation(notifyClient: Bool) {
         let previousSessionID = focusNavSessionID
         focusNavSessionID = nil
+        focusNavCurrentTitle = nil
         if isFocusNavActive || previousSessionID != nil {
             isFocusNavActive = false
             focusNavProvider.stop()
@@ -1535,7 +1548,10 @@ public final class PadLANServer {
            let previousSessionID,
            let target = sessions[previousSessionID],
            case .authorized = target.authState {
-            send(.focusNavState(.inactive), to: target)
+            send(
+                .focusNavState(PadFocusNavState(status: .inactive, message: "Mac 端已停止焦点导航")),
+                to: target
+            )
         }
     }
 

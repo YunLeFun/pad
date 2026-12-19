@@ -13,6 +13,7 @@ final class HapticEngine {
         case destructive
         case keyTap
         case caretTick
+        case focusBoundary
         case approvalPrompt
         case connectedUnlock
     }
@@ -85,6 +86,9 @@ final class HapticEngine {
         case .caretTick:
             selection.selectionChanged()
             selection.prepare()
+        case .focusBoundary:
+            rigidImpact.impactOccurred(intensity: 0.55)
+            rigidImpact.prepare()
         case .approvalPrompt:
             mediumImpact.impactOccurred()
             Task {
@@ -110,6 +114,11 @@ final class HapticEngine {
         switch pattern {
         case .caretTick:
             return [transient(intensity: 0.28, sharpness: 0.92, time: 0)]
+        case .focusBoundary:
+            return [
+                transient(intensity: 0.42, sharpness: 0.95, time: 0),
+                transient(intensity: 0.26, sharpness: 0.85, time: 0.055),
+            ]
         case .approvalPrompt:
             return [
                 transient(intensity: 0.78, sharpness: 0.55, time: 0),
