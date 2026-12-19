@@ -1,0 +1,1147 @@
+import Foundation
+import PadProtocol
+
+/// Outcome of executing a single command on the host machine.
+public struct PadCommandExecutionResult: Equatable, Sendable {
+    public let ok: Bool
+    public let message: String?
+    public let restoredClipboard: Bool
+
+    public init(ok: Bool, message: String? = nil, restoredClipboard: Bool = true) {
+        self.ok = ok
+        self.message = message
+        self.restoredClipboard = restoredClipboard
+    }
+}
+
+/// Executes incoming wire commands on the host machine.
+public protocol PadCommandExecutor: Sendable {
+    @discardableResult
+    func execute(_ command: PadCommand) -> PadCommandExecutionResult
+    func releaseTransientInputState()
+    func copyPNGToClipboard(_ pngData: Data) -> PadCommandExecutionResult
+    func copyTextToClipboard(_ text: String) -> PadCommandExecutionResult
+    func pasteCapturedPNG(_ pngData: Data, targetBundleID: String?) -> PadCommandExecutionResult
+    func pasteCapturedText(_ text: String) -> PadCommandExecutionResult
+    @discardableResult
+    func liveViewPointer(at globalPoint: CGPoint, action: PadLiveViewPointerAction, targetBundleID: String?) -> Bool
+    @discardableResult
+    func liveViewScroll(at globalPoint: CGPoint, dx: Double, dy: Double, phase: PadScrollPhase, targetBundleID: String?) -> Bool
+    @discardableResult
+    func activateApplication(bundleID: String) -> Bool
+}
+
+public extension PadCommandExecutor {
+    func releaseTransientInputState() {}
+    func copyPNGToClipboard(_ pngData: Data) -> PadCommandExecutionResult {
+        PadCommandExecutionResult(ok: false, message: "当前平台不支持写入图片到剪贴板")
+    }
+    func copyTextToClipboard(_ text: String) -> PadCommandExecutionResult {
+        PadCommandExecutionResult(ok: false, message: "当前平台不支持写入文字到剪贴板")
+    }
+    func pasteCapturedPNG(_ pngData: Data, targetBundleID: String?) -> PadCommandExecutionResult {
+        PadCommandExecutionResult(ok: false, message: "当前平台不支持粘贴截图")
+    }
+    func pasteCapturedText(_ text: String) -> PadCommandExecutionResult {
+        PadCommandExecutionResult(ok: false, message: "当前平台不支持粘贴识别文字")
+    }
+    @discardableResult
+    func liveViewPointer(at globalPoint: CGPoint, action: PadLiveViewPointerAction, targetBundleID: String?) -> Bool {
+        false
+    }
+    @discardableResult
+    func liveViewScroll(at globalPoint: CGPoint, dx: Double, dy: Double, phase: PadScrollPhase, targetBundleID: String?) -> Bool {
+        false
+    }
+    @discardableResult
+    func activateApplication(bundleID: String) -> Bool {
+        false
+    }
+}
+
+#if os(macOS)
+import AppKit
+@preconcurrency import ApplicationServices
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+
+/// Snapshot of a single pasteboard representation (`type` UTI + raw bytes).
+public struct PadPasteboardEntry: Equatable, Sendable {
+    public let type: String
+    public let data: Data
+
+    public init(type: String, data: Data) {
+        self.type = type
+        self.data = data
+    }
+}
+
+/// Snapshot of a single pasteboard item containing all of its readable representations.
+public struct PadPasteboardItemSnapshot: Equatable, Sendable {
+    public let entries: [PadPasteboardEntry]
+
+    public init(entries: [PadPasteboardEntry]) {
+        self.entries = entries
+    }
+}
+
+public enum PadPasteboardRestoreOutcome: Equatable, Sendable {
+    case restored
+    case skippedOwnershipChanged
+    case failedPreparation
+    case failedWrite
+}
+
+/// Abstraction over `NSPasteboard` so clipboard ownership and failure paths are unit-testable.
+@MainActor
+public protocol PadPasteboardAccess: AnyObject {
+    var changeCount: Int { get }
+    func captureSnapshot() -> [PadPasteboardItemSnapshot]?
+    func clearContents() -> Int
+    func setString(_ string: String) -> Bool
+    func setPNG(_ data: Data) -> Bool
+    func restoreSnapshot(
+        _ snapshot: [PadPasteboardItemSnapshot],
+        expectedChangeCount: Int
+    ) -> PadPasteboardRestoreOutcome
+}
+
+@MainActor
+protocol PadPasteboardRestoreOperations: AnyObject {
+    var changeCount: Int { get }
+    func prepareItems(from snapshot: [PadPasteboardItemSnapshot]) -> [NSPasteboardItem]?
+    func clearContents() -> Int
+    func writeItems(_ items: [NSPasteboardItem]) -> Bool
+}
+
+@MainActor
+private final class NSPasteboardRestoreOperations: PadPasteboardRestoreOperations {
+    private let pasteboard: NSPasteboard
+
+    init(pasteboard: NSPasteboard) {
+        self.pasteboard = pasteboard
+    }
+
+    var changeCount: Int {
+        pasteboard.changeCount
+    }
+
+    func prepareItems(from snapshot: [PadPasteboardItemSnapshot]) -> [NSPasteboardItem]? {
+        var items: [NSPasteboardItem] = []
+        items.reserveCapacity(snapshot.count)
+        for itemSnapshot in snapshot {
+            let item = NSPasteboardItem()
+            for entry in itemSnapshot.entries {
+                guard item.setData(entry.data, forType: NSPasteboard.PasteboardType(entry.type)) else {
+                    return nil
+                }
+            }
+            items.append(item)
+        }
+        return items
+    }
+
+    func clearContents() -> Int {
+        pasteboard.clearContents()
+    }
+
+    func writeItems(_ items: [NSPasteboardItem]) -> Bool {
+        pasteboard.writeObjects(items)
+    }
+}
+
+@MainActor
+public final class SystemPadPasteboardAccess: PadPasteboardAccess {
+    private let pasteboard: NSPasteboard
+    private let restoreOps: any PadPasteboardRestoreOperations
+
+    public init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+        self.restoreOps = NSPasteboardRestoreOperations(pasteboard: pasteboard)
+    }
+
+    init(pasteboard: NSPasteboard, restoreOps: any PadPasteboardRestoreOperations) {
+        self.pasteboard = pasteboard
+        self.restoreOps = restoreOps
+    }
+
+    public var changeCount: Int {
+        restoreOps.changeCount
+    }
+
+    public func captureSnapshot() -> [PadPasteboardItemSnapshot]? {
+        guard let items = pasteboard.pasteboardItems else {
+            return (pasteboard.types?.isEmpty ?? true) ? [] : nil
+        }
+        if items.isEmpty {
+            return (pasteboard.types?.isEmpty ?? true) ? [] : nil
+        }
+        var snapshot: [PadPasteboardItemSnapshot] = []
+        snapshot.reserveCapacity(items.count)
+        for item in items {
+            var entries: [PadPasteboardEntry] = []
+            entries.reserveCapacity(item.types.count)
+            for type in item.types {
+                guard let data = item.data(forType: type) else {
+                    // Abort rather than silently dropping unreadable/promised clipboard representations.
+                    return nil
+                }
+                entries.append(PadPasteboardEntry(type: type.rawValue, data: data))
+            }
+            snapshot.append(PadPasteboardItemSnapshot(entries: entries))
+        }
+        return snapshot
+    }
+
+    public func clearContents() -> Int {
+        restoreOps.clearContents()
+    }
+
+    public func setPNG(_ data: Data) -> Bool {
+        pasteboard.setData(data, forType: .png)
+    }
+
+    public func setString(_ string: String) -> Bool {
+        pasteboard.setString(string, forType: .string)
+    }
+
+    public func restoreSnapshot(
+        _ snapshot: [PadPasteboardItemSnapshot],
+        expectedChangeCount: Int
+    ) -> PadPasteboardRestoreOutcome {
+        // Construct and validate every item BEFORE clearing so a failed preparation never wipes the clipboard.
+        guard let items = restoreOps.prepareItems(from: snapshot) else {
+            return .failedPreparation
+        }
+
+        guard restoreOps.changeCount == expectedChangeCount else {
+            return .skippedOwnershipChanged
+        }
+
+        let clearedCount = restoreOps.clearContents()
+        guard !items.isEmpty else {
+            return .restored
+        }
+
+        guard restoreOps.changeCount == clearedCount else {
+            return .skippedOwnershipChanged
+        }
+
+        return restoreOps.writeItems(items) ? .restored : .failedWrite
+    }
+}
+
+enum PadKeyboardEventSpec: Equatable, Sendable {
+    case flagsChanged(keyCode: UInt16, flagsRawValue: UInt64, delayAfterUs: useconds_t)
+    case keyDown(keyCode: UInt16, flagsRawValue: UInt64, delayAfterUs: useconds_t)
+    case keyUp(keyCode: UInt16, flagsRawValue: UInt64, delayAfterUs: useconds_t)
+    case systemDefinedKey(keyType: Int32, isDown: Bool, delayAfterUs: useconds_t)
+}
+
+/// Injects native macOS keyboard, modifier (`flagsChanged`), pointer, and clipboard-paste events.
+/// Call `execute(_:)` from a background serial queue to preserve strict ordering without blocking the main actor.
+public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
+    typealias KeyboardEventBuilder = @Sendable (PadKeyboardEventSpec) -> CGEvent?
+    typealias KeyboardEventPoster = @Sendable (CGEvent) -> Void
+
+    private let pasteboardFactory: @MainActor @Sendable () -> any PadPasteboardAccess
+    private let frontmostID: @MainActor @Sendable () -> String?
+    private let accessibilityProvider: @Sendable () -> Bool
+    private let pasteAction: (@Sendable (_ pressReturnAfter: Bool) -> PadCommandExecutionResult)?
+    private let eventBuilder: KeyboardEventBuilder
+    private let eventPoster: KeyboardEventPoster
+    private let heldButtonsLock = NSLock()
+    private var heldButtons: Set<PadMouseButton> = []
+
+    public init(
+        frontmostID: @escaping @MainActor @Sendable () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier },
+        pasteboardFactory: @escaping @MainActor @Sendable () -> any PadPasteboardAccess = { SystemPadPasteboardAccess() },
+        accessibilityProvider: @escaping @Sendable () -> Bool = { MacCGEventInjector.hasAccessibilityPermission },
+        pasteAction: (@Sendable (_ pressReturnAfter: Bool) -> PadCommandExecutionResult)? = nil
+    ) {
+        self.frontmostID = frontmostID
+        self.pasteboardFactory = pasteboardFactory
+        self.accessibilityProvider = accessibilityProvider
+        self.pasteAction = pasteAction
+        self.eventBuilder = Self.defaultBuildEvent
+        self.eventPoster = { $0.post(tap: .cghidEventTap) }
+    }
+
+    init(
+        frontmostID: @escaping @MainActor @Sendable () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier },
+        pasteboardFactory: @escaping @MainActor @Sendable () -> any PadPasteboardAccess = { SystemPadPasteboardAccess() },
+        accessibilityProvider: @escaping @Sendable () -> Bool = { MacCGEventInjector.hasAccessibilityPermission },
+        pasteAction: (@Sendable (_ pressReturnAfter: Bool) -> PadCommandExecutionResult)? = nil,
+        eventBuilder: @escaping KeyboardEventBuilder,
+        eventPoster: @escaping KeyboardEventPoster
+    ) {
+        self.frontmostID = frontmostID
+        self.pasteboardFactory = pasteboardFactory
+        self.accessibilityProvider = accessibilityProvider
+        self.pasteAction = pasteAction
+        self.eventBuilder = eventBuilder
+        self.eventPoster = eventPoster
+    }
+
+    public static var hasAccessibilityPermission: Bool {
+        AXIsProcessTrusted()
+    }
+
+    public static func requestAccessibilityPermission() {
+        let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary)
+    }
+
+    @discardableResult
+    public func execute(_ command: PadCommand) -> PadCommandExecutionResult {
+        switch command {
+        case .motionOffer, .motionStart, .motionSync, .hello, .helloAck, .hostState, .pasteResult,
+             .approvalRequest, .approvalResponse, .approvalCancelled,
+             .screenCaptureRequest, .screenCaptureFrame, .screenCaptureError,
+             .screenCaptureCommit, .screenCaptureCommitResult, .screenCaptureCancel,
+             .liveViewTargetsRequest, .liveViewTargetsResponse, .liveViewStart, .liveViewOffer,
+             .liveViewUpdate, .liveViewState, .liveViewError, .liveViewStop,
+             .liveViewRequestKeyframe, .liveViewPointer, .liveViewScroll, .liveViewActivateTarget:
+            return PadCommandExecutionResult(ok: true)
+        case let .keyTap(keyCode, modifiers, emitModifierFlagsChanged):
+            let ok = keyTap(
+                keyCode: keyCode,
+                modifiers: modifiers,
+                emitModifierFlagsChanged: emitModifierFlagsChanged
+            )
+            return PadCommandExecutionResult(ok: ok, message: ok ? nil : "Mac 键盘事件创建失败")
+        case let .keyState(keyCode, modifiers, isDown):
+            let ok = keyState(keyCode: keyCode, modifiers: modifiers, isDown: isDown)
+            return PadCommandExecutionResult(ok: ok, message: ok ? nil : "Mac 键盘事件创建失败")
+        case let .modifierTap(keyCode):
+            let ok = modifierTap(keyCode: keyCode)
+            return PadCommandExecutionResult(ok: ok, message: ok ? nil : "Mac 修饰键事件创建失败")
+        case let .mediaKey(key):
+            let ok = mediaKeyTap(key)
+            return PadCommandExecutionResult(ok: ok, message: ok ? nil : "Mac 媒体键事件创建失败")
+        case let .pasteText(_, text, pressReturnAfter):
+            guard !text.isEmpty else { return .init(ok: false, message: "文本为空") }
+            return pasteSerialized(.text(text), pressReturnAfter: pressReturnAfter)
+        case let .pasteImage(_, data, target):
+            guard !target.isEmpty, let png = Self.normalizedPNG(data) else {
+                return .init(ok: false, message: "图片无效或尺寸过大")
+            }
+            return pasteSerialized(.image(png, target), pressReturnAfter: false)
+        case let .pointerDelta(dx, dy):
+            pointerDelta(dx: dx, dy: dy)
+            return PadCommandExecutionResult(ok: true)
+        case let .scrollDelta(dx, dy, phase):
+            scrollDelta(dx: dx, dy: dy, phase: phase)
+            return PadCommandExecutionResult(ok: true)
+        case let .mouseClick(button):
+            mouseClick(button: button)
+            return PadCommandExecutionResult(ok: true)
+        case let .mouseButton(button, isDown):
+            mouseButton(button: button, isDown: isDown)
+            return PadCommandExecutionResult(ok: true)
+        }
+    }
+
+    /// Posts a pre-validated standalone `flagsChanged` press/release pair so IMEs like WeType
+    /// detect bare Shift toggles without leaving unmatched modifier state on failure.
+    @discardableResult
+    public func modifierTap(keyCode: PadKeyCode) -> Bool {
+        guard let flag = cgModifierFlag(for: keyCode) else { return false }
+        let specs: [PadKeyboardEventSpec] = [
+            .flagsChanged(keyCode: keyCode.rawValue, flagsRawValue: flag.rawValue, delayAfterUs: 40_000),
+            .flagsChanged(keyCode: keyCode.rawValue, flagsRawValue: 0, delayAfterUs: 0),
+        ]
+        return buildAndPost(specs)
+    }
+
+    /// Posts a pre-validated system-defined media key press/release pair (volume up/down/mute).
+    @discardableResult
+    public func mediaKeyTap(_ key: PadMediaKey) -> Bool {
+        buildAndPost(mediaKeySpecs(for: key))
+    }
+
+    func mediaKeySpecs(for key: PadMediaKey) -> [PadKeyboardEventSpec] {
+        let keyType: Int32 = switch key {
+        case .volumeUp: 0 // NX_KEYTYPE_SOUND_UP
+        case .volumeDown: 1 // NX_KEYTYPE_SOUND_DOWN
+        case .mute: 7 // NX_KEYTYPE_MUTE
+        }
+        return [
+            .systemDefinedKey(keyType: keyType, isDown: true, delayAfterUs: 25_000),
+            .systemDefinedKey(keyType: keyType, isDown: false, delayAfterUs: 0),
+        ]
+    }
+
+    /// Pre-builds the entire key + modifier event sequence before posting a single event,
+    /// guaranteeing paired modifier transitions with zero unmatched presses on creation failure.
+    @discardableResult
+    public func keyTap(keyCode: PadKeyCode, modifiers: PadModifierFlags, emitModifierFlagsChanged: Bool) -> Bool {
+        let specs = keyTapSpecs(
+            keyCode: keyCode,
+            modifiers: modifiers,
+            emitModifierFlagsChanged: emitModifierFlagsChanged
+        )
+        return buildAndPost(specs)
+    }
+
+    @discardableResult
+    public func keyState(keyCode: PadKeyCode, modifiers: PadModifierFlags, isDown: Bool) -> Bool {
+        let spec: PadKeyboardEventSpec
+        if keyCode.isModifier {
+            let flags = isDown ? (cgModifierFlag(for: keyCode) ?? []) : []
+            spec = .flagsChanged(keyCode: keyCode.rawValue, flagsRawValue: flags.rawValue, delayAfterUs: 0)
+        } else {
+            let cgFlags = eventFlags(for: keyCode, modifiers: modifiers)
+            spec = isDown
+                ? .keyDown(keyCode: keyCode.rawValue, flagsRawValue: cgFlags.rawValue, delayAfterUs: 0)
+                : .keyUp(keyCode: keyCode.rawValue, flagsRawValue: cgFlags.rawValue, delayAfterUs: 0)
+        }
+        return buildAndPost([spec])
+    }
+
+    func keyTapSpecs(
+        keyCode: PadKeyCode,
+        modifiers: PadModifierFlags,
+        emitModifierFlagsChanged: Bool
+    ) -> [PadKeyboardEventSpec] {
+        var specs: [PadKeyboardEventSpec] = []
+        let cgFlags = eventFlags(for: keyCode, modifiers: modifiers)
+
+        if emitModifierFlagsChanged && !modifiers.isEmpty {
+            let downSpecs = modifierTransitionSpecs(modifiers: modifiers, isDown: true)
+            specs.append(contentsOf: downSpecs)
+            if !downSpecs.isEmpty {
+                let last = specs.removeLast()
+                specs.append(last.withDelay(12_000))
+            }
+        }
+
+        specs.append(.keyDown(keyCode: keyCode.rawValue, flagsRawValue: cgFlags.rawValue, delayAfterUs: 25_000))
+        specs.append(
+            .keyUp(
+                keyCode: keyCode.rawValue,
+                flagsRawValue: cgFlags.rawValue,
+                delayAfterUs: (emitModifierFlagsChanged && !modifiers.isEmpty) ? 12_000 : 0
+            )
+        )
+
+        if emitModifierFlagsChanged && !modifiers.isEmpty {
+            specs.append(contentsOf: modifierTransitionSpecs(modifiers: modifiers, isDown: false))
+        }
+        return specs
+    }
+
+    private func buildPreparedEvents(from specs: [PadKeyboardEventSpec]) -> [(CGEvent, useconds_t)]? {
+        var prepared: [(CGEvent, useconds_t)] = []
+        prepared.reserveCapacity(specs.count)
+        for spec in specs {
+            guard let event = eventBuilder(spec) else {
+                return nil
+            }
+            prepared.append((event, spec.delayAfterUs))
+        }
+        return prepared
+    }
+
+    private func postPreparedEvents(_ events: [(CGEvent, useconds_t)]) {
+        for (event, delayUs) in events {
+            eventPoster(event)
+            if delayUs > 0 {
+                usleep(delayUs)
+            }
+        }
+    }
+
+    private func buildAndPost(_ specs: [PadKeyboardEventSpec]) -> Bool {
+        guard let prepared = buildPreparedEvents(from: specs) else {
+            return false
+        }
+        postPreparedEvents(prepared)
+        return true
+    }
+
+    private enum PastePreparation: Sendable {
+        case ready(snapshot: [PadPasteboardItemSnapshot], injectedChangeCount: Int)
+        case failed(PadCommandExecutionResult)
+    }
+
+    public func copyPNGToClipboard(_ pngData: Data) -> PadCommandExecutionResult {
+        guard !pngData.isEmpty else {
+            return PadCommandExecutionResult(ok: false, message: "截图数据为空")
+        }
+        return writeToClipboard { pasteboard in
+            pasteboard.setPNG(pngData)
+        }
+    }
+
+    public func copyTextToClipboard(_ text: String) -> PadCommandExecutionResult {
+        guard !text.isEmpty else {
+            return PadCommandExecutionResult(ok: false, message: "文本为空")
+        }
+        return writeToClipboard { pasteboard in
+            pasteboard.setString(text)
+        }
+    }
+
+    public func pasteCapturedPNG(_ pngData: Data, targetBundleID: String?) -> PadCommandExecutionResult {
+        guard !pngData.isEmpty else {
+            return PadCommandExecutionResult(ok: false, message: "截图数据为空")
+        }
+        let target = targetBundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return pasteSerialized(.image(pngData, (target?.isEmpty == false) ? target : nil), pressReturnAfter: false)
+    }
+
+    public func pasteCapturedText(_ text: String) -> PadCommandExecutionResult {
+        guard !text.isEmpty else {
+            return PadCommandExecutionResult(ok: false, message: "文本为空")
+        }
+        return pasteSerialized(.text(text), pressReturnAfter: false)
+    }
+
+    private func writeToClipboard(_ writer: @MainActor (any PadPasteboardAccess) -> Bool) -> PadCommandExecutionResult {
+        let factory = pasteboardFactory
+        return runOnMainSync {
+            let pasteboard = factory()
+            let beforeCount = pasteboard.changeCount
+            let afterClearCount = pasteboard.clearContents()
+            guard pasteboard.changeCount == afterClearCount, afterClearCount != beforeCount else {
+                return PadCommandExecutionResult(
+                    ok: false,
+                    message: "Mac 剪贴板已被其他应用更新，写入失败",
+                    restoredClipboard: false
+                )
+            }
+            guard writer(pasteboard) else {
+                return PadCommandExecutionResult(
+                    ok: false,
+                    message: "写入 Mac 剪贴板失败",
+                    restoredClipboard: false
+                )
+            }
+            guard pasteboard.changeCount == afterClearCount else {
+                return PadCommandExecutionResult(
+                    ok: false,
+                    message: "写入 Mac 剪贴板期间被其他应用更新",
+                    restoredClipboard: false
+                )
+            }
+            return PadCommandExecutionResult(ok: true)
+        }
+    }
+
+    /// Runs the full paste sequence synchronously on the caller's serial executor queue so subsequent
+    /// commands (such as Return) and rapid successive pastes cannot interleave or clobber the clipboard.
+    private enum Content: Sendable {
+        case text(String)
+        case image(Data, String?)
+    }
+
+    // Bound decoded dimensions before allocating pixels. Publish only a fresh PNG.
+    private static func normalizedPNG(_ data: Data) -> Data? {
+        guard data.count <= PadServiceConstants.maxImageBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?,
+              [UTType.png.identifier, UTType.jpeg.identifier].contains(type),
+              CGImageSourceGetCount(source) == 1,
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = info[kCGImagePropertyPixelWidth] as? Int,
+              let h = info[kCGImagePropertyPixelHeight] as? Int,
+              (1...PadServiceConstants.maxImageSide).contains(max(w, h)), min(w, h) > 0,
+              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? output as Data : nil
+    }
+
+    private func pasteSerialized(_ content: Content, pressReturnAfter: Bool) -> PadCommandExecutionResult {
+        guard accessibilityProvider() else {
+            return PadCommandExecutionResult(ok: false, message: "Mac 未授予辅助功能权限，请先在系统设置中开启")
+        }
+
+        // Pre-allocate the entire keyboard sequence (Cmd+V and optional Return) BEFORE touching the clipboard.
+        // If any CGEvent creation fails, we abort cleanly with zero partial events or clipboard churn.
+        var preparedCmdV: [(CGEvent, useconds_t)] = []
+        var preparedReturn: [(CGEvent, useconds_t)] = []
+        if pasteAction == nil {
+            let cmdVSpecs = keyTapSpecs(keyCode: .v, modifiers: [.command], emitModifierFlagsChanged: true)
+            guard let cmdV = buildPreparedEvents(from: cmdVSpecs) else {
+                return PadCommandExecutionResult(ok: false, message: "Mac 键盘事件创建失败，已取消粘贴")
+            }
+            preparedCmdV = cmdV
+
+            if pressReturnAfter {
+                let returnSpecs = keyTapSpecs(keyCode: .returnKey, modifiers: [], emitModifierFlagsChanged: false)
+                guard let returnEvents = buildPreparedEvents(from: returnSpecs) else {
+                    return PadCommandExecutionResult(ok: false, message: "Mac 自动回车事件创建失败，已取消粘贴")
+                }
+                preparedReturn = returnEvents
+            }
+        }
+
+        let factory = pasteboardFactory
+        let preparation: PastePreparation = runOnMainSync {
+            let pasteboard = factory()
+            let beforeCount = pasteboard.changeCount
+            guard let captured = pasteboard.captureSnapshot(),
+                  pasteboard.changeCount == beforeCount else {
+                return .failed(
+                    PadCommandExecutionResult(
+                        ok: false,
+                        message: "Mac 剪贴板包含暂不可备份内容，已取消粘贴以防覆盖"
+                    )
+                )
+            }
+
+            if case let .image(_, target) = content, let target, self.frontmostID() != target {
+                return .failed(.init(ok: false, message: "Mac 前台应用已切换，已取消粘贴"))
+            }
+            let afterClearCount = pasteboard.clearContents()
+            guard pasteboard.changeCount == afterClearCount else {
+                return .failed(
+                    PadCommandExecutionResult(
+                        ok: false,
+                        message: "Mac 剪贴板已被其他应用更新，已取消粘贴",
+                        restoredClipboard: false
+                    )
+                )
+            }
+
+            let written = switch content {
+            case .text(let text): pasteboard.setString(text)
+            case .image(let png, _): pasteboard.setPNG(png)
+            }
+            guard written else {
+                let restore = pasteboard.restoreSnapshot(captured, expectedChangeCount: afterClearCount)
+                let (message, restored) = Self.describePrePasteRestoreFailure(restore)
+                return .failed(
+                    PadCommandExecutionResult(
+                        ok: false,
+                        message: message,
+                        restoredClipboard: restored
+                    )
+                )
+            }
+
+            // On macOS, a write goes into the cleared pasteboard without changing `afterClearCount`.
+            // Any deviation means another process modified the clipboard mid-write; abort before pasting.
+            guard pasteboard.changeCount == afterClearCount else {
+                return .failed(
+                    PadCommandExecutionResult(
+                        ok: false,
+                        message: "写入 Mac 剪贴板期间被其他应用更新，已取消粘贴以防误贴",
+                        restoredClipboard: false
+                    )
+                )
+            }
+
+            return .ready(snapshot: captured, injectedChangeCount: afterClearCount)
+        }
+
+        guard case let .ready(snapshot, injectedCount) = preparation else {
+            if case let .failed(result) = preparation {
+                return result
+            }
+            return PadCommandExecutionResult(ok: false, message: "Mac 剪贴板准备失败")
+        }
+
+        let injectionResult: PadCommandExecutionResult
+        if case let .image(_, target) = content,
+           !runOnMainSync({ (target == nil || self.frontmostID() == target) && factory().changeCount == injectedCount }) {
+            injectionResult = .init(ok: false, message: "应用或剪贴板已改变，已取消粘贴")
+        } else if let pasteAction {
+            injectionResult = pasteAction(pressReturnAfter)
+        } else {
+            postPreparedEvents(preparedCmdV)
+            // Give the target app time to consume Cmd+V before sending Return or restoring the clipboard.
+            usleep(80_000)
+
+            if pressReturnAfter {
+                postPreparedEvents(preparedReturn)
+            }
+
+            usleep(170_000)
+            injectionResult = PadCommandExecutionResult(ok: true)
+        }
+
+        return runOnMainSync {
+            let pasteboard = factory()
+            let restoreOutcome = pasteboard.restoreSnapshot(snapshot, expectedChangeCount: injectedCount)
+            var messages: [String] = []
+            if let existing = injectionResult.message, !existing.isEmpty {
+                messages.append(existing)
+            }
+            let restoredClipboard: Bool
+            switch restoreOutcome {
+            case .restored:
+                restoredClipboard = true
+            case .skippedOwnershipChanged:
+                restoredClipboard = false
+                messages.append(
+                    injectionResult.ok
+                        ? "剪贴板已被其他应用更新，已跳过回滚"
+                        : "剪贴板已被其他应用更新，已跳过回滚"
+                )
+            case .failedPreparation, .failedWrite:
+                restoredClipboard = false
+                messages.append("恢复原剪贴板失败")
+            }
+
+            let combinedMessage = messages.isEmpty ? nil : messages.joined(separator: "；")
+            return PadCommandExecutionResult(
+                ok: injectionResult.ok,
+                message: combinedMessage,
+                restoredClipboard: restoredClipboard
+            )
+        }
+    }
+
+    private static func describePrePasteRestoreFailure(_ outcome: PadPasteboardRestoreOutcome) -> (String, Bool) {
+        switch outcome {
+        case .restored:
+            return ("写入 Mac 剪贴板失败，已恢复原剪贴板", true)
+        case .skippedOwnershipChanged:
+            return ("写入 Mac 剪贴板失败，且剪贴板已被其他应用更新，已跳过回滚", false)
+        case .failedPreparation, .failedWrite:
+            return ("写入 Mac 剪贴板失败，且恢复原剪贴板失败", false)
+        }
+    }
+
+    private func runOnMainSync<T: Sendable>(_ work: @MainActor () -> T) -> T {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated(work)
+        }
+        return DispatchQueue.main.sync {
+            MainActor.assumeIsolated(work)
+        }
+    }
+
+    public func releaseTransientInputState() {
+        let buttons = heldButtonsLock.withLock { Array(heldButtons) }
+        guard !buttons.isEmpty else { return }
+        let at = CGEvent(source: nil)?.location ?? .zero
+        let source = CGEventSource(stateID: .hidSystemState)
+        var released: [PadMouseButton] = []
+        for button in buttons {
+            let (_, upType, cgButton) = cgMouseSpec(for: button)
+            var posted = false
+            for _ in 0..<3 {
+                if let event = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: at, mouseButton: cgButton) {
+                    event.post(tap: .cghidEventTap)
+                    posted = true
+                    break
+                }
+                usleep(5_000)
+            }
+            if posted {
+                released.append(button)
+            }
+        }
+        if !released.isEmpty {
+            heldButtonsLock.withLock {
+                for button in released {
+                    heldButtons.remove(button)
+                }
+            }
+        }
+    }
+
+    public func pointerDelta(dx: Double, dy: Double) {
+        let current = CGEvent(source: nil)?.location ?? .zero
+        let next = clampToActiveDisplays(CGPoint(x: current.x + dx, y: current.y + dy))
+        let realDX = next.x - current.x
+        let realDY = next.y - current.y
+        let draggedButton: PadMouseButton? = heldButtonsLock.withLock {
+            if heldButtons.contains(.left) { return .left }
+            if heldButtons.contains(.right) { return .right }
+            return nil
+        }
+        let (mouseType, cgButton): (CGEventType, CGMouseButton) = switch draggedButton {
+        case .left: (.leftMouseDragged, .left)
+        case .right: (.rightMouseDragged, .right)
+        default: (.mouseMoved, .left)
+        }
+        let event = CGEvent(
+            mouseEventSource: CGEventSource(stateID: .hidSystemState),
+            mouseType: mouseType,
+            mouseCursorPosition: next,
+            mouseButton: cgButton
+        )
+        event?.setDoubleValueField(.mouseEventDeltaX, value: realDX)
+        event?.setDoubleValueField(.mouseEventDeltaY, value: realDY)
+        event?.post(tap: .cghidEventTap)
+    }
+
+    public func scrollDelta(dx: Double, dy: Double, phase: PadScrollPhase = .changed) {
+        let event = CGEvent(
+            scrollWheelEvent2Source: CGEventSource(stateID: .hidSystemState),
+            units: .pixel,
+            wheelCount: 2,
+            wheel1: Int32(dy.rounded()),
+            wheel2: Int32(dx.rounded()),
+            wheel3: 0
+        )
+        let cgPhase: Int64 = switch phase {
+        case .began: 1
+        case .changed: 2
+        case .ended: 4
+        }
+        event?.setIntegerValueField(.scrollWheelEventScrollPhase, value: cgPhase)
+        event?.post(tap: .cghidEventTap)
+    }
+
+    public func mouseButton(button: PadMouseButton, isDown: Bool) {
+        let alreadyHeld = heldButtonsLock.withLock { heldButtons.contains(button) }
+        // Ignore duplicate mouse-down heartbeats used to renew the server's held-drag lease.
+        if isDown && alreadyHeld { return }
+        if !isDown && !alreadyHeld { return }
+
+        let at = CGEvent(source: nil)?.location ?? .zero
+        let (downType, upType, cgButton) = cgMouseSpec(for: button)
+        let source = CGEventSource(stateID: .hidSystemState)
+        guard let event = CGEvent(
+            mouseEventSource: source,
+            mouseType: isDown ? downType : upType,
+            mouseCursorPosition: at,
+            mouseButton: cgButton
+        ) else {
+            // Retain unresolved held state when mouse-up construction fails so later cleanup retries it.
+            return
+        }
+        event.post(tap: .cghidEventTap)
+        heldButtonsLock.withLock {
+            if isDown {
+                heldButtons.insert(button)
+            } else {
+                heldButtons.remove(button)
+            }
+        }
+    }
+
+    public func mouseClick(button: PadMouseButton) {
+        let at = CGEvent(source: nil)?.location ?? .zero
+        let (downType, upType, cgButton) = cgMouseSpec(for: button)
+        let source = CGEventSource(stateID: .hidSystemState)
+        guard let downEvent = CGEvent(mouseEventSource: source, mouseType: downType, mouseCursorPosition: at, mouseButton: cgButton),
+              let upEvent = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: at, mouseButton: cgButton) else {
+            return
+        }
+        downEvent.post(tap: .cghidEventTap)
+        usleep(18_000)
+        upEvent.post(tap: .cghidEventTap)
+    }
+
+    @discardableResult
+    public func activateApplication(bundleID: String) -> Bool {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return runOnMainSync {
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed).first else {
+                return false
+            }
+            if app.isHidden {
+                app.unhide()
+            }
+            return app.activate(options: [])
+        }
+    }
+
+    private func ensureApplicationFrontmostIfNeeded(_ bundleID: String?) {
+        guard let trimmed = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return
+        }
+        let didActivate = runOnMainSync { () -> Bool in
+            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == trimmed {
+                return false
+            }
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed).first else {
+                return false
+            }
+            if app.isHidden {
+                app.unhide()
+            }
+            return app.activate(options: [])
+        }
+        if didActivate {
+            usleep(40_000)
+        }
+    }
+
+    @discardableResult
+    public func liveViewPointer(
+        at globalPoint: CGPoint,
+        action: PadLiveViewPointerAction,
+        targetBundleID: String?
+    ) -> Bool {
+        guard accessibilityProvider() else { return false }
+        let clamped = clampToActiveDisplays(globalPoint)
+        if action != .move {
+            ensureApplicationFrontmostIfNeeded(targetBundleID)
+        }
+        let source = CGEventSource(stateID: .hidSystemState)
+        switch action {
+        case .move:
+            guard let event = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: clamped, mouseButton: .left) else {
+                return false
+            }
+            event.post(tap: .cghidEventTap)
+            return true
+        case .leftClick:
+            guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: clamped, mouseButton: .left),
+                  let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: clamped, mouseButton: .left) else {
+                return false
+            }
+            down.setIntegerValueField(.mouseEventClickState, value: 1)
+            up.setIntegerValueField(.mouseEventClickState, value: 1)
+            down.post(tap: .cghidEventTap)
+            usleep(18_000)
+            up.post(tap: .cghidEventTap)
+            return true
+        case .doubleClick:
+            guard let down1 = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: clamped, mouseButton: .left),
+                  let up1 = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: clamped, mouseButton: .left),
+                  let down2 = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: clamped, mouseButton: .left),
+                  let up2 = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: clamped, mouseButton: .left) else {
+                return false
+            }
+            down1.setIntegerValueField(.mouseEventClickState, value: 1)
+            up1.setIntegerValueField(.mouseEventClickState, value: 1)
+            down2.setIntegerValueField(.mouseEventClickState, value: 2)
+            up2.setIntegerValueField(.mouseEventClickState, value: 2)
+            down1.post(tap: .cghidEventTap)
+            usleep(15_000)
+            up1.post(tap: .cghidEventTap)
+            usleep(30_000)
+            down2.post(tap: .cghidEventTap)
+            usleep(15_000)
+            up2.post(tap: .cghidEventTap)
+            return true
+        case .rightClick:
+            guard let down = CGEvent(mouseEventSource: source, mouseType: .rightMouseDown, mouseCursorPosition: clamped, mouseButton: .right),
+                  let up = CGEvent(mouseEventSource: source, mouseType: .rightMouseUp, mouseCursorPosition: clamped, mouseButton: .right) else {
+                return false
+            }
+            down.post(tap: .cghidEventTap)
+            usleep(18_000)
+            up.post(tap: .cghidEventTap)
+            return true
+        case .leftDown:
+            guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: clamped, mouseButton: .left) else {
+                return false
+            }
+            down.post(tap: .cghidEventTap)
+            heldButtonsLock.withLock { _ = heldButtons.insert(.left) }
+            return true
+        case .leftDrag:
+            guard let drag = CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: clamped, mouseButton: .left) else {
+                return false
+            }
+            drag.post(tap: .cghidEventTap)
+            return true
+        case .leftUp:
+            guard let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: clamped, mouseButton: .left) else {
+                return false
+            }
+            up.post(tap: .cghidEventTap)
+            heldButtonsLock.withLock { _ = heldButtons.remove(.left) }
+            return true
+        }
+    }
+
+    @discardableResult
+    public func liveViewScroll(
+        at globalPoint: CGPoint,
+        dx: Double,
+        dy: Double,
+        phase: PadScrollPhase,
+        targetBundleID: String?
+    ) -> Bool {
+        guard accessibilityProvider() else { return false }
+        let clamped = clampToActiveDisplays(globalPoint)
+        ensureApplicationFrontmostIfNeeded(targetBundleID)
+        let source = CGEventSource(stateID: .hidSystemState)
+        if let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: clamped, mouseButton: .left) {
+            move.post(tap: .cghidEventTap)
+        }
+        guard let event = CGEvent(
+            scrollWheelEvent2Source: source,
+            units: .pixel,
+            wheelCount: 2,
+            wheel1: Int32(dy.rounded()),
+            wheel2: Int32(dx.rounded()),
+            wheel3: 0
+        ) else {
+            return false
+        }
+        let cgPhase: Int64 = switch phase {
+        case .began: 1
+        case .changed: 2
+        case .ended: 4
+        }
+        event.setIntegerValueField(.scrollWheelEventScrollPhase, value: cgPhase)
+        event.post(tap: .cghidEventTap)
+        return true
+    }
+
+    private func cgMouseSpec(for button: PadMouseButton) -> (CGEventType, CGEventType, CGMouseButton) {
+        switch button {
+        case .left: (.leftMouseDown, .leftMouseUp, .left)
+        case .right: (.rightMouseDown, .rightMouseUp, .right)
+        case .middle: (.otherMouseDown, .otherMouseUp, .center)
+        }
+    }
+
+    private func clampToActiveDisplays(_ point: CGPoint) -> CGPoint {
+        var displayCount: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &displayCount) == .success, displayCount > 0 else {
+            return point
+        }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
+        guard CGGetActiveDisplayList(displayCount, &displays, &displayCount) == .success else {
+            return point
+        }
+        var bestPoint = point
+        var bestDistanceSq = Double.infinity
+        for id in displays.prefix(Int(displayCount)) {
+            let bounds = CGDisplayBounds(id)
+            guard !bounds.isNull, !bounds.isEmpty else { continue }
+            if bounds.contains(point) {
+                return point
+            }
+            let clamped = CGPoint(
+                x: min(max(point.x, bounds.minX), max(bounds.minX, bounds.maxX - 1)),
+                y: min(max(point.y, bounds.minY), max(bounds.minY, bounds.maxY - 1))
+            )
+            let dx = Double(clamped.x - point.x)
+            let dy = Double(clamped.y - point.y)
+            let distanceSq = dx * dx + dy * dy
+            if distanceSq < bestDistanceSq {
+                bestDistanceSq = distanceSq
+                bestPoint = clamped
+            }
+        }
+        return bestPoint
+    }
+
+    private static func defaultBuildEvent(_ spec: PadKeyboardEventSpec) -> CGEvent? {
+        let source = CGEventSource(stateID: .hidSystemState)
+        switch spec {
+        case let .flagsChanged(keyCode, flagsRawValue, _):
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true) else {
+                return nil
+            }
+            event.type = .flagsChanged
+            event.flags = CGEventFlags(rawValue: flagsRawValue)
+            return event
+        case let .keyDown(keyCode, flagsRawValue, _):
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true) else {
+                return nil
+            }
+            event.flags = CGEventFlags(rawValue: flagsRawValue)
+            return event
+        case let .keyUp(keyCode, flagsRawValue, _):
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+                return nil
+            }
+            event.flags = CGEventFlags(rawValue: flagsRawValue)
+            return event
+        case let .systemDefinedKey(keyType, isDown, _):
+            let stateFlag: Int = isDown ? 0x0A : 0x0B
+            let modifierFlags = NSEvent.ModifierFlags(rawValue: UInt(stateFlag << 8))
+            let data1 = (Int(keyType) << 16) | (stateFlag << 8)
+            return NSEvent.otherEvent(
+                with: .systemDefined,
+                location: .zero,
+                modifierFlags: modifierFlags,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                subtype: 8,
+                data1: data1,
+                data2: -1
+            )?.cgEvent
+        }
+    }
+
+    private func modifierTransitionSpecs(modifiers: PadModifierFlags, isDown: Bool) -> [PadKeyboardEventSpec] {
+        let pairs: [(PadModifierFlags, PadKeyCode, CGEventFlags)] = [
+            (.secondaryFn, .secondaryFn, .maskSecondaryFn),
+            (.control, .control, .maskControl),
+            (.option, .option, .maskAlternate),
+            (.shift, .leftShift, .maskShift),
+            (.command, .command, .maskCommand),
+        ]
+        var activeFlags: CGEventFlags = isDown ? [] : cgFlags(for: modifiers)
+        let sequence = isDown ? pairs : pairs.reversed()
+        var specs: [PadKeyboardEventSpec] = []
+        for (mod, code, flag) in sequence where modifiers.contains(mod) {
+            if isDown {
+                activeFlags.insert(flag)
+            } else {
+                activeFlags.remove(flag)
+            }
+            specs.append(.flagsChanged(keyCode: code.rawValue, flagsRawValue: activeFlags.rawValue, delayAfterUs: 0))
+        }
+        return specs
+    }
+
+    private func eventFlags(for keyCode: PadKeyCode, modifiers: PadModifierFlags) -> CGEventFlags {
+        var flags = cgFlags(for: modifiers)
+        switch keyCode {
+        case .f5, .f6:
+            flags.insert(.maskSecondaryFn)
+        default:
+            break
+        }
+        return flags
+    }
+
+    private func cgFlags(for modifiers: PadModifierFlags) -> CGEventFlags {
+        var flags: CGEventFlags = []
+        if modifiers.contains(.command) { flags.insert(.maskCommand) }
+        if modifiers.contains(.shift) { flags.insert(.maskShift) }
+        if modifiers.contains(.control) { flags.insert(.maskControl) }
+        if modifiers.contains(.option) { flags.insert(.maskAlternate) }
+        if modifiers.contains(.secondaryFn) { flags.insert(.maskSecondaryFn) }
+        return flags
+    }
+
+    private func cgModifierFlag(for keyCode: PadKeyCode) -> CGEventFlags? {
+        switch keyCode {
+        case .command: return .maskCommand
+        case .leftShift: return .maskShift
+        case .option: return .maskAlternate
+        case .control: return .maskControl
+        case .secondaryFn: return .maskSecondaryFn
+        default: return nil
+        }
+    }
+}
+
+private extension PadKeyboardEventSpec {
+    var delayAfterUs: useconds_t {
+        switch self {
+        case let .flagsChanged(_, _, d),
+             let .keyDown(_, _, d),
+             let .keyUp(_, _, d),
+             let .systemDefinedKey(_, _, d):
+            return d
+        }
+    }
+
+    func withDelay(_ delay: useconds_t) -> PadKeyboardEventSpec {
+        switch self {
+        case let .flagsChanged(keyCode, flagsRawValue, _):
+            return .flagsChanged(keyCode: keyCode, flagsRawValue: flagsRawValue, delayAfterUs: delay)
+        case let .keyDown(keyCode, flagsRawValue, _):
+            return .keyDown(keyCode: keyCode, flagsRawValue: flagsRawValue, delayAfterUs: delay)
+        case let .keyUp(keyCode, flagsRawValue, _):
+            return .keyUp(keyCode: keyCode, flagsRawValue: flagsRawValue, delayAfterUs: delay)
+        case let .systemDefinedKey(keyType, isDown, _):
+            return .systemDefinedKey(keyType: keyType, isDown: isDown, delayAfterUs: delay)
+        }
+    }
+}
+#endif

@@ -1,0 +1,1751 @@
+#if os(macOS)
+import AppKit
+import Network
+import PadMotionTransport
+import PadLiveViewTransport
+@testable import PadClientCore
+import CoreGraphics
+import Foundation
+import Testing
+@testable import PadHostCore
+@testable import PadProtocol
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = 0
+
+    var value: Int {
+        lock.withLock { _value }
+    }
+
+    func next() -> Int {
+        lock.withLock {
+            let current = _value
+            _value += 1
+            return current
+        }
+    }
+}
+
+@MainActor
+private final class FakePasteboardAccess: PadPasteboardAccess {
+    var changeCount: Int = 10
+    var snapshotToReturn: [PadPasteboardItemSnapshot]? = [
+        PadPasteboardItemSnapshot(entries: [
+            PadPasteboardEntry(type: "public.utf8-plain-text", data: Data("original".utf8)),
+            PadPasteboardEntry(type: "public.html", data: Data("<b>original</b>".utf8)),
+        ]),
+    ]
+    var setStringResult = true
+    var restoreOutcome: PadPasteboardRestoreOutcome = .restored
+    var clearCalls = 0
+    var writtenImage: Data?
+    func setPNG(_ data: Data) -> Bool { writtenImage = data; return true }
+    var writtenStrings: [String] = []
+    var restoreCalls: [(snapshot: [PadPasteboardItemSnapshot], expectedChangeCount: Int)] = []
+    var onCapture: (() -> Void)?
+    var onSetString: (() -> Void)?
+    var onBeforeRestoreCheck: ((Int) -> Void)?
+
+    func captureSnapshot() -> [PadPasteboardItemSnapshot]? {
+        onCapture?()
+        return snapshotToReturn
+    }
+
+    func clearContents() -> Int {
+        clearCalls += 1
+        changeCount += 1
+        return changeCount
+    }
+
+    func setString(_ string: String) -> Bool {
+        writtenStrings.append(string)
+        onSetString?()
+        return setStringResult
+    }
+
+    func restoreSnapshot(
+        _ snapshot: [PadPasteboardItemSnapshot],
+        expectedChangeCount: Int
+    ) -> PadPasteboardRestoreOutcome {
+        onBeforeRestoreCheck?(expectedChangeCount)
+        restoreCalls.append((snapshot, expectedChangeCount))
+        if restoreOutcome != .restored {
+            return restoreOutcome
+        }
+        guard changeCount == expectedChangeCount else {
+            return .skippedOwnershipChanged
+        }
+        changeCount += 1
+        return .restored
+    }
+}
+
+private final class FakeHostTransport: PadHostSessionTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _sentCommands: [PadCommand] = []
+    private var _closed = false
+
+    var sentCommands: [PadCommand] {
+        lock.withLock { _sentCommands }
+    }
+
+    var isClosed: Bool {
+        lock.withLock { _closed }
+    }
+
+    func send(_ data: Data, completion: @escaping @Sendable (Error?) -> Void) {
+        var buffer = PadFrameBuffer()
+        if let commands = try? buffer.append(data) {
+            lock.withLock { _sentCommands.append(contentsOf: commands) }
+        }
+        completion(nil)
+    }
+
+    func close() {
+        lock.withLock { _closed = true }
+    }
+}
+
+private final class RecordingExecutor: PadCommandExecutor, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _commands: [PadCommand] = []
+    private var _nextResult = PadCommandExecutionResult(ok: true)
+    private var _releaseCount = 0
+
+    var commands: [PadCommand] {
+        lock.withLock { _commands }
+    }
+
+    var releaseCount: Int {
+        lock.withLock { _releaseCount }
+    }
+
+    func setNextResult(_ result: PadCommandExecutionResult) {
+        lock.withLock { _nextResult = result }
+    }
+
+    func execute(_ command: PadCommand) -> PadCommandExecutionResult {
+        lock.withLock {
+            _commands.append(command)
+            return _nextResult
+        }
+    }
+
+    func releaseTransientInputState() {
+        lock.withLock { _releaseCount += 1 }
+    }
+}
+
+private func makeIsolatedDefaults() -> (UserDefaults, String) {
+    let suite = "fun.yunle.pad.tests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    return (defaults, suite)
+}
+
+@MainActor
+private func requireEventually(
+    _ condition: @MainActor () -> Bool,
+    timeoutMs: Int = 1_000,
+    sourceLocation: SourceLocation = #_sourceLocation
+) async throws {
+    let deadline = Date().addingTimeInterval(TimeInterval(timeoutMs) / 1_000)
+    while !condition(), Date() < deadline {
+        try? await Task.sleep(for: .milliseconds(2))
+    }
+    try #require(condition(), sourceLocation: sourceLocation)
+}
+
+@MainActor
+private final class FakeRestoreOperations: PadPasteboardRestoreOperations {
+    var changeCount: Int = 20
+    var preparedItemsResult: [NSPasteboardItem]? = [NSPasteboardItem()]
+    var clearCalls = 0
+    var writeCalls = 0
+    var writeResult = true
+    var mutateAfterClear = false
+
+    func prepareItems(from snapshot: [PadPasteboardItemSnapshot]) -> [NSPasteboardItem]? {
+        preparedItemsResult
+    }
+
+    func clearContents() -> Int {
+        clearCalls += 1
+        changeCount += 1
+        let returned = changeCount
+        if mutateAfterClear {
+            changeCount += 1
+        }
+        return returned
+    }
+
+    func writeItems(_ items: [NSPasteboardItem]) -> Bool {
+        writeCalls += 1
+        return writeResult
+    }
+}
+
+@Suite("PadHostCore Injector", .serialized)
+struct PadHostInjectorTests {
+    @Test("Image relay validates, pastes PNG without Return, and restores the original pasteboard")
+    @MainActor
+    func pasteImage() throws {
+        let pb = FakePasteboardAccess()
+        nonisolated(unsafe) var calls: [Bool] = []
+        let injector = MacCGEventInjector(frontmostID: { "app" }, pasteboardFactory: { pb },
+                                         accessibilityProvider: { true }, pasteAction: { key in
+            calls.append(key)
+            return .init(ok: true)
+        })
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 20,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        for type in [NSBitmapImageRep.FileType.png, .jpeg] {
+            let raw = try #require(bitmap.representation(using: type, properties: [:]))
+            let data = try #require(PadImageEncoder.prepare(raw))
+            let command = PadCommand.pasteImage(requestID: "img", data: data, targetBundleID: "app")
+            let frame = try PadFrameCodec.encode(command)
+            let decoded = try PadFrameCodec.decodePayload(Data(frame.dropFirst(4)))
+            #expect(decoded == command)
+            #expect(injector.execute(decoded).ok)
+            let output = try #require(pb.writtenImage)
+            #expect(output.starts(with: [137, 80, 78, 71]))
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            board.clearContents()
+            #expect(board.setString("before", forType: .string))
+            let access = SystemPadPasteboardAccess(pasteboard: board)
+            let snapshot = try #require(access.captureSnapshot())
+            let count = access.clearContents()
+            #expect(access.setPNG(output))
+            #expect(board.changeCount == count)
+            #expect(board.data(forType: .png) == output)
+            #expect(access.restoreSnapshot(snapshot, expectedChangeCount: count) == .restored)
+            #expect(board.string(forType: .string) == "before")
+            #expect(NSBitmapImageRep(data: output)?.pixelsWide == 40)
+            #expect(!injector.execute(.pasteImage(requestID: "wrong", data: data, targetBundleID: "other")).ok)
+        }
+        #expect(!injector.execute(.pasteImage(requestID: "invalid", data: Data([1]), targetBundleID: "app")).ok)
+        #expect(calls == [false, false])
+        #expect(pb.clearCalls == 2)
+        #expect(pb.restoreCalls.count == 2)
+        #expect(pb.restoreCalls.first?.snapshot == pb.snapshotToReturn)
+        #expect(pb.writtenStrings.isEmpty)
+    }
+
+    @Test("Captures multi-type snapshot, pastes, and restores cleanly")
+    @MainActor
+    func normalPasteAndRestore() {
+        let pb = FakePasteboardAccess()
+        let expectedSnapshot = pb.snapshotToReturn!
+        nonisolated(unsafe) var pasteCalls: [Bool] = []
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pb },
+            accessibilityProvider: { true },
+            pasteAction: { pressReturn in
+                pasteCalls.append(pressReturn)
+                return PadCommandExecutionResult(ok: true)
+            }
+        )
+
+        let result = injector.execute(.pasteText(requestID: "r1", text: "你好", pressReturnAfter: true))
+        #expect(result == PadCommandExecutionResult(ok: true, message: nil, restoredClipboard: true))
+        #expect(pb.writtenStrings == ["你好"])
+        #expect(pasteCalls == [true])
+        #expect(pb.restoreCalls.count == 1)
+        #expect(pb.restoreCalls[0].snapshot == expectedSnapshot)
+        #expect(pb.restoreCalls[0].expectedChangeCount == 11)
+    }
+
+    @Test("Aborts before clearing clipboard when snapshot contains unreadable items")
+    @MainActor
+    func abortsOnUnreadableClipboard() {
+        let pb = FakePasteboardAccess()
+        pb.snapshotToReturn = nil
+        nonisolated(unsafe) var pasteCalled = false
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pb },
+            accessibilityProvider: { true },
+            pasteAction: { _ in
+                pasteCalled = true
+                return PadCommandExecutionResult(ok: true)
+            }
+        )
+
+        let result = injector.execute(.pasteText(requestID: "r2", text: "hi", pressReturnAfter: false))
+        #expect(!result.ok)
+        #expect(result.message != nil)
+        #expect(pb.clearCalls == 0)
+        #expect(!pasteCalled)
+    }
+
+    @Test("Aborts before touching clipboard when Accessibility permission is missing")
+    @MainActor
+    func abortsWithoutAccessibility() {
+        let pb = FakePasteboardAccess()
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pb },
+            accessibilityProvider: { false },
+            pasteAction: { _ in PadCommandExecutionResult(ok: true) }
+        )
+
+        let result = injector.execute(.pasteText(requestID: "r3", text: "hi", pressReturnAfter: false))
+        #expect(!result.ok)
+        #expect(pb.clearCalls == 0)
+    }
+
+    @Test("Aborts before pasting when clipboard changes during successful setString")
+    @MainActor
+    func abortsOnOwnershipChangeDuringSuccessfulSetString() {
+        let pb = FakePasteboardAccess()
+        pb.onSetString = { pb.changeCount += 1 }
+        nonisolated(unsafe) var pasteCalled = false
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pb },
+            accessibilityProvider: { true },
+            pasteAction: { _ in
+                pasteCalled = true
+                return PadCommandExecutionResult(ok: true)
+            }
+        )
+
+        let result = injector.execute(.pasteText(requestID: "r3b", text: "hi", pressReturnAfter: false))
+        #expect(!result.ok)
+        #expect(!result.restoredClipboard)
+        #expect(!pasteCalled)
+        #expect(pb.restoreCalls.isEmpty)
+    }
+
+    @Test("Skips restore and returns explicit warning when another app modifies clipboard during paste")
+    @MainActor
+    func skipsRestoreOnInterveningChange() {
+        let pb = FakePasteboardAccess()
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pb },
+            accessibilityProvider: { true },
+            pasteAction: { _ in
+                MainActor.assumeIsolated { pb.changeCount += 1 }
+                return PadCommandExecutionResult(ok: true)
+            }
+        )
+
+        let result = injector.execute(.pasteText(requestID: "r4", text: "hi", pressReturnAfter: false))
+        #expect(result.ok)
+        #expect(!result.restoredClipboard)
+        #expect(result.message?.contains("已跳过回滚") == true)
+    }
+
+    @Test("Skips restore on setString failure if clipboard ownership changed")
+    @MainActor
+    func setStringFailureRespectsOwnership() {
+        let pb = FakePasteboardAccess()
+        pb.setStringResult = false
+        pb.onSetString = { pb.changeCount += 1 }
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pb },
+            accessibilityProvider: { true },
+            pasteAction: { _ in PadCommandExecutionResult(ok: true) }
+        )
+
+        let result = injector.execute(.pasteText(requestID: "r5", text: "hi", pressReturnAfter: false))
+        #expect(!result.ok)
+        #expect(!result.restoredClipboard)
+        #expect(result.message?.contains("已跳过回滚") == true)
+    }
+
+    @Test("Restores snapshot on setString failure when ownership is unchanged")
+    @MainActor
+    func setStringFailureRestoresWhenOwned() {
+        let pb = FakePasteboardAccess()
+        let expected = pb.snapshotToReturn!
+        pb.setStringResult = false
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pb },
+            accessibilityProvider: { true },
+            pasteAction: { _ in PadCommandExecutionResult(ok: true) }
+        )
+
+        let result = injector.execute(.pasteText(requestID: "r6", text: "hi", pressReturnAfter: false))
+        #expect(!result.ok)
+        #expect(result.restoredClipboard)
+        #expect(pb.restoreCalls.count == 1)
+        #expect(pb.restoreCalls[0].snapshot == expected)
+    }
+
+    @Test("Propagates negative ACK when paste event injection fails while still restoring clipboard")
+    @MainActor
+    func propagatesPasteInjectionFailure() {
+        let pb = FakePasteboardAccess()
+        let expected = pb.snapshotToReturn!
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pb },
+            accessibilityProvider: { true },
+            pasteAction: { _ in PadCommandExecutionResult(ok: false, message: "Mac 键盘事件创建失败") }
+        )
+
+        let result = injector.execute(.pasteText(requestID: "r6b", text: "hi", pressReturnAfter: false))
+        #expect(!result.ok)
+        #expect(result.restoredClipboard)
+        #expect(result.message == "Mac 键盘事件创建失败")
+        #expect(pb.restoreCalls.count == 1)
+        #expect(pb.restoreCalls[0].snapshot == expected)
+    }
+
+    @Test("Pre-builds full CGEvent sequence and aborts without posting or touching clipboard on any creation failure")
+    @MainActor
+    func preflightCGEventFailuresAbortCleanly() {
+        let cases: [(name: String, failAtIndex: Int, pressReturnAfter: Bool)] = [
+            ("modifier-down", 0, true),
+            ("cmd-v-key-down", 1, true),
+            ("cmd-v-key-up", 2, true),
+            ("modifier-release", 3, true),
+            ("optional-return-down", 4, true),
+            ("optional-return-up", 5, true),
+        ]
+
+        for testCase in cases {
+            let pb = FakePasteboardAccess()
+            let buildIndex = LockedCounter()
+            let postedCount = LockedCounter()
+            let injector = MacCGEventInjector(
+                pasteboardFactory: { pb },
+                accessibilityProvider: { true },
+                eventBuilder: { spec in
+                    let idx = buildIndex.next()
+                    if idx == testCase.failAtIndex {
+                        return nil
+                    }
+                    return CGEvent(
+                        keyboardEventSource: CGEventSource(stateID: .hidSystemState),
+                        virtualKey: 0,
+                        keyDown: true
+                    )
+                },
+                eventPoster: { _ in _ = postedCount.next() }
+            )
+
+            let result = injector.execute(
+                .pasteText(requestID: "preflight-\(testCase.name)", text: "hello", pressReturnAfter: testCase.pressReturnAfter)
+            )
+            #expect(!result.ok, "Expected failure for \(testCase.name)")
+            #expect(postedCount.value == 0, "No events should be posted when \(testCase.name) fails")
+            #expect(pb.clearCalls == 0, "Clipboard should stay untouched when \(testCase.name) fails")
+        }
+    }
+
+    @Test("Combines execution failure and clipboard ownership loss warnings instead of dropping either")
+    @MainActor
+    func combinesExecutionAndRestoreWarnings() {
+        let pb = FakePasteboardAccess()
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pb },
+            accessibilityProvider: { true },
+            pasteAction: { _ in
+                MainActor.assumeIsolated { pb.changeCount += 1 }
+                return PadCommandExecutionResult(ok: false, message: "自动回车失败")
+            }
+        )
+
+        let result = injector.execute(.pasteText(requestID: "r6c", text: "hi", pressReturnAfter: true))
+        #expect(!result.ok)
+        #expect(!result.restoredClipboard)
+        #expect(result.message?.contains("自动回车失败") == true)
+        #expect(result.message?.contains("已跳过回滚") == true)
+    }
+
+    @Test("SystemPadPasteboardAccess handles preparation failure before clear and ownership change between clear and write")
+    @MainActor
+    func systemRestoreIntermediateFailures() {
+        let name = NSPasteboard.Name("fun.yunle.pad.test.ops.\(UUID().uuidString)")
+        let pasteboard = NSPasteboard(name: name)
+        defer { pasteboard.releaseGlobally() }
+
+        let snapshot = [
+            PadPasteboardItemSnapshot(entries: [
+                PadPasteboardEntry(type: "public.utf8-plain-text", data: Data("orig".utf8)),
+            ]),
+        ]
+
+        // 1. Preparation failure must NOT clear clipboard.
+        let prepOps = FakeRestoreOperations()
+        prepOps.preparedItemsResult = nil
+        let prepAccess = SystemPadPasteboardAccess(pasteboard: pasteboard, restoreOps: prepOps)
+        #expect(prepAccess.restoreSnapshot(snapshot, expectedChangeCount: prepOps.changeCount) == .failedPreparation)
+        #expect(prepOps.clearCalls == 0)
+        #expect(prepOps.writeCalls == 0)
+
+        // 2. Ownership change between clearContents and writeItems must abort before writeItems.
+        let raceOps = FakeRestoreOperations()
+        raceOps.mutateAfterClear = true
+        let raceAccess = SystemPadPasteboardAccess(pasteboard: pasteboard, restoreOps: raceOps)
+        #expect(raceAccess.restoreSnapshot(snapshot, expectedChangeCount: raceOps.changeCount) == .skippedOwnershipChanged)
+        #expect(raceOps.clearCalls == 1)
+        #expect(raceOps.writeCalls == 0)
+    }
+
+    @Test("Propagates warning when clipboard restore fails after paste")
+    @MainActor
+    func propagatesRestoreFailureWarning() {
+        let pb = FakePasteboardAccess()
+        pb.restoreOutcome = .failedWrite
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pb },
+            accessibilityProvider: { true },
+            pasteAction: { _ in PadCommandExecutionResult(ok: true) }
+        )
+
+        let result = injector.execute(.pasteText(requestID: "r7", text: "hi", pressReturnAfter: false))
+        #expect(result.ok)
+        #expect(!result.restoredClipboard)
+        #expect(result.message?.contains("恢复原剪贴板失败") == true)
+    }
+
+    @Test("SystemPadPasteboardAccess validates items before clearing and checks ownership")
+    @MainActor
+    func systemRestoreOwnershipCheck() {
+        // Use a dedicated pasteboard name so the real user clipboard is never touched.
+        let name = NSPasteboard.Name("fun.yunle.pad.test.\(UUID().uuidString)")
+        let pasteboard = NSPasteboard(name: name)
+        defer { pasteboard.releaseGlobally() }
+
+        let initialCount = pasteboard.clearContents()
+        #expect(pasteboard.setString("keep-me", forType: .string))
+        let access = SystemPadPasteboardAccess(pasteboard: pasteboard)
+
+        let snapshot = [
+            PadPasteboardItemSnapshot(entries: [
+                PadPasteboardEntry(type: "public.utf8-plain-text", data: Data("old".utf8)),
+            ]),
+        ]
+        // Stale expectedChangeCount must leave clipboard intact.
+        let skipped = access.restoreSnapshot(snapshot, expectedChangeCount: initialCount - 1)
+        #expect(skipped == .skippedOwnershipChanged)
+        #expect(pasteboard.string(forType: .string) == "keep-me")
+
+        // Matching expectedChangeCount restores cleanly.
+        let restored = access.restoreSnapshot(snapshot, expectedChangeCount: initialCount)
+        #expect(restored == .restored)
+        #expect(pasteboard.string(forType: .string) == "old")
+    }
+
+    @Test("Consecutive pastes do not contaminate each other")
+    @MainActor
+    func consecutivePastes() {
+        let pb = FakePasteboardAccess()
+        let expected = pb.snapshotToReturn!
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pb },
+            accessibilityProvider: { true },
+            pasteAction: { _ in PadCommandExecutionResult(ok: true) }
+        )
+
+        let first = injector.execute(.pasteText(requestID: "r8a", text: "first", pressReturnAfter: false))
+        let second = injector.execute(.pasteText(requestID: "r8b", text: "second", pressReturnAfter: true))
+        #expect(first.ok && first.restoredClipboard)
+        #expect(second.ok && second.restoredClipboard)
+        #expect(pb.writtenStrings == ["first", "second"])
+        #expect(pb.restoreCalls.map(\.snapshot) == [expected, expected])
+    }
+}
+
+@Suite("PadHostCore Server Trust")
+struct PadHostServerTrustTests {
+    @Test("Rejects mismatched protocol version and closes session")
+    @MainActor
+    func rejectsProtocolMismatch() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let executor = RecordingExecutor()
+        let server = PadLANServer(
+            executor: executor,
+            defaults: defaults,
+            hostNameProvider: { "TestMac" },
+            observeWorkspace: false,
+            commandScheduler: { $0() }
+        )
+        let sessionID = UUID()
+        let transport = FakeHostTransport()
+        #expect(server.registerSession(id: sessionID, transport: transport))
+
+        server.handleIncomingCommand(
+            .hello(clientID: "dev-1234", clientName: "OldPhone", protocolVersion: 99),
+            from: sessionID
+        )
+
+        #expect(transport.isClosed)
+        #expect(transport.sentCommands == [
+            .helloAck(
+                accepted: false,
+                status: .protocolMismatch,
+                hostName: "TestMac",
+                protocolVersion: PadServiceConstants.protocolVersion,
+                reason: "协议版本不兼容（Mac v\(PadServiceConstants.protocolVersion)，设备 v99）"
+            ),
+        ])
+        #expect(executor.commands.isEmpty)
+    }
+
+    @Test("Blocks untrusted commands without disturbing existing authorized session")
+    @MainActor
+    func isolatesUntrustedDevice() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let executor = RecordingExecutor()
+        let server = PadLANServer(
+            executor: executor,
+            defaults: defaults,
+            hostNameProvider: { "TestMac" },
+            observeWorkspace: false,
+            commandScheduler: { $0() }
+        )
+
+        // Pair trusted device first.
+        let trustedID = UUID()
+        let trustedTransport = FakeHostTransport()
+        server.registerSession(id: trustedID, transport: trustedTransport)
+        server.handleIncomingCommand(
+            .hello(clientID: "trusted-abc123", clientName: "Owner iPhone", protocolVersion: PadServiceConstants.protocolVersion),
+            from: trustedID
+        )
+        server.approvePendingDevice()
+        #expect(server.connectedClientID == "trusted-abc123")
+        #expect(server.trustedDevices.count == 1)
+
+        // Untrusted attacker connects.
+        let rogueID = UUID()
+        let rogueTransport = FakeHostTransport()
+        server.registerSession(id: rogueID, transport: rogueTransport)
+        server.handleIncomingCommand(
+            .hello(clientID: "rogue-xyz999", clientName: "Unknown Phone", protocolVersion: PadServiceConstants.protocolVersion),
+            from: rogueID
+        )
+
+        // Authorized owner must remain connected.
+        #expect(!trustedTransport.isClosed)
+        #expect(server.connectedClientID == "trusted-abc123")
+        #expect(server.pendingDevice?.clientID == "rogue-xyz999")
+
+        // Rogue commands are blocked and pasteText receives explicit rejection ACK.
+        server.handleIncomingCommand(.keyTap(keyCode: .returnKey, modifiers: [], emitModifierFlagsChanged: false), from: rogueID)
+        server.handleIncomingCommand(.pasteText(requestID: "p-rogue", text: "evil", pressReturnAfter: true), from: rogueID)
+        #expect(executor.commands.isEmpty)
+        #expect(rogueTransport.sentCommands.contains(.pasteResult(requestID: "p-rogue", ok: false, message: "等待 Mac 端授权后才能发送")))
+
+        server.handleIncomingCommand(.pasteImage(requestID: "blocked", data: Data([1]), targetBundleID: "app"), from: rogueID)
+        #expect(executor.commands.isEmpty)
+        #expect(rogueTransport.sentCommands.contains(.pasteResult(requestID: "blocked", ok: false, message: "等待 Mac 端授权后才能发送")))
+
+        // Rejecting rogue clears pending state and closes only rogue transport.
+        server.rejectPendingDevice()
+        #expect(rogueTransport.isClosed)
+        #expect(!trustedTransport.isClosed)
+        #expect(server.pendingDevice == nil)
+        #expect(server.trustedDevices.count == 1)
+
+        // Authorized device can paste and receives host execution ACK.
+        executor.setNextResult(PadCommandExecutionResult(ok: false, message: "剪贴板保护已中止"))
+        server.handleIncomingCommand(.pasteText(requestID: "p-ok", text: "hello", pressReturnAfter: false), from: trustedID)
+        try await requireEventually {
+            trustedTransport.sentCommands.contains(.pasteResult(requestID: "p-ok", ok: false, message: "剪贴板保护已中止"))
+        }
+        #expect(executor.commands.count == 1)
+        executor.setNextResult(.init(ok: true))
+        server.handleIncomingCommand(.pasteImage(requestID: "image", data: Data([1]), targetBundleID: "app"), from: trustedID)
+        try await requireEventually {
+            trustedTransport.sentCommands.contains(.pasteResult(requestID: "image", ok: true, message: nil))
+        }
+    }
+
+    @Test("Supersedes prior pending request and enforces unauthenticated session limit")
+    @MainActor
+    func pendingReplacementAndSessionLimit() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let server = PadLANServer(
+            executor: RecordingExecutor(),
+            defaults: defaults,
+            hostNameProvider: { "TestMac" },
+            observeWorkspace: false,
+            commandScheduler: { $0() }
+        )
+
+        let p1 = UUID()
+        let t1 = FakeHostTransport()
+        #expect(server.registerSession(id: p1, transport: t1))
+        server.handleIncomingCommand(.hello(clientID: "pending-1", clientName: "Phone 1", protocolVersion: PadServiceConstants.protocolVersion), from: p1)
+        #expect(server.pendingDevice?.clientID == "pending-1")
+
+        let p2 = UUID()
+        let t2 = FakeHostTransport()
+        #expect(server.registerSession(id: p2, transport: t2))
+        server.handleIncomingCommand(.hello(clientID: "pending-2", clientName: "Phone 2", protocolVersion: PadServiceConstants.protocolVersion), from: p2)
+        #expect(t1.isClosed)
+        #expect(!t2.isClosed)
+        #expect(server.pendingDevice?.clientID == "pending-2")
+
+        // Fill remaining unauthenticated slots up to limit (4 total unauthenticated, p2 holds 1).
+        var extra: [FakeHostTransport] = []
+        for _ in 0..<(PadLANServer.maxUnauthenticatedSessions - 1) {
+            let t = FakeHostTransport()
+            extra.append(t)
+            #expect(server.registerSession(transport: t))
+        }
+        let overflow = FakeHostTransport()
+        #expect(!server.registerSession(transport: overflow))
+        #expect(overflow.isClosed)
+        #expect(extra.allSatisfy { !$0.isClosed })
+    }
+
+    @Test("Persists approved devices and terminates session on revocation")
+    @MainActor
+    func persistenceAndRevocation() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let executor = RecordingExecutor()
+        let server1 = PadLANServer(
+            executor: executor,
+            defaults: defaults,
+            hostNameProvider: { "TestMac" },
+            observeWorkspace: false,
+            commandScheduler: { $0() }
+        )
+
+        let s1 = UUID()
+        let t1 = FakeHostTransport()
+        server1.registerSession(id: s1, transport: t1)
+        server1.handleIncomingCommand(
+            .hello(clientID: "iphone-000111", clientName: "My iPhone", protocolVersion: PadServiceConstants.protocolVersion),
+            from: s1
+        )
+        server1.approvePendingDevice()
+
+        // New server instance loads trusted device and authorizes automatically.
+        let server2 = PadLANServer(
+            executor: executor,
+            defaults: defaults,
+            hostNameProvider: { "TestMac" },
+            observeWorkspace: false,
+            commandScheduler: { $0() }
+        )
+        let s2 = UUID()
+        let t2 = FakeHostTransport()
+        server2.registerSession(id: s2, transport: t2)
+        server2.handleIncomingCommand(
+            .hello(clientID: "iphone-000111", clientName: "My iPhone", protocolVersion: PadServiceConstants.protocolVersion),
+            from: s2
+        )
+        #expect(server2.pendingDevice == nil)
+        #expect(server2.connectedClientID == "iphone-000111")
+        #expect(t2.sentCommands.contains { command in
+            if case .helloAck(true, .authorized, _, _, nil) = command { return true }
+            return false
+        })
+
+        // Revoking removes from persistence and closes active session.
+        server2.revokeTrustedDevice(id: "iphone-000111")
+        #expect(server2.trustedDevices.isEmpty)
+        #expect(server2.connectedClientID == nil)
+        #expect(t2.isClosed)
+    }
+
+    @Test("Disconnects immediately if a command arrives before hello")
+    @MainActor
+    func rejectsCommandBeforeHello() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let executor = RecordingExecutor()
+        let server = PadLANServer(
+            executor: executor,
+            defaults: defaults,
+            hostNameProvider: { "TestMac" },
+            observeWorkspace: false,
+            commandScheduler: { $0() }
+        )
+        let sessionID = UUID()
+        let transport = FakeHostTransport()
+        server.registerSession(id: sessionID, transport: transport)
+        server.handleIncomingCommand(.keyTap(keyCode: .space, modifiers: [], emitModifierFlagsChanged: false), from: sessionID)
+
+        #expect(transport.isClosed)
+        #expect(executor.commands.isEmpty)
+    }
+
+    @Test("Handles approval push, biometric response, rejection, untrusted guard, and disconnect cleanup")
+    @MainActor
+    func approvalPushAndReleaseTransientState() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let executor = RecordingExecutor()
+        let server = PadLANServer(
+            executor: executor,
+            defaults: defaults,
+            hostNameProvider: { "TestMac" },
+            observeWorkspace: false,
+            commandScheduler: { $0() }
+        )
+
+        let ownerID = UUID()
+        let ownerTransport = FakeHostTransport()
+        server.registerSession(id: ownerID, transport: ownerTransport)
+        server.handleIncomingCommand(
+            .hello(clientID: "owner-bio", clientName: "Owner iPhone", protocolVersion: PadServiceConstants.protocolVersion),
+            from: ownerID
+        )
+        server.approvePendingDevice()
+
+        var approvedOutcome: (Bool, Bool, String?)?
+        let reqID = try #require(
+            server.requestClientApproval(title: "确认操作", detail: "敏感指令", requireBiometric: true) { approved, bio, msg in
+                approvedOutcome = (approved, bio, msg)
+            }
+        )
+        #expect(server.pendingApprovalRequestID == reqID)
+
+        // Untrusted client cannot spoof approvalResponse.
+        let rogueID = UUID()
+        let rogueTransport = FakeHostTransport()
+        server.registerSession(id: rogueID, transport: rogueTransport)
+        server.handleIncomingCommand(
+            .hello(clientID: "rogue-bio", clientName: "Rogue", protocolVersion: PadServiceConstants.protocolVersion),
+            from: rogueID
+        )
+        server.handleIncomingCommand(
+            .approvalResponse(requestID: reqID, approved: true, authenticatedWithBiometrics: true, message: nil),
+            from: rogueID
+        )
+        #expect(approvedOutcome == nil)
+        #expect(server.pendingApprovalRequestID == reqID)
+
+        // Authorized owner approves with biometrics.
+        server.handleIncomingCommand(
+            .approvalResponse(requestID: reqID, approved: true, authenticatedWithBiometrics: true, message: nil),
+            from: ownerID
+        )
+        #expect(approvedOutcome?.0 == true)
+        #expect(approvedOutcome?.1 == true)
+        #expect(server.pendingApprovalRequestID == nil)
+        #expect(server.lastApprovalStatus?.contains("面容/触控") == true)
+
+        // Rejection updates status cleanly.
+        var rejectOutcome: (Bool, Bool, String?)?
+        let req2 = try #require(
+            server.requestClientApproval(title: "再次确认", detail: "敏感指令", requireBiometric: true) { approved, bio, msg in
+                rejectOutcome = (approved, bio, msg)
+            }
+        )
+        server.handleIncomingCommand(
+            .approvalResponse(requestID: req2, approved: false, authenticatedWithBiometrics: false, message: "用户取消"),
+            from: ownerID
+        )
+        #expect(rejectOutcome?.0 == false)
+        #expect(server.lastApprovalStatus?.contains("用户取消") == true)
+
+        // Non-biometric approval cannot satisfy requireBiometric: true.
+        var nonBioOutcome: (Bool, Bool, String?)?
+        let nonBioReq = try #require(
+            server.requestClientApproval(title: "强制生物识别", detail: "敏感操作", requireBiometric: true) { approved, bio, msg in
+                nonBioOutcome = (approved, bio, msg)
+            }
+        )
+        server.handleIncomingCommand(
+            .approvalResponse(requestID: nonBioReq, approved: true, authenticatedWithBiometrics: false, message: nil),
+            from: ownerID
+        )
+        #expect(nonBioOutcome?.0 == false)
+        #expect(nonBioOutcome?.1 == false)
+        #expect(server.lastApprovalStatus?.contains("面容/触控") == true)
+
+        // Superseding emits approvalCancelled to client and runs superseded callback cleanly.
+        var supersededOutcome: (Bool, Bool, String?)?
+        let reqOld = try #require(
+            server.requestClientApproval(title: "旧请求", detail: "将被覆盖", requireBiometric: true) { approved, bio, msg in
+                supersededOutcome = (approved, bio, msg)
+            }
+        )
+        _ = server.requestClientApproval(title: "新请求", detail: "覆盖旧请求", requireBiometric: true)
+        #expect(supersededOutcome?.0 == false)
+        #expect(ownerTransport.sentCommands.contains { command in
+            if case .approvalCancelled(requestID: reqOld, _) = command { return true }
+            return false
+        })
+
+        // Disconnect cancels pending approval and releases transient held mouse buttons.
+        var disconnectOutcome: (Bool, Bool, String?)?
+        _ = server.requestClientApproval(title: "断连测试", detail: "测试", requireBiometric: true) { approved, bio, msg in
+            disconnectOutcome = (approved, bio, msg)
+        }
+        let releasesBefore = executor.releaseCount
+        server.sessionDidClose(ownerID)
+        #expect(disconnectOutcome?.0 == false)
+        #expect(server.pendingApprovalRequestID == nil)
+        #expect(executor.releaseCount == releasesBefore + 1)
+    }
+}
+
+@Test @MainActor
+func bufferedMotionPreservesOrderAndAuthorization() throws {
+    let (defaults, suite) = makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let executor = RecordingExecutor()
+    let server = PadLANServer(
+        executor: executor, defaults: defaults, hostNameProvider: { "TestMac" },
+        observeWorkspace: false, commandScheduler: { $0() }
+    )
+    let id = UUID()
+    server.registerSession(id: id, transport: FakeHostTransport())
+    server.handleIncomingCommand(
+        .hello(clientID: "motion-test", clientName: "Phone", protocolVersion: PadServiceConstants.protocolVersion),
+        from: id
+    )
+    let step = PadCommand.pointerDelta(dx: 0.25, dy: -0.5)
+    let reverse = PadCommand.pointerDelta(dx: -1, dy: -1)
+    let click = PadCommand.mouseClick(button: .left)
+    var batch = Data()
+    for command in Array(repeating: step, count: 100) + [reverse, click, reverse] {
+        batch.append(try PadFrameCodec.encode(command))
+    }
+    server.receiveData(batch, from: id)
+    #expect(executor.commands.isEmpty)
+    server.approvePendingDevice()
+    server.receiveData(batch, from: id)
+    #expect(executor.commands == [.pointerDelta(dx: 25, dy: -50), reverse, click, reverse])
+    server.receiveData(try PadFrameCodec.encode(step), from: id)
+    #expect(executor.commands.last == step)
+}
+
+@Test @MainActor
+private func loopbackMotion() async throws {
+    let (defaults, suite) = makeIsolatedDefaults()
+    let executor = RecordingExecutor()
+    let server = PadLANServer(executor: executor, defaults: defaults, hostNameProvider: { "TestMac" },
+                              observeWorkspace: false, commandScheduler: { $0() })
+    let client = PadLANClient(clientName: "Loopback", defaults: defaults)
+    defer {
+        client.disconnect()
+        server.stop()
+        defaults.removePersistentDomain(forName: suite)
+    }
+    func eventually(_ check: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        for _ in 0..<500 {
+            if check() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(check(), sourceLocation: sourceLocation)
+    }
+    server.start()
+    try await eventually { server.listeningPort != nil }
+    let port = try #require(server.listeningPort.flatMap(NWEndpoint.Port.init(rawValue:)))
+    client.connect(to: PadDiscoveredHost(name: "TestMac", endpoint: .hostPort(host: "127.0.0.1", port: port)))
+    try await eventually { server.pendingDevice != nil }
+    #expect(!client.usingMotionUDP)
+    server.approvePendingDevice()
+    try await eventually { client.usingMotionUDP }
+    let move = PadCommand.pointerDelta(dx: 2, dy: -3)
+    #expect(client.send(move))
+    try await eventually { executor.commands == [move] }
+    let commands: [PadCommand] = [
+        .mouseClick(button: .left), PadDeckProfile.copy.command, PadQueueShortcut.shiftEnter.command,
+        .mouseButton(button: .left, isDown: true), move,
+        .mouseButton(button: .left, isDown: false), .mouseClick(button: .right),
+        .scrollDelta(dx: 0, dy: 0, phase: .began), .scrollDelta(dx: 0, dy: 8, phase: .changed),
+        .scrollDelta(dx: 0, dy: 0, phase: .ended), .modifierTap(keyCode: .leftShift)
+    ]
+    for command in commands { #expect(client.send(command)) }
+    try await eventually { executor.commands.count >= commands.count + 1 }
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(executor.commands == [move] + commands)
+    #expect(client.usingMotionUDP)
+    client.disconnect()
+    #expect(!client.usingMotionUDP)
+}
+
+@Test func motionPacketLossAndAuthentication() throws {
+    let wire = MotionWire(key: MotionWire.newKey())
+    var source = PadMotionSnapshot(epoch: 3)
+    var receiver = source
+    #expect(source.append(.pointerDelta(dx: 3, dy: 1)) == true)
+    let stale = source
+    #expect(source.append(.pointerDelta(dx: 4, dy: -3)) == true)
+    #expect(source.append(.scrollDelta(dx: 0, dy: 7, phase: .changed)) == true)
+    #expect(source.append(.mouseClick(button: .left)) == false)
+    let packet = wire.encode(source)
+    #expect(packet.count == 80)
+    #expect(MotionWire(key: MotionWire.newKey()).decode(packet) == nil)
+    var corrupted = packet
+    corrupted[10] ^= 1
+    #expect(wire.decode(corrupted) == nil)
+    #expect(wire.decode(packet.dropLast()) == nil)
+    let decoded = try #require(wire.decode(packet))
+    #expect(receiver.consume(decoded) == [.pointerDelta(dx: 7, dy: -2), .scrollDelta(dx: 0, dy: 7, phase: .changed)])
+    #expect(receiver.consume(stale).isEmpty)
+    #expect(receiver.consume(decoded).isEmpty)
+    receiver = PadMotionSnapshot(epoch: 4)
+    #expect(receiver.consume(decoded).isEmpty)
+}
+
+@Test @MainActor
+private func udpTimeoutRepairsTailAndFallsBack() async throws {
+    let queue = DispatchQueue(label: "fun.yunle.pad.test.motion")
+    var controls: [PadCommand] = []
+    var sender: MotionSender?
+    let listener = try MotionListener(queue: queue) { port, key in
+        guard let port = NWEndpoint.Port(rawValue: port) else { return }
+        sender = MotionSender(host: "127.0.0.1", port: port, key: key, queue: queue) {
+            controls.append($0)
+        }
+    } apply: { sample in
+        // Permit only the initial probe, then simulate a black hole.
+        sample.epoch == 0
+    }
+    defer { sender?.stop(); listener.stop() }
+    for _ in 0..<400 {
+        if sender?.active == true { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let channel = try #require(sender)
+    let step = PadCommand.pointerDelta(dx: 1, dy: 2)
+    try #require(channel.send(step))
+    #expect(!channel.send(.mouseClick(button: .left)))
+    #expect(!channel.send(.modifierTap(keyCode: .leftShift)))
+    #expect(!channel.send(.scrollDelta(dx: 0, dy: 0, phase: .began)))
+    #expect(channel.send(.scrollDelta(dx: 0, dy: 3, phase: .changed)))
+    for _ in 0..<200 {
+        if !channel.active { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(!channel.send(step))
+    var expected = PadMotionSnapshot(epoch: 1)
+    _ = expected.append(step)
+    _ = expected.append(.scrollDelta(dx: 0, dy: 3, phase: .changed))
+    #expect(controls == [.motionStart(epoch: 1), .motionSync(expected)])
+}
+#endif
+
+#if os(macOS)
+@Test @MainActor func applicationIconThumbnailIsBounded() throws {
+    let icon = try #require(NSImage(named: NSImage.applicationIconName))
+    let data = try #require(PadLANServer.thumbnail(icon))
+    let bitmap = try #require(NSBitmapImageRep(data: data))
+    #expect(bitmap.pixelsWide == 48)
+    #expect(bitmap.pixelsHigh == 48)
+    #expect(data.count <= 16_384)
+}
+
+@Suite("PadHostCore Media Keys")
+struct PadHostMediaKeyTests {
+    @Test("Builds paired down/up system-defined events for volume up, down, and mute")
+    func mediaKeySpecsAndPosting() {
+        let cases: [(PadMediaKey, Int32)] = [
+            (.volumeUp, 0),
+            (.volumeDown, 1),
+            (.mute, 7),
+        ]
+
+        for (mediaKey, expectedType) in cases {
+            let lock = NSLock()
+            nonisolated(unsafe) var builtSpecs: [PadKeyboardEventSpec] = []
+            let posted = LockedCounter()
+            let injector = MacCGEventInjector(
+                accessibilityProvider: { true },
+                eventBuilder: { spec in
+                    lock.withLock { builtSpecs.append(spec) }
+                    return CGEvent(
+                        keyboardEventSource: CGEventSource(stateID: .hidSystemState),
+                        virtualKey: 0,
+                        keyDown: true
+                    )
+                },
+                eventPoster: { _ in _ = posted.next() }
+            )
+
+            let result = injector.execute(.mediaKey(mediaKey))
+            #expect(result.ok)
+            #expect(lock.withLock { builtSpecs } == [
+                .systemDefinedKey(keyType: expectedType, isDown: true, delayAfterUs: 25_000),
+                .systemDefinedKey(keyType: expectedType, isDown: false, delayAfterUs: 0),
+            ])
+            #expect(posted.value == 2)
+        }
+    }
+
+    @Test("Aborts posting media key pair if either event construction returns nil")
+    func mediaKeyPreflightAbort() {
+        for failAt in [0, 1] {
+            let buildIndex = LockedCounter()
+            let posted = LockedCounter()
+            let injector = MacCGEventInjector(
+                accessibilityProvider: { true },
+                eventBuilder: { _ in
+                    if buildIndex.next() == failAt {
+                        return nil
+                    }
+                    return CGEvent(
+                        keyboardEventSource: CGEventSource(stateID: .hidSystemState),
+                        virtualKey: 0,
+                        keyDown: true
+                    )
+                },
+                eventPoster: { _ in _ = posted.next() }
+            )
+
+            let result = injector.execute(.mediaKey(.volumeUp))
+            #expect(!result.ok)
+            #expect(posted.value == 0)
+        }
+    }
+
+    @Test("Server advertises mediaKeys in hostState and executes mediaKey only for authorized sessions")
+    @MainActor
+    func serverMediaKeyAuthorization() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let executor = RecordingExecutor()
+        let server = PadLANServer(
+            executor: executor,
+            defaults: defaults,
+            hostNameProvider: { "TestMac" },
+            observeWorkspace: false,
+            commandScheduler: { $0() }
+        )
+
+        let trustedID = UUID()
+        let trustedTransport = FakeHostTransport()
+        server.registerSession(id: trustedID, transport: trustedTransport)
+        server.handleIncomingCommand(
+            .hello(clientID: "media-owner-123", clientName: "Owner iPhone", protocolVersion: PadServiceConstants.protocolVersion),
+            from: trustedID
+        )
+        server.approvePendingDevice()
+
+        let advertisedMediaKeys = trustedTransport.sentCommands.contains { command in
+            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView) = command {
+                return mediaKeys == true && imagePaste == true && screenCapture == true && liveView == true
+            }
+            return false
+        }
+        #expect(advertisedMediaKeys)
+
+        let rogueID = UUID()
+        let rogueTransport = FakeHostTransport()
+        server.registerSession(id: rogueID, transport: rogueTransport)
+        server.handleIncomingCommand(
+            .hello(clientID: "media-rogue-456", clientName: "Rogue Phone", protocolVersion: PadServiceConstants.protocolVersion),
+            from: rogueID
+        )
+        server.handleIncomingCommand(.mediaKey(.mute), from: rogueID)
+        #expect(executor.commands.isEmpty)
+
+        server.handleIncomingCommand(.mediaKey(.volumeUp), from: trustedID)
+        #expect(executor.commands == [.mediaKey(.volumeUp)])
+    }
+}
+
+private final class MockScreenCaptureProvider: PadScreenCaptureProviding, @unchecked Sendable {
+    private let lock = NSLock()
+    var permission: Bool
+    var promptCalls = 0
+    var captureCalls = 0
+    var recognizeCalls = 0
+    var imageToReturn: CGImage
+    var ocrText = "Recognized Error Line"
+
+    init(permission: Bool, image: CGImage) {
+        self.permission = permission
+        self.imageToReturn = image
+    }
+
+    var hasScreenCapturePermission: Bool {
+        lock.withLock { permission }
+    }
+
+    func requestScreenCapturePermission() -> Bool {
+        lock.withLock {
+            promptCalls += 1
+            return permission
+        }
+    }
+
+    func captureScreen(preferredDisplayID: UInt32?) async throws -> PadCapturedScreen {
+        let shouldThrow = lock.withLock { () -> Bool in
+            captureCalls += 1
+            return !permission
+        }
+        if shouldThrow {
+            throw PadScreenCaptureProviderError.permissionDenied
+        }
+        let displayID = preferredDisplayID ?? 1
+        let displays = [PadCaptureDisplay(id: displayID, name: "Mock Display", pixelWidth: imageToReturn.width, pixelHeight: imageToReturn.height, isPrimary: true)]
+        let windows = [PadCaptureWindow(title: "Codex", frame: PadNormalizedRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5))]
+        return PadCapturedScreen(displayID: displayID, displays: displays, fullImage: imageToReturn, windows: windows)
+    }
+
+    func recognizeText(in image: CGImage) async throws -> String {
+        lock.withLock {
+            recognizeCalls += 1
+            return ocrText
+        }
+    }
+}
+
+private final class RecordingCaptureExecutor: PadCommandExecutor, @unchecked Sendable {
+    private let lock = NSLock()
+    var copiedPNGs: [Data] = []
+    var copiedTexts: [String] = []
+    var pastedPNGs: [(Data, String?)] = []
+    var pastedTexts: [String] = []
+
+    func execute(_ command: PadCommand) -> PadCommandExecutionResult {
+        PadCommandExecutionResult(ok: true)
+    }
+
+    func copyPNGToClipboard(_ pngData: Data) -> PadCommandExecutionResult {
+        lock.withLock { copiedPNGs.append(pngData) }
+        return PadCommandExecutionResult(ok: true)
+    }
+
+    func copyTextToClipboard(_ text: String) -> PadCommandExecutionResult {
+        lock.withLock { copiedTexts.append(text) }
+        return PadCommandExecutionResult(ok: true)
+    }
+
+    func pasteCapturedPNG(_ pngData: Data, targetBundleID: String?) -> PadCommandExecutionResult {
+        lock.withLock { pastedPNGs.append((pngData, targetBundleID)) }
+        return PadCommandExecutionResult(ok: true)
+    }
+
+    func pasteCapturedText(_ text: String) -> PadCommandExecutionResult {
+        lock.withLock { pastedTexts.append(text) }
+        return PadCommandExecutionResult(ok: true)
+    }
+}
+
+private func makeFourQuadrantImage(width: Int = 200, height: Int = 200) -> CGImage {
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    let ctx = CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width * 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    let hw = width / 2
+    let hh = height / 2
+    // CGContext origin is bottom-left:
+    // Top-left (red): y = hh..height, x = 0..hw
+    ctx.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: hh, width: hw, height: hh))
+    // Top-right (green): y = hh..height, x = hw..width
+    ctx.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
+    ctx.fill(CGRect(x: hw, y: hh, width: hw, height: hh))
+    // Bottom-left (blue): y = 0..hh, x = 0..hw
+    ctx.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: 0, width: hw, height: hh))
+    // Bottom-right (yellow): y = 0..hh, x = hw..width
+    ctx.setFillColor(red: 1, green: 1, blue: 0, alpha: 1)
+    ctx.fill(CGRect(x: hw, y: 0, width: hw, height: hh))
+    return ctx.makeImage()!
+}
+
+private func sampleRGBA(_ image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    let ctx = CGContext(
+        data: &pixel,
+        width: 1,
+        height: 1,
+        bitsPerComponent: 8,
+        bytesPerRow: 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    // Draw so that top-left source pixel (x, y) lands at (0, 0).
+    let drawX = -CGFloat(x)
+    let drawY = CGFloat(y - (image.height - 1))
+    ctx.draw(image, in: CGRect(x: drawX, y: drawY, width: CGFloat(image.width), height: CGFloat(image.height)))
+    return (pixel[0], pixel[1], pixel[2], pixel[3])
+}
+
+@Suite("PadHostCore Screen Capture")
+struct PadHostScreenCaptureTests {
+    @Test("Crop preserves exact top-left coordinate orientation and renders aligned red annotation")
+    func cropAndAnnotationCoordinates() throws {
+        let image = makeFourQuadrantImage(width: 200, height: 200)
+
+        // Crop top-left quadrant (red).
+        let topLeft = try #require(PadScreenCaptureProcessor.cropAndRender(
+            image: image,
+            cropRect: PadNormalizedRect(x: 0.0, y: 0.0, width: 0.5, height: 0.5),
+            annotations: []
+        ))
+        let tlPixel = sampleRGBA(topLeft, x: 50, y: 50)
+        #expect(tlPixel.r > 240 && tlPixel.g < 20 && tlPixel.b < 20)
+
+        // Crop bottom-right quadrant (yellow) and draw a red horizontal stroke across its center (top-left y = 0.75).
+        let stroke = PadCaptureAnnotation(
+            points: [PadNormalizedPoint(x: 0.55, y: 0.75), PadNormalizedPoint(x: 0.95, y: 0.75)],
+            color: .red,
+            lineWidthFraction: 0.02
+        )
+        let bottomRight = try #require(PadScreenCaptureProcessor.cropAndRender(
+            image: image,
+            cropRect: PadNormalizedRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5),
+            annotations: [stroke]
+        ))
+        let bgPixel = sampleRGBA(bottomRight, x: 50, y: 10)
+        #expect(bgPixel.r > 240 && bgPixel.g > 240 && bgPixel.b < 20)
+        let strokePixel = sampleRGBA(bottomRight, x: 50, y: 50)
+        #expect(strokePixel.r > 200 && strokePixel.g < 100 && strokePixel.b < 100)
+
+        let preview = try #require(PadScreenCaptureProcessor.encodePreviewJPEG(from: image))
+        #expect(preview.count <= PadServiceConstants.maxCapturePreviewBytes)
+        let exported = try #require(PadScreenCaptureProcessor.encodeExportForClient(from: bottomRight))
+        #expect(exported.count <= PadServiceConstants.maxCaptureExportBytes)
+    }
+
+    @Test("Clipboard copy helpers validate changeCount ownership and propagate write failures")
+    @MainActor
+    func clipboardCopyHelpers() {
+        let pasteboard = FakePasteboardAccess()
+        let injector = MacCGEventInjector(
+            pasteboardFactory: { pasteboard },
+            accessibilityProvider: { true }
+        )
+
+        #expect(injector.copyPNGToClipboard(Data([1, 2, 3, 4])).ok)
+        #expect(pasteboard.writtenImage == Data([1, 2, 3, 4]))
+
+        #expect(injector.copyTextToClipboard("hello ocr").ok)
+        #expect(pasteboard.writtenStrings.last == "hello ocr")
+
+        pasteboard.setStringResult = false
+        let failed = injector.copyTextToClipboard("should fail")
+        #expect(!failed.ok)
+    }
+
+    @Test("Server blocks unauthorized capture, returns permissionDenied without prompting, and handles full commit lifecycle")
+    @MainActor
+    func serverCaptureLifecycle() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let image = makeFourQuadrantImage(width: 160, height: 120)
+        let provider = MockScreenCaptureProvider(permission: false, image: image)
+        let executor = RecordingCaptureExecutor()
+        let server = PadLANServer(
+            executor: executor,
+            defaults: defaults,
+            hostNameProvider: { "CaptureMac" },
+            observeWorkspace: false,
+            commandScheduler: { $0() },
+            screenCaptureProvider: provider
+        )
+
+        let rogueID = UUID()
+        let rogueTransport = FakeHostTransport()
+        server.registerSession(id: rogueID, transport: rogueTransport)
+        server.handleIncomingCommand(
+            .hello(clientID: "cap-rogue-111", clientName: "Rogue", protocolVersion: PadServiceConstants.protocolVersion),
+            from: rogueID
+        )
+        server.handleIncomingCommand(.screenCaptureRequest(requestID: "blocked"), from: rogueID)
+        #expect(provider.captureCalls == 0)
+        #expect(provider.promptCalls == 0)
+
+        let trustedID = UUID()
+        let trustedTransport = FakeHostTransport()
+        server.registerSession(id: trustedID, transport: trustedTransport)
+        server.handleIncomingCommand(
+            .hello(clientID: "cap-owner-222", clientName: "Owner", protocolVersion: PadServiceConstants.protocolVersion),
+            from: trustedID
+        )
+        server.approvePendingDevice()
+
+        // Without permission and requestPermissionPrompt=false: never prompts or invokes callback, returns .permissionDenied.
+        var permissionGuideNotifications = 0
+        server.onScreenCapturePermissionRequested = {
+            permissionGuideNotifications += 1
+        }
+        server.handleIncomingCommand(.screenCaptureRequest(requestID: "no-perm", requestPermissionPrompt: false), from: trustedID)
+        #expect(provider.promptCalls == 0)
+        #expect(permissionGuideNotifications == 0)
+        #expect(trustedTransport.sentCommands.contains { command in
+            if case let .screenCaptureError(reqID, reason, _) = command {
+                return reqID == "no-perm" && reason == .permissionDenied
+            }
+            return false
+        })
+
+        // With requestPermissionPrompt=true: calls requestScreenCapturePermission() and triggers Mac guidance callback.
+        server.handleIncomingCommand(.screenCaptureRequest(requestID: "prompt-perm", requestPermissionPrompt: true), from: trustedID)
+        #expect(provider.promptCalls == 1)
+        #expect(permissionGuideNotifications == 1)
+        #expect(trustedTransport.sentCommands.contains { command in
+            if case let .screenCaptureError(reqID, reason, _) = command {
+                return reqID == "prompt-perm" && reason == .permissionDenied
+            }
+            return false
+        })
+
+        // Grant permission and capture a frame.
+        provider.permission = true
+        server.handleIncomingCommand(.screenCaptureRequest(requestID: "ok-cap"), from: trustedID)
+        let frameDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        var capturedID: String?
+        while ContinuousClock.now < frameDeadline {
+            if let found = trustedTransport.sentCommands.compactMap({ cmd -> String? in
+                if case let .screenCaptureFrame(req, cap, _, _, w, h, windows, data) = cmd, req == "ok-cap" {
+                    #expect(w == 160 && h == 120 && windows.count == 1 && !data.isEmpty)
+                    return cap
+                }
+                return nil
+            }).first {
+                capturedID = found
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let captureID = try #require(capturedID)
+
+        // Commit copy, paste, ocrCopy, ocrPaste, exportToClient.
+        let crop = PadNormalizedRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5)
+        server.handleIncomingCommand(.screenCaptureCommit(requestID: "c-copy", captureID: captureID, cropRect: crop, annotations: [], action: .copyToClipboard, targetBundleID: nil), from: trustedID)
+        server.handleIncomingCommand(.screenCaptureCommit(requestID: "c-paste", captureID: captureID, cropRect: crop, annotations: [], action: .pasteToFrontmostApp, targetBundleID: "com.openai.codex"), from: trustedID)
+        server.handleIncomingCommand(.screenCaptureCommit(requestID: "c-ocr-copy", captureID: captureID, cropRect: crop, annotations: [], action: .ocrCopy, targetBundleID: nil), from: trustedID)
+        server.handleIncomingCommand(.screenCaptureCommit(requestID: "c-ocr-paste", captureID: captureID, cropRect: crop, annotations: [], action: .ocrPaste, targetBundleID: nil), from: trustedID)
+        server.handleIncomingCommand(.screenCaptureCommit(requestID: "c-export", captureID: captureID, cropRect: crop, annotations: [], action: .exportToClient, targetBundleID: nil), from: trustedID)
+
+        let commitDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while ContinuousClock.now < commitDeadline {
+            let ids = Set(trustedTransport.sentCommands.compactMap { cmd -> String? in
+                if case let .screenCaptureCommitResult(req, ok, _, _, _) = cmd, ok { return req }
+                return nil
+            })
+            if ids.isSuperset(of: ["c-copy", "c-paste", "c-ocr-copy", "c-ocr-paste", "c-export"]) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(executor.copiedPNGs.count == 1)
+        #expect(executor.pastedPNGs.count == 1)
+        #expect(executor.pastedPNGs.first?.1 == "com.openai.codex")
+        #expect(executor.copiedTexts == ["Recognized Error Line"])
+        #expect(executor.pastedTexts == ["Recognized Error Line"])
+        #expect(trustedTransport.sentCommands.contains { cmd in
+            if case let .screenCaptureCommitResult(req, ok, _, _, img) = cmd {
+                return req == "c-export" && ok && (img?.isEmpty == false)
+            }
+            return false
+        })
+
+        // Cancel evicts frame so subsequent commits fail cleanly.
+        server.handleIncomingCommand(.screenCaptureCancel(captureID: captureID), from: trustedID)
+        server.handleIncomingCommand(.screenCaptureCommit(requestID: "c-stale", captureID: captureID, cropRect: crop, annotations: [], action: .copyToClipboard, targetBundleID: nil), from: trustedID)
+        #expect(trustedTransport.sentCommands.contains { cmd in
+            if case let .screenCaptureCommitResult(req, ok, _, _, _) = cmd {
+                return req == "c-stale" && !ok
+            }
+            return false
+        })
+    }
+}
+
+@Suite("PadHostLiveView")
+struct PadHostLiveViewTests {
+    private final class MockLiveViewSession: PadLiveViewHostSession, @unchecked Sendable {
+        let streamID: String
+        let port: UInt16
+        let key: Data
+        let currentSnapshot: PadLiveViewHostSnapshot
+        private let lock = NSLock()
+        private(set) var stopped = false
+        private(set) var keyframeRequests = 0
+        private(set) var updatedConfigs: [PadLiveViewConfig] = []
+
+        init(streamID: String, port: UInt16, key: Data, snapshot: PadLiveViewHostSnapshot) {
+            self.streamID = streamID
+            self.port = port
+            self.key = key
+            self.currentSnapshot = snapshot
+        }
+
+        func update(config: PadLiveViewConfig) async {
+            lock.withLock { updatedConfigs.append(config) }
+        }
+
+        func notifyFrontmostAppChanged() async {}
+
+        func requestKeyframe() {
+            lock.withLock { keyframeRequests += 1 }
+        }
+
+        func stop() {
+            lock.withLock { stopped = true }
+        }
+    }
+
+    private final class MockLiveViewProvider: PadLiveViewProviding, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _permitted: Bool
+        var hasScreenCapturePermission: Bool { lock.withLock { _permitted } }
+        var targets: [PadLiveViewTargetItem]
+        var lastSession: MockLiveViewSession?
+
+        init(permitted: Bool, targets: [PadLiveViewTargetItem] = []) {
+            self._permitted = permitted
+            self.targets = targets
+        }
+
+        func setPermitted(_ value: Bool) {
+            lock.withLock { _permitted = value }
+        }
+
+        @discardableResult
+        func requestScreenCapturePermission() -> Bool {
+            hasScreenCapturePermission
+        }
+
+        func listTargets() async throws -> [PadLiveViewTargetItem] {
+            guard hasScreenCapturePermission else { throw PadLiveViewProviderError.permissionDenied }
+            return targets
+        }
+
+        func startLiveView(
+            streamID: String,
+            config: PadLiveViewConfig,
+            onEvent: @escaping @Sendable (PadLiveViewHostEvent) -> Void
+        ) async throws -> any PadLiveViewHostSession {
+            guard hasScreenCapturePermission else { throw PadLiveViewProviderError.permissionDenied }
+            let meta = PadLiveViewMetadata(
+                streamID: streamID,
+                target: config.target,
+                resolvedTitle: "Codex",
+                resolvedBundleID: "com.openai.codex",
+                resolvedWindowID: 99,
+                resolvedDisplayID: 1,
+                sourcePixelWidth: 1280,
+                sourcePixelHeight: 800,
+                status: .streaming
+            )
+            let snapshot = PadLiveViewHostSnapshot(
+                metadata: meta,
+                globalFrame: CGRect(x: 100, y: 200, width: 1000, height: 600)
+            )
+            let session = MockLiveViewSession(
+                streamID: streamID,
+                port: 49999,
+                key: LiveViewWire.newKey(),
+                snapshot: snapshot
+            )
+            lock.withLock { lastSession = session }
+            return session
+        }
+    }
+
+    private final class RecordingLiveViewExecutor: PadCommandExecutor, @unchecked Sendable {
+        private let lock = NSLock()
+        var pointers: [(CGPoint, PadLiveViewPointerAction, String?)] = []
+        var scrolls: [(CGPoint, Double, Double, PadScrollPhase, String?)] = []
+        var activatedBundles: [String] = []
+
+        @discardableResult
+        func execute(_ command: PadCommand) -> PadCommandExecutionResult {
+            PadCommandExecutionResult(ok: true)
+        }
+
+        @discardableResult
+        func liveViewPointer(at globalPoint: CGPoint, action: PadLiveViewPointerAction, targetBundleID: String?) -> Bool {
+            lock.withLock { pointers.append((globalPoint, action, targetBundleID)) }
+            return true
+        }
+
+        @discardableResult
+        func liveViewScroll(at globalPoint: CGPoint, dx: Double, dy: Double, phase: PadScrollPhase, targetBundleID: String?) -> Bool {
+            lock.withLock { scrolls.append((globalPoint, dx, dy, phase, targetBundleID)) }
+            return true
+        }
+
+        @discardableResult
+        func activateApplication(bundleID: String) -> Bool {
+            lock.withLock { activatedBundles.append(bundleID) }
+            return true
+        }
+    }
+
+    @Test("LiveViewWire encrypts, authenticates handshakes, deframes 1-byte chunks, and rejects tampering")
+    func liveViewWireRoundTripAndGuards() throws {
+        let key = LiveViewWire.newKey()
+        let wire = LiveViewWire(key: key)
+        let handshake = wire.makeAuthHandshake(streamID: "s-1")
+        #expect(handshake.count == LiveViewWire.handshakeLength)
+        #expect(wire.verifyAuthHandshake(handshake, streamID: "s-1"))
+        #expect(!wire.verifyAuthHandshake(handshake, streamID: "s-2"))
+        #expect(!wire.verifyAuthHandshake(Data(repeating: 0, count: LiveViewWire.handshakeLength), streamID: "s-1"))
+
+        let params = LiveViewH264ParameterSets(
+            sps: [Data([0x67, 0x4D, 0x00, 0x28])],
+            pps: [Data([0x68, 0xEE, 0x3C, 0x80])]
+        )
+        let encodedParams = params.encode()
+        #expect(LiveViewH264ParameterSets.decode(encodedParams) == params)
+
+        let packet = LiveViewPacket(
+            kind: .h264VideoFrame,
+            isKeyframe: true,
+            width: 1280,
+            height: 800,
+            sequence: 7,
+            timestampUs: 123_456,
+            payload: Data([0, 0, 0, 4, 0x65, 0x88, 0x84, 0x21])
+        )
+        let frame = try wire.encodeFrame(packet)
+        var streamBuffer = LiveViewStreamBuffer(wire: wire)
+        var decoded: [LiveViewPacket] = []
+        for byte in frame {
+            decoded.append(contentsOf: try streamBuffer.append(Data([byte])))
+        }
+        #expect(decoded == [packet])
+
+        // Oversized packet length rejected safely.
+        var badHeader = Data()
+        var oversized = UInt32(PadLiveViewLimits.maxPacketBytes + 1).bigEndian
+        withUnsafeBytes(of: &oversized) { badHeader.append(contentsOf: $0) }
+        var badBuffer = LiveViewStreamBuffer(wire: wire)
+        #expect(throws: LiveViewWireError.invalidPacketLength(PadLiveViewLimits.maxPacketBytes + 1)) {
+            _ = try badBuffer.append(badHeader)
+        }
+
+        // Tampered ciphertext rejected by AES-GCM authentication tag.
+        var tampered = frame
+        tampered[tampered.count - 1] ^= 0xFF
+        var tamperBuffer = LiveViewStreamBuffer(wire: wire)
+        #expect(throws: (any Error).self) {
+            _ = try tamperBuffer.append(tampered)
+        }
+    }
+
+    @Test("PadLANServer gates live view by trust/permission, maps coordinates, and tears down cleanly")
+    @MainActor
+    func serverLiveViewLifecycle() async throws {
+        let suite = "fun.yunle.pad.tests.liveview.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let executor = RecordingLiveViewExecutor()
+        let provider = MockLiveViewProvider(permitted: false)
+        var permissionPrompts = 0
+
+        let server = PadLANServer(
+            executor: executor,
+            defaults: defaults,
+            hostNameProvider: { "TestMac" },
+            observeWorkspace: false,
+            commandScheduler: { work in work() },
+            liveViewProvider: provider
+        )
+        server.onScreenCapturePermissionRequested = { permissionPrompts += 1 }
+
+        // Untrusted session cannot start live view.
+        let untrustedID = UUID()
+        let untrustedTransport = FakeHostTransport()
+        server.registerSession(id: untrustedID, transport: untrustedTransport)
+        server.handleIncomingCommand(
+            .liveViewStart(requestID: "u-1", config: PadLiveViewConfig(), requestPermissionPrompt: true),
+            from: untrustedID
+        )
+        #expect(untrustedTransport.sentCommands.isEmpty)
+        #expect(permissionPrompts == 0)
+
+        // Pair trusted session.
+        let trustedID = UUID()
+        let trustedTransport = FakeHostTransport()
+        let trustedClientID = "LIVEVIEW-CLIENT-123456"
+        server.registerSession(id: trustedID, transport: trustedTransport)
+        server.handleIncomingCommand(
+            .hello(clientID: trustedClientID, clientName: "iPhone", protocolVersion: PadServiceConstants.protocolVersion),
+            from: trustedID
+        )
+        server.approvePendingDevice()
+
+        // Permission denied without prompt flag does not trigger Mac permission dialog.
+        server.handleIncomingCommand(
+            .liveViewStart(requestID: "p-1", config: PadLiveViewConfig(), requestPermissionPrompt: false),
+            from: trustedID
+        )
+        #expect(permissionPrompts == 0)
+        #expect(trustedTransport.sentCommands.contains {
+            if case let .liveViewError(req, _, reason, _) = $0 {
+                return req == "p-1" && reason == .permissionDenied
+            }
+            return false
+        })
+
+        // Permission denied WITH prompt flag notifies Mac UI.
+        server.handleIncomingCommand(
+            .liveViewStart(requestID: "p-2", config: PadLiveViewConfig(), requestPermissionPrompt: true),
+            from: trustedID
+        )
+        #expect(permissionPrompts == 1)
+
+        // Grant permission and start live view.
+        provider.setPermitted(true)
+        server.handleIncomingCommand(
+            .liveViewStart(requestID: "s-1", config: PadLiveViewConfig(), requestPermissionPrompt: false),
+            from: trustedID
+        )
+        let startDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !server.isLiveViewActive && ContinuousClock.now < startDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(server.isLiveViewActive)
+        #expect(server.liveViewTargetTitle == "Codex")
+
+        let offer = trustedTransport.sentCommands.compactMap { cmd -> (String, UInt16)? in
+            if case let .liveViewOffer(req, sid, port, _, _) = cmd, req == "s-1" {
+                return (sid, port)
+            }
+            return nil
+        }.first
+        let (streamID, port) = try #require(offer)
+        #expect(port == 49999)
+
+        // Coordinate mapping: globalFrame = (100, 200, 1000, 600).
+        server.handleIncomingCommand(
+            .liveViewPointer(streamID: streamID, point: PadNormalizedPoint(x: 0.25, y: 0.5), action: .leftClick),
+            from: trustedID
+        )
+        server.handleIncomingCommand(
+            .liveViewScroll(streamID: streamID, point: PadNormalizedPoint(x: 0.5, y: 0.25), dx: 0, dy: -24, phase: .changed),
+            from: trustedID
+        )
+        #expect(executor.pointers.count == 1)
+        #expect(executor.pointers[0].0 == CGPoint(x: 350, y: 500))
+        #expect(executor.pointers[0].1 == .leftClick)
+        #expect(executor.pointers[0].2 == "com.openai.codex")
+        #expect(executor.scrolls.count == 1)
+        #expect(executor.scrolls[0].0 == CGPoint(x: 600, y: 350))
+        #expect(executor.scrolls[0].4 == "com.openai.codex")
+
+        // Explicit Mac stop notifies client and tears down session.
+        server.stopLiveView()
+        #expect(!server.isLiveViewActive)
+        #expect(server.liveViewTargetTitle == nil)
+        #expect(provider.lastSession?.stopped == true)
+        #expect(trustedTransport.sentCommands.contains {
+            if case let .liveViewState(meta) = $0 {
+                return meta.streamID == streamID && meta.status == .stopped
+            }
+            return false
+        })
+    }
+}
+#endif

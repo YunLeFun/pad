@@ -1,0 +1,19 @@
+{
+  "name": "@yunlefun/pad",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "scripts": {
+    "apple:test": "swift test --package-path packages/pad-apple",
+    "mac:generate": "xcodegen generate --spec apps/mac/project.yml --project apps/mac",
+    "mac:build": "xcodebuild -project apps/mac/YunPadMac.xcodeproj -scheme YunPadMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build",
+    "ios:generate": "xcodegen generate --spec apps/ios/project.yml --project apps/ios",
+    "ios:build": "xcodebuild -project apps/ios/YunPad.xcodeproj -scheme YunPad -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build",
+    "generate": "pnpm mac:generate && pnpm ios:generate",
+    "check": "pnpm apple:test && pnpm generate && pnpm mac:build && pnpm ios:build"
+  }
+}

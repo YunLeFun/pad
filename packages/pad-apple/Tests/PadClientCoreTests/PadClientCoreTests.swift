@@ -1,0 +1,1452 @@
+import Foundation
+import Network
+import Testing
+@testable import PadClientCore
+@testable import PadProtocol
+
+private final class FakeClientTransport: PadClientTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var receiveHandler: (@Sendable (Data?, Bool, String?) -> Void)?
+    private var pendingEvents: [(Data?, Bool, String?)] = []
+    private var _sentCommands: [PadCommand] = []
+    private var heldMoves: [@Sendable (String?) -> Void] = []
+    private var holdMoves = false
+
+    func pauseMoves() { lock.withLock { holdMoves = true } }
+
+    func finishMove() {
+        let completion = lock.withLock { heldMoves.isEmpty ? nil : heldMoves.removeFirst() }
+        completion?(nil)
+    }
+
+    private var _cancelled = false
+    private var _onStateChange: (@Sendable (PadClientTransportState) -> Void)?
+
+    var sentCommands: [PadCommand] {
+        lock.withLock { _sentCommands }
+    }
+
+    var isCancelled: Bool {
+        lock.withLock { _cancelled }
+    }
+
+    var hasReceiveHandler: Bool {
+        lock.withLock { receiveHandler != nil }
+    }
+
+    func start(
+        queue: DispatchQueue,
+        onStateChange: @escaping @Sendable (PadClientTransportState) -> Void
+    ) {
+        lock.withLock { _onStateChange = onStateChange }
+        onStateChange(.ready)
+    }
+
+    func send(data: Data, completion: @escaping @Sendable (String?) -> Void) {
+        var buffer = PadFrameBuffer()
+        if let commands = try? buffer.append(data) {
+            let held = lock.withLock {
+                _sentCommands.append(contentsOf: commands)
+                if holdMoves, case .pointerDelta = commands.first {
+                    heldMoves.append(completion)
+                    return true
+                }
+                return false
+            }
+            if held { return }
+        }
+        completion(nil)
+    }
+
+    func receive(handler: @escaping @Sendable (Data?, Bool, String?) -> Void) {
+        let nextEvent: (Data?, Bool, String?)? = lock.withLock {
+            if !pendingEvents.isEmpty {
+                return pendingEvents.removeFirst()
+            }
+            receiveHandler = handler
+            return nil
+        }
+        if let nextEvent {
+            handler(nextEvent.0, nextEvent.1, nextEvent.2)
+        }
+    }
+
+    func cancel() {
+        lock.withLock {
+            _cancelled = true
+            receiveHandler = nil
+            pendingEvents.removeAll()
+            _onStateChange = nil
+        }
+    }
+
+    private func enqueueIncoming(_ event: (Data?, Bool, String?)) {
+        let handler: (@Sendable (Data?, Bool, String?) -> Void)? = lock.withLock {
+            if let current = receiveHandler {
+                receiveHandler = nil
+                return current
+            }
+            pendingEvents.append(event)
+            return nil
+        }
+        handler?(event.0, event.1, event.2)
+    }
+
+    func emitIncoming(_ command: PadCommand) throws {
+        let data = try PadFrameCodec.encode(command)
+        enqueueIncoming((data, false, nil))
+    }
+
+    func emitRaw(_ data: Data) {
+        enqueueIncoming((data, false, nil))
+    }
+
+    func emitEOF() {
+        enqueueIncoming((nil, true, nil))
+    }
+
+    func emitReceiveError(_ message: String) {
+        enqueueIncoming((nil, false, message))
+    }
+
+    func emitState(_ state: PadClientTransportState) {
+        let callback = lock.withLock { _onStateChange }
+        callback?(state)
+    }
+}
+
+private final class FakeDiscoveryBrowser: PadDiscoveryBrowser, @unchecked Sendable {
+    private let lock = NSLock()
+    private let autoReady: Bool
+    private var _cancelled = false
+    private var _onResultsChange: (@Sendable ([PadDiscoveredHost]) -> Void)?
+    private var _onStateChange: (@Sendable (PadDiscoveryState) -> Void)?
+
+    init(autoReady: Bool = true) {
+        self.autoReady = autoReady
+    }
+
+    var isCancelled: Bool {
+        lock.withLock { _cancelled }
+    }
+
+    var savedResultsCallback: (@Sendable ([PadDiscoveredHost]) -> Void)? {
+        lock.withLock { _onResultsChange }
+    }
+
+    func start(
+        queue: DispatchQueue,
+        onResultsChange: @escaping @Sendable ([PadDiscoveredHost]) -> Void,
+        onStateChange: @escaping @Sendable (PadDiscoveryState) -> Void
+    ) {
+        lock.withLock {
+            _onResultsChange = onResultsChange
+            _onStateChange = onStateChange
+        }
+        if autoReady {
+            onStateChange(.ready)
+        }
+    }
+
+    func cancel() {
+        lock.withLock { _cancelled = true }
+    }
+
+    func emitHosts(_ hosts: [PadDiscoveredHost]) {
+        let callback = lock.withLock { _onResultsChange }
+        callback?(hosts)
+    }
+
+    func emitState(_ state: PadDiscoveryState) {
+        let callback = lock.withLock { _onStateChange }
+        callback?(state)
+    }
+}
+
+private final class Box<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+
+    init(_ value: T) {
+        self.value = value
+    }
+
+    func get() -> T {
+        lock.withLock { value }
+    }
+
+    func update(_ transform: (inout T) -> Void) {
+        lock.withLock { transform(&value) }
+    }
+}
+
+private func makeClientDefaults() -> (UserDefaults, String) {
+    let suite = "fun.yunle.pad.client.tests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    return (defaults, suite)
+}
+
+private func makeHost(_ name: String = "StudioMac") -> PadDiscoveredHost {
+    PadDiscoveredHost(name: name, endpoint: .service(name: name, type: PadServiceConstants.bonjourTCPType, domain: "local", interface: nil))
+}
+
+@MainActor
+private func requireEventually(
+    _ condition: @MainActor () -> Bool,
+    timeoutMs: Int = 1_000,
+    sourceLocation: SourceLocation = #_sourceLocation
+) async throws {
+    let deadline = Date().addingTimeInterval(TimeInterval(timeoutMs) / 1_000)
+    while !condition(), Date() < deadline {
+        try? await Task.sleep(for: .milliseconds(2))
+    }
+    try #require(condition(), sourceLocation: sourceLocation)
+}
+
+@Suite("PadClientCore")
+struct PadClientCoreTests {
+    @Test("Reconnects after clean EOF, receive error, and decode error")
+    @MainActor
+    func reconnectsOnTransportLoss() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transports = Box<[FakeClientTransport]>([])
+        let browsers = Box<[FakeDiscoveryBrowser]>([])
+        let clock = Box<Date>(Date(timeIntervalSince1970: 1_000))
+
+        let client = PadLANClient(
+            clientName: "Test iPhone",
+            defaults: defaults,
+            transportFactory: { _ in
+                let t = FakeClientTransport()
+                transports.update { $0.append(t) }
+                return t
+            },
+            browserFactory: {
+                let b = FakeDiscoveryBrowser()
+                browsers.update { $0.append(b) }
+                return b
+            },
+            autoReconnectInterval: 1.0,
+            browserRetryInterval: 60.0,
+            pasteAckTimeout: .seconds(5),
+            now: { clock.get() }
+        )
+
+        let host = makeHost()
+        client.startBrowsing()
+        try await requireEventually { browsers.get().count == 1 }
+        browsers.get()[0].emitHosts([host])
+        try await requireEventually { client.discoveredHosts.count == 1 }
+
+        client.connect(to: host)
+        try await requireEventually { transports.get().count == 1 }
+        try transports.get()[0].emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected }
+
+        // 1. Clean EOF triggers automatic reconnect.
+        clock.update { $0 = $0.addingTimeInterval(5) }
+        transports.get()[0].emitEOF()
+        try await requireEventually { transports.get().count == 2 }
+        try transports.get()[1].emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected }
+
+        // 2. Receive error triggers automatic reconnect.
+        clock.update { $0 = $0.addingTimeInterval(5) }
+        transports.get()[1].emitReceiveError("reset by peer")
+        try await requireEventually { transports.get().count == 3 }
+        try transports.get()[2].emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected }
+
+        // 3. Invalid oversized frame triggers automatic reconnect.
+        clock.update { $0 = $0.addingTimeInterval(5) }
+        var hugeLen = UInt32(PadServiceConstants.maxFrameSize + 10).bigEndian
+        var badFrame = Data()
+        withUnsafeBytes(of: &hugeLen) { badFrame.append(contentsOf: $0) }
+        transports.get()[2].emitRaw(badFrame)
+        try await requireEventually { transports.get().count == 4 }
+    }
+
+    @Test("Releases obsolete transport without retain cycle even after active receive loop starts")
+    @MainActor
+    func transportDeallocatesOnDisconnect() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        final class WeakTransportBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private weak var _value: FakeClientTransport?
+            var value: FakeClientTransport? {
+                get { lock.withLock { _value } }
+                set { lock.withLock { _value = newValue } }
+            }
+        }
+        let weakTransport = WeakTransportBox()
+        let client = PadLANClient(
+            clientName: "Test iPhone",
+            defaults: defaults,
+            transportFactory: { _ in
+                let t = FakeClientTransport()
+                weakTransport.value = t
+                return t
+            },
+            browserFactory: { FakeDiscoveryBrowser() },
+            autoReconnectInterval: 60.0,
+            browserRetryInterval: 60.0
+        )
+
+        client.connect(to: makeHost())
+        try await requireEventually { weakTransport.value?.hasReceiveHandler == true }
+        client.disconnect()
+        try await requireEventually { weakTransport.value == nil }
+    }
+
+    @Test("Preserves manual disconnect across foreground activation")
+    @MainActor
+    func manualDisconnectRespectedOnForeground() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transports = Box<[FakeClientTransport]>([])
+        let browsers = Box<[FakeDiscoveryBrowser]>([])
+
+        let client = PadLANClient(
+            clientName: "Test iPhone",
+            defaults: defaults,
+            transportFactory: { _ in
+                let t = FakeClientTransport()
+                transports.update { $0.append(t) }
+                return t
+            },
+            browserFactory: {
+                let b = FakeDiscoveryBrowser()
+                browsers.update { $0.append(b) }
+                return b
+            },
+            autoReconnectInterval: 0.1,
+            browserRetryInterval: 60.0
+        )
+
+        let host = makeHost()
+        client.startBrowsing()
+        try await requireEventually { browsers.get().count == 1 }
+        browsers.get()[0].emitHosts([host])
+        try await requireEventually { client.discoveredHosts.count == 1 }
+
+        client.connect(to: host)
+        try await requireEventually { transports.get().count == 1 }
+        try transports.get()[0].emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected }
+
+        client.disconnect()
+        #expect(client.connectionState == .disconnected)
+        client.handleScenePhaseActive()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(client.connectionState == .disconnected)
+        #expect(transports.get().count == 1)
+    }
+
+    @Test("Browser failure clears stale results, ignores saved late callback, and recovers on cancellation")
+    @MainActor
+    func browserFailureIsolationAndRecovery() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transports = Box<[FakeClientTransport]>([])
+        let browsers = Box<[FakeDiscoveryBrowser]>([])
+
+        let client = PadLANClient(
+            clientName: "Test iPhone",
+            defaults: defaults,
+            transportFactory: { _ in
+                let t = FakeClientTransport()
+                transports.update { $0.append(t) }
+                return t
+            },
+            browserFactory: {
+                let b = FakeDiscoveryBrowser()
+                browsers.update { $0.append(b) }
+                return b
+            },
+            autoReconnectInterval: 0.1,
+            browserRetryInterval: 0.03
+        )
+
+        let host = makeHost("MacA")
+        client.startBrowsing()
+        try await requireEventually { browsers.get().count == 1 }
+        let oldBrowser = browsers.get()[0]
+        let savedOldResultsCallback = try #require(oldBrowser.savedResultsCallback)
+        oldBrowser.emitHosts([host])
+        try await requireEventually { client.discoveredHosts.count == 1 }
+
+        client.connect(to: host)
+        try await requireEventually { transports.get().count == 1 }
+        try transports.get()[0].emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected }
+
+        // Browser failure clears stale hosts without disturbing the active connection.
+        oldBrowser.emitState(.failed("PolicyDenied"))
+        try await requireEventually { client.discoveryError == "PolicyDenied" && client.discoveredHosts.isEmpty }
+        #expect(client.isConnected)
+
+        // Wait for automatic retry to create a fresh browser and publish fresh results.
+        try await requireEventually { browsers.get().count >= 2 && client.discoveryError == nil }
+        let replacementBrowser = browsers.get()[1]
+        let freshHost = makeHost("MacFresh")
+        replacementBrowser.emitHosts([freshHost])
+        try await requireEventually { client.discoveredHosts == [freshHost] }
+
+        // Invoking the SAVED callback captured from the replaced browser must NOT overwrite fresh results.
+        savedOldResultsCallback([makeHost("StaleMac")])
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(client.discoveredHosts == [freshHost])
+
+        // Unexpected browser cancellation also clears stale results and schedules recovery.
+        let countBeforeCancel = browsers.get().count
+        browsers.get()[countBeforeCancel - 1].emitState(.cancelled)
+        try await requireEventually { browsers.get().count > countBeforeCancel && client.discoveredHosts.isEmpty }
+    }
+
+    @Test("Explicit host switch failing before authorization retries the intended host, not the previous host")
+    @MainActor
+    func hostSwitchPreservesReconnectIntent() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let connectedNames = Box<[String]>([])
+        let transports = Box<[FakeClientTransport]>([])
+        let browsers = Box<[FakeDiscoveryBrowser]>([])
+        let clock = Box<Date>(Date(timeIntervalSince1970: 2_000))
+
+        let client = PadLANClient(
+            clientName: "Test iPhone",
+            defaults: defaults,
+            transportFactory: { host in
+                let t = FakeClientTransport()
+                connectedNames.update { $0.append(host.name) }
+                transports.update { $0.append(t) }
+                return t
+            },
+            browserFactory: {
+                let b = FakeDiscoveryBrowser()
+                browsers.update { $0.append(b) }
+                return b
+            },
+            autoReconnectInterval: 1.0,
+            browserRetryInterval: 60.0,
+            now: { clock.get() }
+        )
+
+        let macA = makeHost("MacA")
+        let macB = makeHost("MacB")
+        client.startBrowsing()
+        try await requireEventually { browsers.get().count == 1 }
+        browsers.get()[0].emitHosts([macA, macB])
+        try await requireEventually { client.discoveredHosts.count == 2 }
+
+        // Authorize on MacA so it becomes lastConnectedHostName.
+        client.connect(to: macA)
+        try await requireEventually { transports.get().count == 1 }
+        try transports.get()[0].emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: macA.name, protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected && client.lastConnectedHostName == "MacA" }
+
+        // Explicitly switch to MacB, then drop transport before MacB authorizes.
+        clock.update { $0 = $0.addingTimeInterval(5) }
+        client.connect(to: macB)
+        try await requireEventually { transports.get().count == 2 }
+        transports.get()[1].emitState(.failed("network down"))
+        try await requireEventually { transports.get().count == 3 }
+        #expect(connectedNames.get() == ["MacA", "MacB", "MacB"])
+    }
+
+    @Test("Handles pending approval then authorization, and suppresses auto-reconnect on rejection")
+    @MainActor
+    func pairingStates() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transports = Box<[FakeClientTransport]>([])
+        let browsers = Box<[FakeDiscoveryBrowser]>([])
+
+        let client = PadLANClient(
+            clientName: "Test iPhone",
+            defaults: defaults,
+            transportFactory: { _ in
+                let t = FakeClientTransport()
+                transports.update { $0.append(t) }
+                return t
+            },
+            browserFactory: {
+                let b = FakeDiscoveryBrowser()
+                browsers.update { $0.append(b) }
+                return b
+            },
+            autoReconnectInterval: 0.1,
+            browserRetryInterval: 60.0
+        )
+
+        let host = makeHost()
+        client.startBrowsing()
+        try await requireEventually { browsers.get().count == 1 }
+        browsers.get()[0].emitHosts([host])
+        try await requireEventually { client.discoveredHosts.count == 1 }
+
+        client.connect(to: host)
+        try await requireEventually { transports.get().count == 1 }
+        try transports.get()[0].emitIncoming(
+            .helloAck(accepted: false, status: .pendingApproval, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: "等待批准")
+        )
+        try await requireEventually {
+            client.connectionState == .awaitingApproval(hostName: host.name, deviceCode: client.deviceShortCode)
+        }
+        #expect(!client.isConnected)
+
+        try transports.get()[0].emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected }
+        #expect(client.lastConnectedHostName == host.name)
+
+        // Rejection must fail cleanly and NOT spin-loop reconnect.
+        try transports.get()[0].emitIncoming(
+            .helloAck(accepted: false, status: .rejected, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: "已拒绝")
+        )
+        try await requireEventually { client.connectionState == .failed(message: "已拒绝") }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(client.connectionState == .failed(message: "已拒绝"))
+        #expect(transports.get().count == 1)
+    }
+
+    @Test("Preserves meaningful whitespace, handles live transport ACK, and ignores late ACKs")
+    @MainActor
+    func draftPreservationAndTransportAck() async throws {
+        let rawDraft = "    let x = 1\n  return x  "
+        let controller = PadDraftSubmissionController(initialDraft: rawDraft)
+        let sessionA = UUID()
+        let sessionB = UUID()
+
+        // 1. Payload preserves indentation, trailing spaces, and newlines verbatim.
+        let req1 = try #require(controller.beginSubmission(sessionID: sessionA, requestID: "req-1"))
+        #expect(req1.text == rawDraft)
+        controller.draftText = rawDraft + " "
+        #expect(controller.completeSubmission(requestID: req1.requestID, sessionID: sessionA, ok: true, message: nil))
+        #expect(controller.draftText == rawDraft + " ")
+        #expect(!controller.isSending)
+
+        // 2. Host rejection keeps draft and surfaces error.
+        let req2 = try #require(controller.beginSubmission(sessionID: sessionA, requestID: "req-2"))
+        #expect(controller.completeSubmission(requestID: req2.requestID, sessionID: sessionA, ok: false, message: "Mac 拒绝"))
+        #expect(controller.draftText == rawDraft + " ")
+        #expect(controller.errorMessage == "Mac 拒绝")
+
+        // 3. Stale completion from previous session is ignored after host switch.
+        let req3 = try #require(controller.beginSubmission(sessionID: sessionA, requestID: "req-3"))
+        controller.cancelIfSessionChanged(activeSessionID: sessionB)
+        #expect(!controller.completeSubmission(requestID: req3.requestID, sessionID: sessionA, ok: true, message: nil))
+        #expect(controller.draftText == rawDraft + " ")
+
+        // 4. Live transport pasteResult(ok: true) clears unchanged draft and ignores late duplicate ACK.
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let transports = Box<[FakeClientTransport]>([])
+        let client = PadLANClient(
+            clientName: "LivePhone",
+            defaults: defaults,
+            transportFactory: { _ in
+                let t = FakeClientTransport()
+                transports.update { $0.append(t) }
+                return t
+            },
+            browserFactory: { FakeDiscoveryBrowser() },
+            autoReconnectInterval: 60.0,
+            browserRetryInterval: 60.0,
+            pasteAckTimeout: .milliseconds(45)
+        )
+        let host = makeHost()
+        client.connect(to: host)
+        try await requireEventually { transports.get().count == 1 }
+        try transports.get()[0].emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected }
+        let activeSession = try #require(client.activeSessionID)
+
+        let liveReq = try #require(controller.beginSubmission(sessionID: activeSession, requestID: "req-live"))
+        var callbacks = 0
+        client.sendPasteText(requestID: liveReq.requestID, sessionID: activeSession, text: liveReq.text, pressReturnAfter: false) { ok, msg in
+            callbacks += 1
+            controller.completeSubmission(requestID: liveReq.requestID, sessionID: activeSession, ok: ok, message: msg)
+        }
+        try transports.get()[0].emitIncoming(.pasteResult(requestID: "req-live", ok: true, message: "恢复原剪贴板失败"))
+        try await requireEventually { controller.draftText == "" && callbacks == 1 }
+        #expect(controller.warningMessage == "恢复原剪贴板失败")
+
+        // 5. Client timeout fails unanswered request cleanly and ignores late ACK afterward.
+        controller.draftText = "keep-on-timeout"
+        let timeoutReq = try #require(controller.beginSubmission(sessionID: activeSession, requestID: "req-timeout"))
+        var timeoutOutcome: (Bool, String?)?
+        var timeoutCallbacks = 0
+        client.sendPasteText(requestID: timeoutReq.requestID, sessionID: activeSession, text: timeoutReq.text, pressReturnAfter: false) { ok, msg in
+            timeoutCallbacks += 1
+            timeoutOutcome = (ok, msg)
+            controller.completeSubmission(requestID: timeoutReq.requestID, sessionID: activeSession, ok: ok, message: msg)
+        }
+        try await requireEventually { timeoutCallbacks == 1 }
+        #expect(timeoutOutcome?.0 == false)
+        #expect(timeoutOutcome?.1?.contains("超时") == true)
+        #expect(controller.draftText == "keep-on-timeout")
+
+        try transports.get()[0].emitIncoming(.pasteResult(requestID: "req-timeout", ok: true, message: nil))
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(timeoutCallbacks == 1)
+        #expect(controller.draftText == "keep-on-timeout")
+    }
+
+    @Test("Repeatable button cancels on disconnect/reconnect and stays disarmed after scene cancellation until release")
+    @MainActor
+    func repeatablePressLifecycle() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transports = Box<[FakeClientTransport]>([])
+        let browsers = Box<[FakeDiscoveryBrowser]>([])
+        let clock = Box<Date>(Date(timeIntervalSince1970: 3_000))
+        let client = PadLANClient(
+            clientName: "RepeatPhone",
+            defaults: defaults,
+            transportFactory: { _ in
+                let t = FakeClientTransport()
+                transports.update { $0.append(t) }
+                return t
+            },
+            browserFactory: {
+                let b = FakeDiscoveryBrowser()
+                browsers.update { $0.append(b) }
+                return b
+            },
+            autoReconnectInterval: 0.5,
+            browserRetryInterval: 60.0,
+            now: { clock.get() }
+        )
+
+        let host = makeHost()
+        client.startBrowsing()
+        try await requireEventually { browsers.get().count == 1 }
+        browsers.get()[0].emitHosts([host])
+        try await requireEventually { client.discoveredHosts.count == 1 }
+        client.connect(to: host)
+        try await requireEventually { transports.get().count == 1 }
+        try transports.get()[0].emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected }
+        let firstSession = try #require(client.activeSessionID)
+
+        var firedSessions: [UUID?] = []
+        let controller = PadRepeatablePressController(
+            initialDelay: .milliseconds(25),
+            repeatInterval: .milliseconds(20)
+        )
+
+        // Start repeating on session 1, then drop & reconnect to session 2.
+        controller.pressBegan(sessionID: firstSession, inBounds: true) { firedSessions.append($0) }
+        try await requireEventually { firedSessions.count >= 2 }
+        let countBeforeDrop = firedSessions.count
+
+        clock.update { $0 = $0.addingTimeInterval(5) }
+        transports.get()[0].emitEOF()
+        try await requireEventually { transports.get().count == 2 }
+        controller.cancelIfSessionChanged(activeSessionID: client.activeSessionID)
+        try transports.get()[1].emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected && client.activeSessionID != firstSession }
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(firedSessions.count == countBeforeDrop)
+        #expect(firedSessions.allSatisfy { $0 == firstSession })
+
+        // Scene interruption cancels and refuses to fire on subsequent drag-release until a brand new press.
+        controller.pressBegan(sessionID: client.activeSessionID, inBounds: true) { firedSessions.append($0) }
+        controller.cancel()
+        controller.dragChanged(inBounds: true)
+        controller.pressEnded(inBounds: true) { firedSessions.append($0) }
+        try await Task.sleep(for: .milliseconds(45))
+        #expect(firedSessions.count == countBeforeDrop)
+    }
+}
+
+struct PadAirMouseMapperTests {
+    private let mapper = PadAirMouseMapper(sensitivity: 100)
+    private let upright = SIMD3<Double>(0, -1, 0)
+
+    @Test(arguments: [
+        SIMD3<Double>(0, -1, 0),
+        SIMD3<Double>(0, 0, -1),
+        SIMD3<Double>(0, -0.6, -0.8),
+        SIMD3<Double>(1, 0, 0),
+        SIMD3<Double>(-1, 0, 0),
+        SIMD3<Double>(0.6, -0.8, 0),
+    ])
+    func yawFollowsGravityAcrossAllOrientations(gravity: SIMD3<Double>) throws {
+        let right = try #require(mapper.delta(rotationRate: gravity, gravity: gravity, dt: 0.1))
+        let left = try #require(mapper.delta(rotationRate: -gravity, gravity: gravity, dt: 0.1))
+        #expect(abs(right.dx - 14.5) < 1e-9)
+        #expect(abs(left.dx + right.dx) < 1e-9)
+        #expect(abs(right.dy) < 1e-9 && abs(left.dy) < 1e-9)
+    }
+
+    @Test func pitchUsesScreenCoordinatesInPortraitAndLandscape() throws {
+        let up = try #require(mapper.delta(rotationRate: .init(1, 0, 0), gravity: upright, dt: 0.1))
+        let down = try #require(mapper.delta(rotationRate: .init(-1, 0, 0), gravity: upright, dt: 0.1))
+        #expect(up.dy < 0 && down.dy == -up.dy)
+        #expect(abs(up.dx) < 1e-9 && abs(down.dx) < 1e-9)
+
+        let landscapeRight = SIMD3<Double>(1, 0, 0)
+        let lsUp = try #require(mapper.delta(rotationRate: .init(0, 1, 0), gravity: landscapeRight, dt: 0.1))
+        #expect(lsUp.dy < 0 && abs(lsUp.dx) < 1e-9)
+    }
+
+    @Test func filtersJitterBoundsIntervalAndChecksBoundaries() throws {
+        #expect(mapper.delta(rotationRate: .init(0.03, 0.04, 1), gravity: upright, dt: 0.01) == nil)
+        #expect(mapper.delta(rotationRate: .init(0.06, 0, 0), gravity: upright, dt: 0.01) == nil)
+        #expect(mapper.delta(rotationRate: .init(0.061, 0, 0), gravity: upright, dt: 0.01) != nil)
+        #expect(mapper.delta(rotationRate: upright, gravity: upright, dt: -1) == nil)
+        #expect(mapper.delta(rotationRate: upright, gravity: upright, dt: 0) == nil)
+        #expect(mapper.delta(rotationRate: .init(.nan, 0, 0), gravity: upright, dt: 0.01) == nil)
+        #expect(mapper.delta(rotationRate: upright, gravity: .init(0, .infinity, 0), dt: 0.01) == nil)
+        #expect(mapper.delta(rotationRate: upright, gravity: upright, dt: .nan) == nil)
+
+        // Exact dt == 0.1 matches clamped dt == 1.0 for identical rotation rate.
+        let atLimit = try #require(mapper.delta(rotationRate: upright * 10, gravity: upright, dt: 0.1))
+        let stalled = try #require(mapper.delta(rotationRate: upright * 10, gravity: upright, dt: 1))
+        #expect(abs(stalled.dx - 280) < 1e-9)
+        #expect(abs(atLimit.dx - stalled.dx) < 1e-9)
+
+        // Identical steady motion integrated at 60Hz and 120Hz yields equivalent displacement.
+        let rate = SIMD3<Double>(0, -0.5, 0)
+        var total60 = 0.0
+        for _ in 0..<60 {
+            total60 += try #require(mapper.delta(rotationRate: rate, gravity: upright, dt: 1.0 / 60.0)).dx
+        }
+        var total120 = 0.0
+        for _ in 0..<120 {
+            total120 += try #require(mapper.delta(rotationRate: rate, gravity: upright, dt: 1.0 / 120.0)).dx
+        }
+        #expect(abs(total60 - total120) < 1e-9)
+    }
+}
+
+@Suite("PadTouchpadAndApproval")
+struct PadTouchpadAndApprovalTests {
+    @Test("Pointer kinematics provide sub-pixel precision when slow and ramp cleanly for TV sweeps")
+    func pointerKinematics() throws {
+        #expect(PadTouchpadKinematics.pointerDelta(rawDX: 0.01, rawDY: 0.01, dt: 1.0 / 120.0) == nil)
+        #expect(PadTouchpadKinematics.pointerDelta(rawDX: 2, rawDY: 0, dt: 0) == nil)
+
+        let slow = try #require(PadTouchpadKinematics.pointerDelta(rawDX: 0.5, rawDY: 0, dt: 1.0 / 60.0))
+        let fast = try #require(PadTouchpadKinematics.pointerDelta(rawDX: 12, rawDY: 0, dt: 1.0 / 120.0))
+        let slowGain = slow.dx / 0.5
+        let fastGain = fast.dx / 12.0
+        #expect(abs(slowGain - 1.45) < 1e-6)
+        #expect(fastGain > slowGain * 2.0)
+    }
+
+    @Test("Caret scrubber locks horizontal axis, supports selection shift, and supports word jump option")
+    func caretScrubber() {
+        var scrubber = PadCaretScrubber(horizontalStep: 16, verticalStep: 24, wordHorizontalStep: 26, axisLockRatio: 2.2)
+
+        // Axis-locked horizontal scrub locks gesture-wide across subsequent diagonal drift samples.
+        let rightCmds = scrubber.feed(dx: 34, dy: 5, isSelecting: false, wordJump: false)
+        #expect(rightCmds == [
+            .keyTap(keyCode: .rightArrow, modifiers: [], emitModifierFlagsChanged: false),
+            .keyTap(keyCode: .rightArrow, modifiers: [], emitModifierFlagsChanged: false),
+        ])
+        let driftIgnored = scrubber.feed(dx: 16, dy: 30, isSelecting: false, wordJump: false)
+        #expect(driftIgnored == [
+            .keyTap(keyCode: .rightArrow, modifiers: [], emitModifierFlagsChanged: false),
+        ])
+
+        // Reset allows vertical selection scrub with .shift modifier and flagsChanged.
+        scrubber.reset()
+        let selectDown = scrubber.feed(dx: 2, dy: 26, isSelecting: true, wordJump: false)
+        #expect(selectDown == [
+            .keyTap(keyCode: .downArrow, modifiers: [.shift], emitModifierFlagsChanged: true),
+        ])
+
+        // Word jump uses .option (plus .shift when selecting) and suppresses vertical arrows.
+        scrubber.reset()
+        let wordLeft = scrubber.feed(dx: -30, dy: 40, isSelecting: true, wordJump: true)
+        #expect(wordLeft == [
+            .keyTap(keyCode: .leftArrow, modifiers: [.shift, .option], emitModifierFlagsChanged: true),
+        ])
+    }
+
+    @Test("Client receives approval request, sends response, and dismisses stale sheet on disconnect")
+    @MainActor
+    func approvalRequestLifecycle() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transports = Box<[FakeClientTransport]>([])
+        let client = PadLANClient(
+            clientName: "BioPhone",
+            defaults: defaults,
+            transportFactory: { _ in
+                let t = FakeClientTransport()
+                transports.update { $0.append(t) }
+                return t
+            },
+            browserFactory: { FakeDiscoveryBrowser() },
+            autoReconnectInterval: 60.0,
+            browserRetryInterval: 60.0
+        )
+
+        client.connect(to: makeHost("StudioMac"))
+        try await requireEventually { transports.get().count == 1 }
+        try transports.get()[0].emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: "StudioMac", protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected }
+
+        try transports.get()[0].emitIncoming(
+            .approvalRequest(requestID: "req-bio-1", title: "敏感操作", detail: "确认继续", requireBiometric: true)
+        )
+        try await requireEventually { client.pendingApprovalRequest?.id == "req-bio-1" }
+
+        client.respondToApproval(requestID: "req-bio-1", approved: true, authenticatedWithBiometrics: true)
+        #expect(client.pendingApprovalRequest == nil)
+        #expect(transports.get()[0].sentCommands.contains(
+            .approvalResponse(requestID: "req-bio-1", approved: true, authenticatedWithBiometrics: true, message: nil)
+        ))
+
+        // Pending approval clears automatically on host cancellation or disconnect.
+        try transports.get()[0].emitIncoming(
+            .approvalRequest(requestID: "req-bio-cancel", title: "过期测试", detail: "取消测试", requireBiometric: true)
+        )
+        try await requireEventually { client.pendingApprovalRequest?.id == "req-bio-cancel" }
+        try transports.get()[0].emitIncoming(.approvalCancelled(requestID: "req-bio-cancel", reason: "超时"))
+        try await requireEventually { client.pendingApprovalRequest == nil }
+
+        try transports.get()[0].emitIncoming(
+            .approvalRequest(requestID: "req-bio-2", title: "二次确认", detail: "测试断开", requireBiometric: true)
+        )
+        try await requireEventually { client.pendingApprovalRequest?.id == "req-bio-2" }
+        client.disconnect()
+        #expect(client.pendingApprovalRequest == nil)
+    }
+}
+
+@Test @MainActor
+private func motionBackpressure() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let transport = FakeClientTransport()
+    let client = PadLANClient(
+        clientName: "Phone", defaults: defaults, transportFactory: { _ in transport },
+        browserFactory: { FakeDiscoveryBrowser() },
+        autoReconnectInterval: 60, browserRetryInterval: 60
+    )
+    client.connect(to: makeHost())
+    try transport.emitIncoming(.helloAck(
+        accepted: true, status: .authorized, hostName: "StudioMac",
+        protocolVersion: PadServiceConstants.protocolVersion, reason: nil
+    ))
+    try await requireEventually { client.isConnected }
+    let start = transport.sentCommands.count
+    let step = PadCommand.pointerDelta(dx: 1, dy: -0.5)
+    transport.pauseMoves()
+    for _ in 0..<101 { #expect(client.send(step)) }
+    #expect(Array(transport.sentCommands.dropFirst(start)) == [step])
+    transport.finishMove()
+    try await requireEventually { transport.sentCommands.count == start + 2 }
+    #expect(transport.sentCommands.last == .pointerDelta(dx: 100, dy: -50))
+
+    let reverse = PadCommand.pointerDelta(dx: -1, dy: 0)
+    let click = PadCommand.mouseClick(button: .left)
+    for command in [step, reverse, click] { #expect(client.send(command)) }
+    #expect(Array(transport.sentCommands.suffix(3)) == [step, reverse, click])
+    #expect(client.send(step))
+    client.disconnect()
+    for _ in 0..<3 { transport.finishMove() }
+    await Task.yield()
+    #expect(transport.sentCommands.count == start + 5)
+}
+
+@Test func passiveMotionTiming() throws {
+    var timing = MotionTiming()
+    let start = ContinuousClock.now
+    timing.sent(epoch: 0, sequence: 0, at: start)
+    timing.received(epoch: 0, sequence: 0, at: start)
+    timing.sent(epoch: 1, sequence: 1, at: start)
+    timing.discard(epoch: 1, sequence: 1)
+    timing.received(epoch: 1, sequence: 1, at: start)
+    #expect(timing.report() == nil)
+    for i in 1...121 {
+        let sequence = UInt64(i)
+        timing.sent(epoch: 2, sequence: sequence, at: start)
+        timing.received(epoch: 1, sequence: sequence, at: start)
+        timing.received(epoch: 2, sequence: sequence, at: start + .milliseconds(i))
+        timing.received(epoch: 2, sequence: sequence, at: start)
+    }
+    let report = try #require(timing.report())
+    #expect(report.count == 120)
+    #expect(report.median == 61.5)
+    #expect(report.p95 == 115)
+    #expect(report.jitter == 1)
+}
+
+@Test func actionLayoutPreservesOrderAndVisibilityAcrossChanges() throws {
+    let layout = PadActionLayout(order: ["custom", "removed", "paste", "custom", "shift"],
+                                 hidden: ["shift", "removed"])
+    let data = try JSONEncoder().encode(layout)
+    let saved = try JSONDecoder().decode(PadActionLayout.self, from: data)
+    let catalog = ["paste", "shift", "custom", "new"]
+    let updated = saved.resolved(available: catalog)
+    #expect(updated.order == ["custom", "paste", "shift", "new"])
+    #expect(updated.hidden == ["shift"])
+    #expect(updated.visible == ["custom", "paste", "new"])
+    #expect(updated.resolved(available: catalog) == updated)
+    #expect(PadActionLayout().resolved(available: catalog).visible == catalog)
+    #expect(PadActionLayout(hidden: Set(catalog)).resolved(available: catalog).visible.isEmpty)
+}
+
+@Test func actionLayoutMergingPreservesInactiveScopedShortcutsAndPrunesDeleted() {
+    let saved = PadActionLayout(
+        order: ["paste", "custom-ag", "custom-deleted", "custom-codex", "save"],
+        hidden: ["custom-ag", "custom-deleted", "save"]
+    )
+    let activeIDs: Set<String> = ["paste", "custom-codex", "save"]
+    let knownIDs: Set<String> = ["paste", "custom-codex", "save", "custom-ag"]
+    let active = PadActionLayout(order: ["custom-codex", "paste", "save"], hidden: ["paste"])
+
+    let merged = saved.merging(active: active, activeIDs: activeIDs, knownIDs: knownIDs)
+    #expect(merged.order == ["custom-codex", "paste", "save", "custom-ag"])
+    #expect(merged.hidden == ["paste", "custom-ag"])
+    #expect(!merged.order.contains("custom-deleted"))
+    #expect(!merged.hidden.contains("custom-deleted"))
+}
+
+@Suite("PadClientCore Media Keys & Hardware Volume")
+struct PadClientMediaVolumeTests {
+    @Test("tracks host media key capability and resets it on disconnect")
+    @MainActor
+    func hostMediaKeyCapability() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transport = FakeClientTransport()
+        let client = PadLANClient(
+            clientName: "VolumePhone",
+            defaults: defaults,
+            transportFactory: { _ in transport },
+            browserFactory: { FakeDiscoveryBrowser() },
+            autoReconnectInterval: 60.0,
+            browserRetryInterval: 60.0
+        )
+
+        #expect(!client.supportsMediaKeys)
+        client.connect(to: makeHost("StudioMac"))
+        try transport.emitIncoming(.helloAck(
+            accepted: true, status: .authorized, hostName: "StudioMac",
+            protocolVersion: PadServiceConstants.protocolVersion, reason: nil
+        ))
+        try await requireEventually { client.isConnected }
+        #expect(!client.supportsMediaKeys)
+
+        try transport.emitIncoming(.hostState(
+            hostName: "StudioMac", appName: "Finder", bundleIdentifier: "com.apple.finder"
+        ))
+        try await requireEventually { client.hostFrontmostApp == "Finder" }
+        #expect(!client.supportsMediaKeys)
+        let session = try #require(client.activeSessionID)
+        var result: Bool?
+        client.sendPasteImage(data: Data([1]), sessionID: session, targetBundleID: "com.apple.finder") { ok, _ in result = ok }
+        #expect(result == false)
+
+        try transport.emitIncoming(.hostState(
+            hostName: "StudioMac", appName: "Music", bundleIdentifier: "com.apple.Music",
+            extendedKeys: true, mediaKeys: true, imagePaste: true
+        ))
+        try await requireEventually { client.supportsMediaKeys }
+        result = nil
+        client.sendPasteImage(data: Data([1]), sessionID: session, targetBundleID: "com.apple.Music") { ok, _ in result = ok }
+        #expect(result == nil)
+        guard case let .pasteImage(id, _, _) = transport.sentCommands.last else {
+            Issue.record("Missing image frame")
+            return
+        }
+        try transport.emitIncoming(.pasteResult(requestID: id, ok: true, message: nil))
+        try await requireEventually { result == true }
+
+        client.disconnect()
+        #expect(!client.supportsImagePaste)
+        #expect(!client.supportsMediaKeys)
+    }
+
+    @Test("detects volume up/down deltas and suppresses programmatic reset echoes")
+    func normalDeltasAndEchoSuppression() {
+        var tracker = PadHardwareVolumeTracker()
+        #expect(tracker.activate(initialVolume: 0.5, now: 1.0) == nil)
+        #expect(tracker.savedVolume == 0.5)
+        #expect(tracker.anchorVolume == 0.5)
+
+        let up = tracker.handleObservedVolume(0.5625, now: 1.1)
+        #expect(up == .init(mediaKey: .volumeUp, resetVolume: 0.5))
+
+        // Echo of our reset back to 0.5 must be ignored.
+        let echo = tracker.handleObservedVolume(0.5, now: 1.2)
+        #expect(echo == .init(mediaKey: nil, resetVolume: nil))
+
+        let down = tracker.handleObservedVolume(0.4375, now: 1.3)
+        #expect(down == .init(mediaKey: .volumeDown, resetVolume: 0.5))
+
+        let echo2 = tracker.handleObservedVolume(0.5, now: 1.35)
+        #expect(echo2 == .init(mediaKey: nil, resetVolume: nil))
+
+        #expect(tracker.deactivate() == 0.5)
+        #expect(!tracker.isActive)
+        #expect(tracker.handleObservedVolume(0.8, now: 2.0) == .init(mediaKey: nil, resetVolume: nil))
+    }
+
+    @Test("clamps dead-zone volumes (0.0 and 1.0) to usable anchor and restores original on deactivate")
+    func deadZoneClampingAndRestore() {
+        var low = PadHardwareVolumeTracker()
+        #expect(low.activate(initialVolume: 0.0, now: 10.0) == PadHardwareVolumeTracker.minAnchor)
+        #expect(low.handleObservedVolume(PadHardwareVolumeTracker.minAnchor, now: 10.05) == .init(mediaKey: nil, resetVolume: nil))
+        #expect(low.handleObservedVolume(PadHardwareVolumeTracker.minAnchor - 0.0625, now: 10.2) == .init(mediaKey: .volumeDown, resetVolume: PadHardwareVolumeTracker.minAnchor))
+        #expect(low.deactivate() == 0.0)
+
+        var high = PadHardwareVolumeTracker()
+        #expect(high.activate(initialVolume: 1.0, now: 20.0) == PadHardwareVolumeTracker.maxAnchor)
+        #expect(high.handleObservedVolume(PadHardwareVolumeTracker.maxAnchor, now: 20.05) == .init(mediaKey: nil, resetVolume: nil))
+        #expect(high.handleObservedVolume(PadHardwareVolumeTracker.maxAnchor + 0.0625, now: 20.2) == .init(mediaKey: .volumeUp, resetVolume: PadHardwareVolumeTracker.maxAnchor))
+        #expect(high.deactivate() == 1.0)
+    }
+
+    @Test("handles rapid consecutive presses in the same direction before reset echo arrives")
+    func rapidConsecutivePresses() {
+        var tracker = PadHardwareVolumeTracker()
+        #expect(tracker.activate(initialVolume: 0.5, now: 1.0) == nil)
+        #expect(tracker.handleObservedVolume(0.5625, now: 1.05) == .init(mediaKey: .volumeUp, resetVolume: 0.5))
+        #expect(tracker.handleObservedVolume(0.625, now: 1.10) == .init(mediaKey: .volumeUp, resetVolume: 0.5))
+        #expect(tracker.handleObservedVolume(0.5, now: 1.15) == .init(mediaKey: nil, resetVolume: nil))
+    }
+
+    @Test("re-anchors on route changes without emitting remote commands and expires stale reset window")
+    func routeChangeAndSuppressionExpiry() {
+        var tracker = PadHardwareVolumeTracker()
+        #expect(tracker.activate(initialVolume: 0.4, now: 1.0) == nil)
+
+        // Route switch (e.g., Speaker -> AirPods) at 0.0 clamps silently and updates savedVolume.
+        #expect(tracker.handleRouteChange(newVolume: 0.0, now: 2.0) == PadHardwareVolumeTracker.minAnchor)
+        #expect(tracker.savedVolume == 0.0)
+        #expect(tracker.handleObservedVolume(PadHardwareVolumeTracker.minAnchor, now: 2.1) == .init(mediaKey: nil, resetVolume: nil))
+
+        // After suppression window expires, a volume change equal to the old reset target is treated as a real press.
+        #expect(tracker.handleObservedVolume(0.3, now: 3.0) == .init(mediaKey: .volumeUp, resetVolume: PadHardwareVolumeTracker.minAnchor))
+        let afterExpiry = 3.0 + PadHardwareVolumeTracker.resetSuppressionWindow + 0.1
+        #expect(tracker.handleObservedVolume(PadHardwareVolumeTracker.minAnchor, now: afterExpiry) == .init(mediaKey: .volumeDown, resetVolume: nil))
+    }
+}
+
+@Suite("PadClientCore Screen Capture & Fallback")
+struct PadClientScreenCaptureTests {
+    @Test("Geometry helpers support window hit-test, two-point creation, resize, move clamp, and magnetic snap")
+    func geometryHelpers() {
+        let windows = [
+            PadCaptureWindow(title: "Front", frame: PadNormalizedRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4)),
+            PadCaptureWindow(title: "Back", frame: PadNormalizedRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)),
+        ]
+        #expect(PadCaptureGeometry.hitTestWindow(at: PadNormalizedPoint(x: 0.3, y: 0.3), in: windows)?.title == "Front")
+        #expect(PadCaptureGeometry.hitTestWindow(at: PadNormalizedPoint(x: 0.85, y: 0.85), in: windows)?.title == "Back")
+
+        let drawn = PadCaptureGeometry.rectFromTwoPoints(
+            PadNormalizedPoint(x: 0.7, y: 0.6),
+            PadNormalizedPoint(x: 0.2, y: 0.1)
+        )
+        #expect(abs(drawn.x - 0.2) < 1e-6 && abs(drawn.y - 0.1) < 1e-6)
+        #expect(abs(drawn.width - 0.5) < 1e-6 && abs(drawn.height - 0.5) < 1e-6)
+
+        let moved = PadCaptureGeometry.movedRect(drawn, dx: 0.9, dy: -0.5)
+        #expect(abs(moved.maxX - 1.0) < 1e-6 && abs(moved.minY - 0.0) < 1e-6)
+        #expect(abs(moved.width - 0.5) < 1e-6 && abs(moved.height - 0.5) < 1e-6)
+
+        let resized = PadCaptureGeometry.resizedRect(
+            PadNormalizedRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4),
+            handle: .topLeft,
+            to: PadNormalizedPoint(x: 0.1, y: 0.15)
+        )
+        #expect(abs(resized.minX - 0.1) < 1e-6 && abs(resized.minY - 0.15) < 1e-6)
+        #expect(abs(resized.maxX - 0.6) < 1e-6 && abs(resized.maxY - 0.6) < 1e-6)
+
+        let snap = PadCaptureGeometry.snappedRect(
+            PadNormalizedRect(x: 0.208, y: 0.2, width: 0.4, height: 0.4),
+            to: windows,
+            threshold: 0.015
+        )
+        #expect(snap.didSnap)
+        #expect(abs(snap.rect.minX - 0.2) < 1e-6)
+    }
+
+    @Test("Fallback two-tap state machine handles anchor, heartbeat, panning Spacebar, window mode, and cancel cleanup")
+    func fallbackStateMachine() {
+        var machine = PadFallbackCaptureStateMachine()
+        let start = machine.begin()
+        #expect(start == [.keyTap(keyCode: .four, modifiers: [.command, .control, .shift], emitModifierFlagsChanged: true)])
+        #expect(machine.phase == .aiming(windowMode: false))
+
+        let anchor = machine.primaryTrigger()
+        #expect(!anchor.completed)
+        #expect(anchor.commands == [.mouseButton(button: .left, isDown: true)])
+        #expect(machine.phase == .dragging(panning: false))
+        #expect(machine.leaseHeartbeat() == [.mouseButton(button: .left, isDown: true)])
+
+        #expect(machine.setPanning(true) == [.keyState(keyCode: .space, modifiers: [], isDown: true)])
+        #expect(machine.phase == .dragging(panning: true))
+
+        let finish = machine.primaryTrigger()
+        #expect(finish.completed)
+        #expect(finish.commands == [
+            .keyState(keyCode: .space, modifiers: [], isDown: false),
+            .mouseButton(button: .left, isDown: false),
+        ])
+        #expect(machine.phase == .idle)
+
+        // Window mode click.
+        _ = machine.begin()
+        #expect(machine.toggleWindowMode() == [.keyTap(keyCode: .space, modifiers: [], emitModifierFlagsChanged: false)])
+        let winShot = machine.primaryTrigger()
+        #expect(winShot.completed)
+        #expect(winShot.commands == [.mouseClick(button: .left)])
+
+        // Cancel during panning releases Space, left mouse, and sends Escape.
+        _ = machine.begin()
+        _ = machine.primaryTrigger()
+        _ = machine.setPanning(true)
+        #expect(machine.cancel() == [
+            .keyState(keyCode: .space, modifiers: [], isDown: false),
+            .mouseButton(button: .left, isDown: false),
+            .keyTap(keyCode: .escape, modifiers: [], emitModifierFlagsChanged: false),
+        ])
+        #expect(machine.phase == .idle)
+    }
+
+    @Test("Client tracks supportsScreenCapture, completes frame/commit round-trips, and fails cleanly on disconnect")
+    @MainActor
+    func clientScreenCaptureLifecycle() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transport = FakeClientTransport()
+        let client = PadLANClient(
+            clientName: "CapPhone",
+            defaults: defaults,
+            transportFactory: { _ in transport },
+            browserFactory: { FakeDiscoveryBrowser() },
+            autoReconnectInterval: 60.0,
+            browserRetryInterval: 60.0
+        )
+
+        #expect(!client.supportsScreenCapture)
+        client.connect(to: makeHost("CapMac"))
+        try transport.emitIncoming(.helloAck(
+            accepted: true, status: .authorized, hostName: "CapMac",
+            protocolVersion: PadServiceConstants.protocolVersion, reason: nil
+        ))
+        try await requireEventually { client.isConnected }
+        try transport.emitIncoming(.hostState(
+            hostName: "CapMac", appName: "Codex", bundleIdentifier: "com.openai.codex",
+            extendedKeys: true, mediaKeys: true, imagePaste: true, screenCapture: true
+        ))
+        try await requireEventually { client.supportsScreenCapture }
+
+        let session = try #require(client.activeSessionID)
+        var capturedResult: Result<PadCaptureFramePayload, PadCaptureClientError>?
+        client.requestScreenCapture(sessionID: session) { result in
+            capturedResult = result
+        }
+        guard case let .screenCaptureRequest(reqID, _, _) = transport.sentCommands.last else {
+            Issue.record("Expected screenCaptureRequest")
+            return
+        }
+        try transport.emitIncoming(.screenCaptureFrame(
+            requestID: reqID,
+            captureID: "cap-1",
+            displayID: 1,
+            displays: [PadCaptureDisplay(id: 1, name: "Main", pixelWidth: 1920, pixelHeight: 1080, isPrimary: true)],
+            pixelWidth: 1920,
+            pixelHeight: 1080,
+            windows: [],
+            previewJPEG: Data([0xFF, 0xD8, 0xFF])
+        ))
+        try await requireEventually {
+            if case .success = capturedResult { return true }
+            return false
+        }
+
+        var commitOutcome: PadCaptureCommitOutcome?
+        client.commitScreenCapture(
+            captureID: "cap-1",
+            cropRect: .full,
+            annotations: [],
+            action: .pasteToFrontmostApp,
+            targetBundleID: "com.openai.codex",
+            sessionID: session
+        ) { outcome in
+            commitOutcome = outcome
+        }
+        guard case let .screenCaptureCommit(commitID, _, _, _, _, _) = transport.sentCommands.last else {
+            Issue.record("Expected screenCaptureCommit")
+            return
+        }
+        try transport.emitIncoming(.screenCaptureCommitResult(requestID: commitID, ok: true, message: nil))
+        try await requireEventually { commitOutcome?.ok == true }
+
+        // Pending request fails cleanly on disconnect.
+        var permError: PadCaptureClientError?
+        client.requestScreenCapture(sessionID: session) { result in
+            if case let .failure(err) = result { permError = err }
+        }
+        guard case let .screenCaptureRequest(errReqID, _, _) = transport.sentCommands.last else {
+            Issue.record("Expected second screenCaptureRequest")
+            return
+        }
+        try transport.emitIncoming(.screenCaptureError(requestID: errReqID, reason: .permissionDenied, message: "no perm"))
+        try await requireEventually {
+            if case .permissionDenied = permError { return true }
+            return false
+        }
+
+        var disconnectError: PadCaptureClientError?
+        client.requestScreenCapture(sessionID: session) { result in
+            if case let .failure(err) = result { disconnectError = err }
+        }
+        client.disconnect()
+        #expect(!client.supportsScreenCapture)
+        #expect(disconnectError == .disconnected)
+    }
+}
+
+@Suite("PadNetworkIssue & Recovery")
+struct PadNetworkIssueTests {
+    @Test("Classifies NWError codes, string fallbacks, and host rejection messages")
+    func classifiesNetworkIssues() {
+        let denied = PadNetworkIssue.from(nwError: .dns(-65570), isDiscovery: true)
+        #expect(denied.kind == .localNetworkDenied)
+        #expect(denied.suggestsOpenSettings)
+        #expect(denied.title == "未开启本地网络权限")
+
+        let defunct = PadNetworkIssue.from(nwError: .dns(-65569), isDiscovery: true)
+        #expect(defunct.kind == .transientReset)
+        #expect(!defunct.suggestsOpenSettings)
+        #expect(defunct.title == "搜索连接已重置")
+
+        let netDown = PadNetworkIssue.from(nwError: .posix(.ENETDOWN), isDiscovery: false)
+        #expect(netDown.kind == .networkUnavailable)
+        #expect(netDown.title == "局域网暂不可用")
+
+        let stringDenied = PadNetworkIssue.from(message: "PolicyDenied", isDiscovery: true)
+        #expect(stringDenied.kind == .localNetworkDenied)
+
+        let stringDefunct = PadNetworkIssue.from(
+            message: "Network.NWError错误-65569 - Defunct",
+            isDiscovery: true
+        )
+        #expect(stringDefunct.kind == .transientReset)
+
+        let shortRejection = PadNetworkIssue.hostRejected(message: "已拒绝")
+        #expect(shortRejection.kind == .connectionLost)
+        #expect(shortRejection.title == "已拒绝")
+        #expect(shortRejection.guidance == "已拒绝")
+
+        let longRejection = PadNetworkIssue.hostRejected(message: "协议版本不兼容，请先更新 Mac 端云板后再试")
+        #expect(longRejection.title == "连接未通过")
+        #expect(longRejection.guidance == "协议版本不兼容，请先更新 Mac 端云板后再试")
+    }
+
+    @Test("First transient Defunct discovery error recovers silently; second consecutive failure surfaces issue")
+    @MainActor
+    func transientDiscoverySilentFirstRetry() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let browsers = Box<[FakeDiscoveryBrowser]>([])
+        let client = PadLANClient(
+            clientName: "Test iPhone",
+            defaults: defaults,
+            transportFactory: { _ in FakeClientTransport() },
+            browserFactory: {
+                let b = FakeDiscoveryBrowser(autoReady: false)
+                browsers.update { $0.append(b) }
+                return b
+            },
+            autoReconnectInterval: 60.0,
+            browserRetryInterval: 0.05,
+            transientBrowserRetryInterval: 0.02
+        )
+
+        let host = makeHost("MacA")
+        client.startBrowsing()
+        try await requireEventually { browsers.get().count == 1 }
+        browsers.get()[0].emitHosts([host])
+        try await requireEventually { client.discoveredHosts.count == 1 }
+
+        // First transient Defunct failure stays silent, clears stale hosts, and quickly retries.
+        browsers.get()[0].emitState(.failed("Network.NWError -65569 - Defunct"))
+        try await requireEventually { client.discoveredHosts.isEmpty && browsers.get().count >= 2 }
+        #expect(client.discoveryError == nil)
+        #expect(client.discoveryIssue == nil)
+
+        // Second consecutive transient failure without `.ready` surfaces the structured issue.
+        browsers.get()[1].emitState(.failedIssue(PadNetworkIssue.from(nwError: .dns(-65569), isDiscovery: true)))
+        try await requireEventually {
+            client.discoveryIssue?.kind == .transientReset && client.discoveryError != nil
+        }
+
+        // Manual retry clears errors immediately and creates a fresh browser.
+        let countBeforeRetry = browsers.get().count
+        client.retryDiscovery()
+        #expect(client.discoveryError == nil)
+        #expect(client.discoveryIssue == nil)
+        try await requireEventually { browsers.get().count == countBeforeRetry + 1 }
+    }
+
+    @Test("Transient Defunct transport drop stays disconnected without flashing failed state")
+    @MainActor
+    func transientTransportDropIsSilent() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transports = Box<[FakeClientTransport]>([])
+        let client = PadLANClient(
+            clientName: "Test iPhone",
+            defaults: defaults,
+            transportFactory: { _ in
+                let t = FakeClientTransport()
+                transports.update { $0.append(t) }
+                return t
+            },
+            browserFactory: { FakeDiscoveryBrowser() },
+            autoReconnectInterval: 60.0,
+            browserRetryInterval: 60.0
+        )
+
+        client.connect(to: makeHost("MacA"))
+        try await requireEventually { transports.get().count == 1 }
+        transports.get()[0].emitState(.failedIssue(PadNetworkIssue.from(nwError: .dns(-65569), isDiscovery: false)))
+        try await requireEventually { client.activeSessionID == nil }
+        #expect(client.connectionState == .disconnected)
+        #expect(client.connectionIssue == nil)
+    }
+
+    @Test("Client handles live view capability, targets, offer, error, and disconnect cleanup")
+    @MainActor
+    func liveViewClientLifecycle() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transports = Box<[FakeClientTransport]>([])
+        let client = PadLANClient(
+            clientName: "Test iPhone",
+            defaults: defaults,
+            transportFactory: { _ in
+                let t = FakeClientTransport()
+                transports.update { $0.append(t) }
+                return t
+            },
+            browserFactory: { FakeDiscoveryBrowser() },
+            autoReconnectInterval: 60.0,
+            browserRetryInterval: 60.0
+        )
+
+        client.connect(to: makeHost("MacA"))
+        try await requireEventually { transports.get().count == 1 }
+        let transport = transports.get()[0]
+        transport.emitState(.ready)
+        try transport.emitIncoming(
+            .helloAck(accepted: true, status: .authorized, hostName: "MacA", protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        )
+        try await requireEventually { client.isConnected }
+
+        // Legacy hostState defaults supportsLiveView to false.
+        try transport.emitIncoming(.hostState(hostName: "MacA", appName: "Finder", bundleIdentifier: "com.apple.finder"))
+        try await requireEventually { client.hostFrontmostApp == "Finder" }
+        #expect(!client.supportsLiveView)
+
+        client.startLiveView(config: PadLiveViewConfig())
+        if case .error = client.liveViewState {
+            // expected
+        } else {
+            Issue.record("Expected error when host does not advertise liveView capability")
+        }
+
+        // Enable capability via hostState.
+        try transport.emitIncoming(.hostState(hostName: "MacA", appName: "Codex", bundleIdentifier: "com.openai.codex", liveView: true))
+        try await requireEventually { client.supportsLiveView }
+
+        let item = PadLiveViewTargetItem(
+            id: "win:10",
+            target: .window(windowID: 10, bundleID: "com.openai.codex"),
+            title: "Codex",
+            bundleID: "com.openai.codex",
+            windowID: 10,
+            isFrontmost: true
+        )
+        client.requestLiveViewTargets()
+        try transport.emitIncoming(.liveViewTargetsResponse(requestID: "r-1", targets: [item]))
+        try await requireEventually { client.liveViewTargets == [item] }
+
+        // Start and receive offer.
+        client.startLiveView(config: PadLiveViewConfig(target: .followFrontmost, quality: .balanced))
+        #expect(client.liveViewState == .connecting)
+        let startReqID = try #require(transport.sentCommands.compactMap { cmd -> String? in
+            if case let .liveViewStart(reqID, _, _) = cmd { return reqID }
+            return nil
+        }.last)
+
+        let meta = PadLiveViewMetadata(
+            streamID: "stream-abc",
+            target: .followFrontmost,
+            resolvedTitle: "Codex",
+            resolvedBundleID: "com.openai.codex",
+            resolvedWindowID: 10,
+            resolvedDisplayID: 1,
+            sourcePixelWidth: 1280,
+            sourcePixelHeight: 800,
+            status: .streaming
+        )
+        try transport.emitIncoming(
+            .liveViewOffer(requestID: startReqID, streamID: "stream-abc", port: 0, key: Data(repeating: 1, count: 32), metadata: meta)
+        )
+        try await requireEventually { client.liveViewState == .streaming(meta) }
+        #expect(client.activeLiveViewStreamID == "stream-abc")
+
+        // Error transitions to permissionDenied cleanly.
+        try transport.emitIncoming(
+            .liveViewError(requestID: nil, streamID: "stream-abc", reason: .permissionDenied, message: "无权限")
+        )
+        try await requireEventually { client.liveViewState == .permissionDenied("无权限") }
+        #expect(client.activeLiveViewStreamID == nil)
+
+        // Disconnect resets live view state and capability.
+        client.disconnect()
+        #expect(!client.supportsLiveView)
+        #expect(client.liveViewState == .idle)
+        #expect(client.liveViewTargets.isEmpty)
+    }
+}
