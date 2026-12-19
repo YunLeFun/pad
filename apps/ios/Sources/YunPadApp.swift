@@ -47,6 +47,9 @@ struct ContentView: View {
     @State private var showReturnChoices = false
     @State private var returnSession: UUID?
     @State private var returnApp: String?
+    @State private var activeSecondaryButtonID: String?
+    @State private var secondarySession: UUID?
+    @State private var secondaryApp: String?
     @AppStorage("yunpad.phoneDictation") private var phoneDictation = false
     @AppStorage("yunpad.queueShortcut") private var queueShortcut = PadQueueShortcut.enter
     @AppStorage("yunpad.primaryReturn") private var primaryReturn = PadQueueShortcut.enter
@@ -189,7 +192,10 @@ struct ContentView: View {
             ToolbarItem(placement: .principal) { connectionBar }
             ToolbarItem(placement: .topBarTrailing) { hostMenu }
         }
-        .onChange(of: client.hostFrontmostBundleID) { showReturnChoices = false }
+        .onChange(of: client.hostFrontmostBundleID) {
+            showReturnChoices = false
+            activeSecondaryButtonID = nil
+        }
         .sheet(isPresented: $showSettings) { settings }
         .sheet(isPresented: $showImageRelay) { ImageRelay(client: client) }
         .fullScreenCover(isPresented: $showScreenCapture) { ScreenCaptureStudio(client: client) }
@@ -226,6 +232,34 @@ struct ContentView: View {
         }
         .task {
             HapticEngine.shared.prepare()
+            #if DEBUG
+            if let previewApp = ProcessInfo.processInfo.environment["YUNPAD_PREVIEW_APP"],
+               !previewApp.isEmpty {
+                let env = ProcessInfo.processInfo.environment
+                if let dictation = env["YUNPAD_PREVIEW_PHONE_DICTATION"] {
+                    phoneDictation = dictation == "1"
+                }
+                let iconData = env["YUNPAD_PREVIEW_ICON_BASE64"].flatMap { Data(base64Encoded: $0) }
+                client.applyPreviewState(
+                    hostName: env["YUNPAD_PREVIEW_HOST"] ?? "MacBook Pro",
+                    appName: previewApp,
+                    bundleIdentifier: env["YUNPAD_PREVIEW_BUNDLE_ID"],
+                    iconPNG: iconData
+                )
+                updateIdleTimer()
+                if let popover = env["YUNPAD_PREVIEW_POPOVER"], !popover.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    if popover == "return" {
+                        openReturnChoices()
+                    } else if popover == "copy" {
+                        secondarySession = client.activeSessionID
+                        secondaryApp = client.hostFrontmostBundleID
+                        activeSecondaryButtonID = "copy"
+                    }
+                }
+                return
+            }
+            #endif
             client.handleScenePhaseActive()
             updateIdleTimer()
             syncHardwareVolumeMonitoring()
@@ -1010,6 +1044,7 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, minHeight: height)
         .contentShape(Rectangle())
 
+        let secondary = hero || button.repeatable ? [] : PadDeckProfile.secondaryActions(for: button.id)
         return Group {
             if button.repeatable {
                 RepeatableDeckButton(
@@ -1058,6 +1093,58 @@ struct ContentView: View {
                         keyMenu(voice: voice)
                             .presentationCompactAdaptation(.popover)
                     }
+            } else if !secondary.isEmpty {
+                let openSecondary = {
+                    secondarySession = client.activeSessionID
+                    secondaryApp = client.hostFrontmostBundleID
+                    HapticEngine.shared.play(.caretTick)
+                    activeSecondaryButtonID = button.id
+                }
+                let isPresented = Binding(
+                    get: { activeSecondaryButtonID == button.id },
+                    set: { shown in
+                        if shown {
+                            activeSecondaryButtonID = button.id
+                        } else if activeSecondaryButtonID == button.id {
+                            activeSecondaryButtonID = nil
+                        }
+                    }
+                )
+                label
+                    .overlay(alignment: .topTrailing) {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.tertiary)
+                            .padding(7)
+                            .accessibilityHidden(true)
+                    }
+                    .keySurface()
+                    .contentShape(Rectangle())
+                    .gesture(
+                        LongPressGesture(minimumDuration: 0.42)
+                            .exclusively(before: TapGesture())
+                            .onEnded { action in
+                                guard client.isConnected, client.pendingApprovalRequest == nil else { return }
+                                switch action {
+                                case .first: openSecondary()
+                                case .second: perform(button)
+                                }
+                            }
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { perform(button) }
+                    .accessibilityAction(named: "更多快捷操作") {
+                        guard client.isConnected, client.pendingApprovalRequest == nil else { return }
+                        openSecondary()
+                    }
+                    .accessibilityHint("长按显示\(secondary.map(\.title).joined(separator: "、"))")
+                    .popover(isPresented: isPresented,
+                             attachmentAnchor: .rect(.bounds),
+                             arrowEdge: verticalSizeClass == .compact ? .trailing : .bottom) {
+                        secondaryActionMenu(for: button, actions: secondary)
+                            .presentationCompactAdaptation(.popover)
+                    }
             } else {
                 Button { perform(button) } label: { label }
                     .buttonStyle(PadPressStyle())
@@ -1071,7 +1158,50 @@ struct ContentView: View {
     private func dismissKeyMenus() {
         showVoiceChoices = false
         showReturnChoices = false
+        activeSecondaryButtonID = nil
         showConnectionStatus = false
+    }
+
+    private func secondaryActionMenu(for parent: PadDeckButton, actions: [PadDeckButton]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("长按快捷操作")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            Divider()
+            ForEach(actions) { action in
+                Button {
+                    activeSecondaryButtonID = nil
+                    guard let secondarySession, secondarySession == client.activeSessionID,
+                          client.isConnected, secondaryApp == client.hostFrontmostBundleID,
+                          client.pendingApprovalRequest == nil else { return }
+                    perform(action)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: action.systemImage)
+                            .frame(width: 20)
+                            .foregroundStyle(action.style == .destructive ? Color.orange : Color.accentColor)
+                        Text(action.title)
+                            .font(.subheadline.weight(.medium))
+                        Spacer(minLength: 6)
+                        Text(action.subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 46)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("\(action.title)，\(action.subtitle)")
+                .accessibilityIdentifier("yunpad.deck.\(parent.id).secondary.\(action.id)")
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(width: 224)
+        .padding(8)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func keyMenu(voice: Bool) -> some View {

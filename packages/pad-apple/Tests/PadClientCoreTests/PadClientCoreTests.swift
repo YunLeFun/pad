@@ -5,6 +5,7 @@ import Testing
 @testable import PadProtocol
 
 private final class FakeClientTransport: PadClientTransport, @unchecked Sendable {
+    var remoteHost: NWEndpoint.Host? = .ipv4(.loopback)
     private let lock = NSLock()
     private var receiveHandler: (@Sendable (Data?, Bool, String?) -> Void)?
     private var pendingEvents: [(Data?, Bool, String?)] = []
@@ -1354,13 +1355,32 @@ struct PadNetworkIssueTests {
         #expect(client.connectionIssue == nil)
     }
 
-    @Test("Client handles live view capability, targets, offer, error, and disconnect cleanup")
+    @Test("Client handles live view capability, offer validation, targets errors, late offers, and EOF cleanup")
     @MainActor
     func liveViewClientLifecycle() async throws {
+        final class FakeLiveViewReceiver: PadLiveViewReceiving, @unchecked Sendable {
+            private let lock = NSLock()
+            let onFirstFrameReady: @Sendable () -> Void
+            let onDisconnect: @Sendable (String?) -> Void
+            private(set) var started = false
+            private(set) var stopped = false
+
+            init(onFirstFrameReady: @escaping @Sendable () -> Void, onDisconnect: @escaping @Sendable (String?) -> Void) {
+                self.onFirstFrameReady = onFirstFrameReady
+                self.onDisconnect = onDisconnect
+            }
+
+            func start() { lock.withLock { started = true } }
+            func stop() { lock.withLock { stopped = true } }
+        }
+
         let (defaults, suite) = makeClientDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let transports = Box<[FakeClientTransport]>([])
+        let receivers = Box<[FakeLiveViewReceiver]>([])
+        let resetEvents = Box<Int>(0)
+
         let client = PadLANClient(
             clientName: "Test iPhone",
             defaults: defaults,
@@ -1371,8 +1391,18 @@ struct PadNetworkIssueTests {
             },
             browserFactory: { FakeDiscoveryBrowser() },
             autoReconnectInterval: 60.0,
-            browserRetryInterval: 60.0
+            browserRetryInterval: 60.0,
+            liveViewReceiverFactory: { _, _, _, _, _, _, onFirstFrameReady, _, _, onDisconnect in
+                let r = FakeLiveViewReceiver(onFirstFrameReady: onFirstFrameReady, onDisconnect: onDisconnect)
+                receivers.update { $0.append(r) }
+                return r
+            }
         )
+        client.liveViewSink.setHandler { event in
+            if case .reset(removingDisplayedImage: true) = event {
+                resetEvents.update { $0 += 1 }
+            }
+        }
 
         client.connect(to: makeHost("MacA"))
         try await requireEventually { transports.get().count == 1 }
@@ -1399,27 +1429,35 @@ struct PadNetworkIssueTests {
         try transport.emitIncoming(.hostState(hostName: "MacA", appName: "Codex", bundleIdentifier: "com.openai.codex", liveView: true))
         try await requireEventually { client.supportsLiveView }
 
-        let item = PadLiveViewTargetItem(
-            id: "win:10",
-            target: .window(windowID: 10, bundleID: "com.openai.codex"),
-            title: "Codex",
-            bundleID: "com.openai.codex",
-            windowID: 10,
-            isFrontmost: true
+        let meta = PadLiveViewMetadata(
+            streamID: "stream-bad",
+            target: .followFrontmost,
+            resolvedTitle: "Codex",
+            resolvedBundleID: "com.openai.codex",
+            resolvedWindowID: 10,
+            resolvedDisplayID: 1,
+            sourcePixelWidth: 1280,
+            sourcePixelHeight: 800,
+            status: .streaming
         )
-        client.requestLiveViewTargets()
-        try transport.emitIncoming(.liveViewTargetsResponse(requestID: "r-1", targets: [item]))
-        try await requireEventually { client.liveViewTargets == [item] }
 
-        // Start and receive offer.
-        client.startLiveView(config: PadLiveViewConfig(target: .followFrontmost, quality: .balanced))
-        #expect(client.liveViewState == .connecting)
-        let startReqID = try #require(transport.sentCommands.compactMap { cmd -> String? in
+        // Invalid offer (port: 0) must fail cleanly instead of claiming .streaming.
+        client.startLiveView(config: PadLiveViewConfig())
+        let badReqID = try #require(transport.sentCommands.compactMap { cmd -> String? in
             if case let .liveViewStart(reqID, _, _) = cmd { return reqID }
             return nil
         }.last)
+        try transport.emitIncoming(
+            .liveViewOffer(requestID: badReqID, streamID: "stream-bad", port: 0, key: Data(repeating: 1, count: 32), metadata: meta)
+        )
+        try await requireEventually {
+            if case .error = client.liveViewState { return true }
+            return false
+        }
+        #expect(client.activeLiveViewStreamID == nil)
 
-        let meta = PadLiveViewMetadata(
+        // Valid offer stays .connecting until first frame arrives.
+        let validMeta = PadLiveViewMetadata(
             streamID: "stream-abc",
             target: .followFrontmost,
             resolvedTitle: "Codex",
@@ -1430,18 +1468,101 @@ struct PadNetworkIssueTests {
             sourcePixelHeight: 800,
             status: .streaming
         )
+        client.startLiveView(config: PadLiveViewConfig(target: .followFrontmost, quality: .balanced))
+        #expect(client.liveViewState == .connecting)
+        let startReqID = try #require(transport.sentCommands.compactMap { cmd -> String? in
+            if case let .liveViewStart(reqID, _, _) = cmd { return reqID }
+            return nil
+        }.last)
         try transport.emitIncoming(
-            .liveViewOffer(requestID: startReqID, streamID: "stream-abc", port: 0, key: Data(repeating: 1, count: 32), metadata: meta)
+            .liveViewOffer(requestID: startReqID, streamID: "stream-abc", port: 51234, key: Data(repeating: 1, count: 32), metadata: validMeta)
         )
-        try await requireEventually { client.liveViewState == .streaming(meta) }
-        #expect(client.activeLiveViewStreamID == "stream-abc")
+        try await requireEventually { client.activeLiveViewStreamID == "stream-abc" }
+        #expect(client.liveViewState == .connecting)
+        #expect(receivers.get().count == 1)
 
-        // Error transitions to permissionDenied cleanly.
+        receivers.get()[0].onFirstFrameReady()
+        try await requireEventually { client.liveViewState == .streaming(validMeta) }
+
+        // Targets-list error must NOT disturb the active live-view stream.
+        client.requestLiveViewTargets()
+        let targetsReqID = try #require(transport.sentCommands.compactMap { cmd -> String? in
+            if case let .liveViewTargetsRequest(reqID) = cmd { return reqID }
+            return nil
+        }.last)
         try transport.emitIncoming(
-            .liveViewError(requestID: nil, streamID: "stream-abc", reason: .permissionDenied, message: "无权限")
+            .liveViewError(requestID: targetsReqID, streamID: nil, reason: .streamFailed, message: "列表刷新失败")
         )
-        try await requireEventually { client.liveViewState == .permissionDenied("无权限") }
+        try await requireEventually { client.liveViewTargetsError == "列表刷新失败" }
+        #expect(client.activeLiveViewStreamID == "stream-abc")
+        #expect(client.liveViewState == .streaming(validMeta))
+
+        // Pause -> resume must flush displayed image WITHOUT invalidating receiver generation.
+        let pausedMeta = PadLiveViewMetadata(
+            streamID: "stream-abc",
+            target: .followFrontmost,
+            resolvedTitle: "Codex",
+            resolvedBundleID: "com.openai.codex",
+            resolvedWindowID: 10,
+            resolvedDisplayID: 1,
+            sourcePixelWidth: 1280,
+            sourcePixelHeight: 800,
+            status: .pausedMinimized
+        )
+        try transport.emitIncoming(.liveViewState(metadata: pausedMeta))
+        try await requireEventually { client.liveViewState == .paused(pausedMeta) }
+        try transport.emitIncoming(.liveViewState(metadata: validMeta))
+        try await requireEventually { client.liveViewState == .streaming(validMeta) }
+
+        // Stale targets response after list completion must be ignored.
+        let staleItem = PadLiveViewTargetItem(id: "stale", target: .display(displayID: 1), title: "Stale")
+        try transport.emitIncoming(.liveViewTargetsResponse(requestID: "old-targets-req", targets: [staleItem]))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(client.liveViewTargets.isEmpty)
+
+        // Clean receiver EOF tears down active stream, resets sink, and sends .liveViewStop.
+        let resetsBeforeEOF = resetEvents.get()
+        receivers.get()[0].onDisconnect(nil)
+        try await requireEventually { client.activeLiveViewStreamID == nil }
+        #expect(resetEvents.get() > resetsBeforeEOF)
+        if case .error = client.liveViewState {
+            // expected
+        } else {
+            Issue.record("Expected error state on receiver EOF")
+        }
+        #expect(transport.sentCommands.contains {
+            if case let .liveViewStop(sid) = $0 { return sid == "stream-abc" }
+            return false
+        })
+
+        // Late offer arriving after stopLiveView() is ignored and answered with .liveViewStop.
+        client.startLiveView(config: PadLiveViewConfig())
+        let cancelledReqID = try #require(transport.sentCommands.compactMap { cmd -> String? in
+            if case let .liveViewStart(reqID, _, _) = cmd { return reqID }
+            return nil
+        }.last)
+        client.stopLiveView()
+        let lateMeta = PadLiveViewMetadata(
+            streamID: "stream-late",
+            target: .followFrontmost,
+            resolvedTitle: "Codex",
+            resolvedBundleID: "com.openai.codex",
+            resolvedWindowID: 10,
+            resolvedDisplayID: 1,
+            sourcePixelWidth: 1280,
+            sourcePixelHeight: 800,
+            status: .streaming
+        )
+        try transport.emitIncoming(
+            .liveViewOffer(requestID: cancelledReqID, streamID: "stream-late", port: 51235, key: Data(repeating: 2, count: 32), metadata: lateMeta)
+        )
+        try await Task.sleep(for: .milliseconds(30))
         #expect(client.activeLiveViewStreamID == nil)
+        #expect(receivers.get().count == 1)
+        #expect(transport.sentCommands.contains {
+            if case let .liveViewStop(sid) = $0 { return sid == "stream-late" }
+            return false
+        })
 
         // Disconnect resets live view state and capability.
         client.disconnect()

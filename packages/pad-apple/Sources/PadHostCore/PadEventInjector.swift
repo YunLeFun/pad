@@ -24,9 +24,9 @@ public protocol PadCommandExecutor: Sendable {
     func pasteCapturedPNG(_ pngData: Data, targetBundleID: String?) -> PadCommandExecutionResult
     func pasteCapturedText(_ text: String) -> PadCommandExecutionResult
     @discardableResult
-    func liveViewPointer(at globalPoint: CGPoint, action: PadLiveViewPointerAction, targetBundleID: String?) -> Bool
+    func liveViewPointer(at globalPoint: CGPoint, action: PadLiveViewPointerAction, targetBundleID: String?, targetWindowID: UInt32?) -> Bool
     @discardableResult
-    func liveViewScroll(at globalPoint: CGPoint, dx: Double, dy: Double, phase: PadScrollPhase, targetBundleID: String?) -> Bool
+    func liveViewScroll(at globalPoint: CGPoint, dx: Double, dy: Double, phase: PadScrollPhase, targetBundleID: String?, targetWindowID: UInt32?) -> Bool
     @discardableResult
     func activateApplication(bundleID: String) -> Bool
 }
@@ -46,11 +46,11 @@ public extension PadCommandExecutor {
         PadCommandExecutionResult(ok: false, message: "当前平台不支持粘贴识别文字")
     }
     @discardableResult
-    func liveViewPointer(at globalPoint: CGPoint, action: PadLiveViewPointerAction, targetBundleID: String?) -> Bool {
+    func liveViewPointer(at globalPoint: CGPoint, action: PadLiveViewPointerAction, targetBundleID: String?, targetWindowID: UInt32?) -> Bool {
         false
     }
     @discardableResult
-    func liveViewScroll(at globalPoint: CGPoint, dx: Double, dy: Double, phase: PadScrollPhase, targetBundleID: String?) -> Bool {
+    func liveViewScroll(at globalPoint: CGPoint, dx: Double, dy: Double, phase: PadScrollPhase, targetBundleID: String?, targetWindowID: UInt32?) -> Bool {
         false
     }
     @discardableResult
@@ -848,37 +848,138 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
         }
     }
 
-    private func ensureApplicationFrontmostIfNeeded(_ bundleID: String?) {
-        guard let trimmed = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return
+    private func windowMetadata(for windowID: UInt32) -> (frame: CGRect, title: String?)? {
+        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
+              let info = list.first,
+              let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: boundsDict) else {
+            return nil
         }
-        let didActivate = runOnMainSync { () -> Bool in
-            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == trimmed {
-                return false
+        let title = (info[kCGWindowName as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (frame, title?.isEmpty == false ? title : nil)
+    }
+
+    private func isWindowUnoccluded(windowID: UInt32, at point: CGPoint) -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        for info in list {
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+            guard layer == 0 else { continue }
+            let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            guard alpha > 0.05 else { continue }
+            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.contains(point) else {
+                continue
             }
+            guard let candidateID = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value else {
+                continue
+            }
+            return candidateID == windowID
+        }
+        return false
+    }
+
+    private func framesApproximatelyEqual(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat = 6) -> Bool {
+        abs(lhs.minX - rhs.minX) <= tolerance
+            && abs(lhs.minY - rhs.minY) <= tolerance
+            && abs(lhs.width - rhs.width) <= tolerance
+            && abs(lhs.height - rhs.height) <= tolerance
+    }
+
+    private func raiseMatchingAXWindow(targetWindowID: UInt32, for pid: pid_t, at point: CGPoint) -> Bool {
+        guard let expected = windowMetadata(for: targetWindowID) else {
+            return false
+        }
+        if isWindowUnoccluded(windowID: targetWindowID, at: point) {
+            return true
+        }
+        let appElement = AXUIElementCreateApplication(pid)
+        var windowsValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue) == .success,
+              let windows = windowsValue as? [AXUIElement] else {
+            return false
+        }
+        for window in windows {
+            var posValue: CFTypeRef?
+            var sizeValue: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posValue) == .success,
+                  AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeValue) == .success,
+                  let posAX = posValue, CFGetTypeID(posAX) == AXValueGetTypeID(),
+                  let sizeAX = sizeValue, CFGetTypeID(sizeAX) == AXValueGetTypeID() else {
+                continue
+            }
+            var origin = CGPoint.zero
+            var size = CGSize.zero
+            guard AXValueGetValue(posAX as! AXValue, .cgPoint, &origin),
+                  AXValueGetValue(sizeAX as! AXValue, .cgSize, &size) else {
+                continue
+            }
+            let frame = CGRect(origin: origin, size: size)
+            guard framesApproximatelyEqual(frame, expected.frame) else {
+                continue
+            }
+            if let expectedTitle = expected.title {
+                var titleValue: CFTypeRef?
+                let axTitle = (AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleValue) == .success
+                    ? (titleValue as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    : nil)
+                guard axTitle == expectedTitle else { continue }
+            }
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            usleep(25_000)
+            return isWindowUnoccluded(windowID: targetWindowID, at: point)
+        }
+        return false
+    }
+
+    private func ensureApplicationFrontmostIfNeeded(
+        _ bundleID: String?,
+        near globalPoint: CGPoint,
+        targetWindowID: UInt32?
+    ) -> Bool {
+        guard let trimmed = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return true
+        }
+        let outcome = runOnMainSync { () -> (ok: Bool, didActivate: Bool, pid: pid_t?) in
             guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed).first else {
-                return false
+                return (false, false, nil)
+            }
+            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == trimmed {
+                return (true, false, app.processIdentifier)
             }
             if app.isHidden {
                 app.unhide()
             }
-            return app.activate(options: [])
+            let activated = app.activate(options: [])
+            let isNowFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == trimmed
+            return (activated || isNowFront, true, app.processIdentifier)
         }
-        if didActivate {
+        guard outcome.ok else { return false }
+        if outcome.didActivate {
             usleep(40_000)
         }
+        if let pid = outcome.pid, let targetWindowID {
+            return raiseMatchingAXWindow(targetWindowID: targetWindowID, for: pid, at: globalPoint)
+        }
+        return true
     }
 
     @discardableResult
     public func liveViewPointer(
         at globalPoint: CGPoint,
         action: PadLiveViewPointerAction,
-        targetBundleID: String?
+        targetBundleID: String?,
+        targetWindowID: UInt32? = nil
     ) -> Bool {
         guard accessibilityProvider() else { return false }
         let clamped = clampToActiveDisplays(globalPoint)
-        if action != .move {
-            ensureApplicationFrontmostIfNeeded(targetBundleID)
+        // Always deliver mouse-up releases even if the target app vanished mid-drag.
+        if action != .move && action != .leftUp {
+            guard ensureApplicationFrontmostIfNeeded(targetBundleID, near: clamped, targetWindowID: targetWindowID) else {
+                return false
+            }
         }
         let source = CGEventSource(stateID: .hidSystemState)
         switch action {
@@ -956,11 +1057,14 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
         dx: Double,
         dy: Double,
         phase: PadScrollPhase,
-        targetBundleID: String?
+        targetBundleID: String?,
+        targetWindowID: UInt32? = nil
     ) -> Bool {
         guard accessibilityProvider() else { return false }
         let clamped = clampToActiveDisplays(globalPoint)
-        ensureApplicationFrontmostIfNeeded(targetBundleID)
+        guard ensureApplicationFrontmostIfNeeded(targetBundleID, near: clamped, targetWindowID: targetWindowID) else {
+            return false
+        }
         let source = CGEventSource(stateID: .hidSystemState)
         if let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: clamped, mouseButton: .left) {
             move.post(tap: .cghidEventTap)

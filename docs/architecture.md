@@ -63,7 +63,7 @@ apps/ios/ (YunPad, fun.yunle.pad)
 
 - **按应用/窗口采集**：默认 `.followFrontmost` 跟随 Mac 当前前台应用，也支持锁定指定窗口（`SCContentFilter(desktopIndependentWindow:)`）或显示器兜底；应用模式下使用 `SCContentFilter(display:including:exceptingWindows:)` 配合 `sourceRect` 裁剪，既能保留右键菜单/弹窗，又屏蔽其他隐私应用。
 - **硬件硬编硬解**：Mac 端使用 `ScreenCaptureKit`（`SCStream`）输出 `CVPixelBuffer` → `VideoToolbox` 硬编 H.264（无 B 帧、低延迟、静态画面自动降载），iOS 端使用 `AVSampleBufferDisplayLayer` 直接硬解渲染，不触发 SwiftUI 逐帧重绘。
-- **独立加密媒体通道**：控制通道仅下发 `.liveViewOffer` 信令；媒体数据走临时 TCP 端口（`noDelay = true`、`serviceClass = .interactiveVideo`），客户端先发送 36 字节 `"YPLV"` + HMAC-SHA256 握手校验，后续每个包使用每会话 256-bit 密钥经 `AES-256-GCM` 加密并携带 4 字节大端长度头。在途帧数 `>= 2` 时自动丢弃积压非关键帧并请求新 IDR，避免弱网拖慢点击指令。
+- **独立加密媒体通道**：控制通道仅下发 `.liveViewOffer` 信令（V1 下会话密钥仍经当前明文控制通道交换，遵循第 1、7 节的可信局域网边界，后续随 V2 控制通道升级为认证加密传输）；媒体数据走临时 TCP 端口（`noDelay = true`、`serviceClass = .interactiveVideo`），客户端先发送 36 字节 `"YPLV"` + HMAC-SHA256 握手校验，后续每个包使用每会话 256-bit 密钥经 `AES-256-GCM` 加密并携带 4 字节大端长度头。在途视频帧（含关键帧）达到上限时丢弃积压帧，恢复前丢弃依赖帧并在排空后补发一次新 IDR，避免弱网拖慢点击指令。
 - **直点坐标与隐私提示**：Mac 端记录当前目标窗口的全局坐标矩形 `globalFrame`，将手机归一化触控坐标映射为屏幕落点，并在点击前按需唤醒/置顶目标应用。看屏期间 Mac 菜单栏切换为眼睛图标并展示「停止看屏」按钮；退出看屏、iOS 退到后台或断连时立即停止采集、释放防休眠断言并关闭媒体端口。
 
 ## 7. 安全边界（V1 → V2）

@@ -42,6 +42,7 @@ enum PadDiscoveryState: Sendable {
 /// Callbacks are passed once into `start(...)` so network-queue handlers never share mutable
 /// callback properties with main-actor teardown.
 protocol PadClientTransport: AnyObject, Sendable {
+    var remoteHost: NWEndpoint.Host? { get }
     func start(
         queue: DispatchQueue,
         onStateChange: @escaping @Sendable (PadClientTransportState) -> Void
@@ -49,6 +50,10 @@ protocol PadClientTransport: AnyObject, Sendable {
     func send(data: Data, completion: @escaping @Sendable (String?) -> Void)
     func receive(handler: @escaping @Sendable (Data?, Bool, String?) -> Void)
     func cancel()
+}
+
+extension PadClientTransport {
+    var remoteHost: NWEndpoint.Host? { nil }
 }
 
 protocol PadDiscoveryBrowser: AnyObject, Sendable {
@@ -205,6 +210,7 @@ public final class PadLANClient {
     public private(set) var supportsLiveView = false
     public private(set) var liveViewState: PadLiveViewClientState = .idle
     public private(set) var liveViewTargets: [PadLiveViewTargetItem] = []
+    public private(set) var liveViewTargetsError: String?
     public private(set) var liveViewStats = PadLiveViewStats()
     public private(set) var activeLiveViewStreamID: String?
     @ObservationIgnored public let liveViewSink = PadLiveViewVideoSink()
@@ -277,9 +283,24 @@ public final class PadLANClient {
     @ObservationIgnored private var pendingPasteRequests: [String: PendingPasteRequest] = [:]
     @ObservationIgnored private var pendingCaptureRequests: [String: PendingCaptureRequest] = [:]
     @ObservationIgnored private var pendingCaptureCommits: [String: PendingCaptureCommit] = [:]
-    @ObservationIgnored private var liveViewReceiver: LiveViewReceiver?
+    typealias LiveViewReceiverFactory = @Sendable (
+        _ streamID: String,
+        _ host: NWEndpoint.Host,
+        _ port: NWEndpoint.Port,
+        _ key: Data,
+        _ sink: PadLiveViewVideoSink,
+        _ sinkGeneration: UInt64,
+        _ onFirstFrameReady: @escaping @Sendable () -> Void,
+        _ onRequestKeyframe: @escaping @Sendable () -> Void,
+        _ onStats: @escaping @Sendable (PadLiveViewStats) -> Void,
+        _ onDisconnect: @escaping @Sendable (String?) -> Void
+    ) -> any PadLiveViewReceiving
+
+    @ObservationIgnored private var liveViewReceiver: (any PadLiveViewReceiving)?
     @ObservationIgnored private var pendingLiveViewStartRequestID: String?
+    @ObservationIgnored private var pendingLiveViewTargetsRequestID: String?
     @ObservationIgnored private var lastLiveViewMetadata: PadLiveViewMetadata?
+    @ObservationIgnored private let liveViewReceiverFactory: LiveViewReceiverFactory
 
     public convenience init(clientName: String = "iPhone", defaults: UserDefaults = .standard) {
         self.init(
@@ -304,7 +325,21 @@ public final class PadLANClient {
         browserRetryInterval: TimeInterval = 2.0,
         transientBrowserRetryInterval: TimeInterval = 0.2,
         pasteAckTimeout: Duration = .seconds(5),
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        liveViewReceiverFactory: @escaping LiveViewReceiverFactory = { streamID, host, port, key, sink, sinkGeneration, onFirstFrameReady, onRequestKeyframe, onStats, onDisconnect in
+            LiveViewReceiver(
+                streamID: streamID,
+                host: host,
+                port: port,
+                key: key,
+                sink: sink,
+                sinkGeneration: sinkGeneration,
+                onFirstFrameReady: onFirstFrameReady,
+                onRequestKeyframe: onRequestKeyframe,
+                onStats: onStats,
+                onDisconnect: onDisconnect
+            )
+        }
     ) {
         self.clientName = clientName
         self.defaults = defaults
@@ -315,6 +350,7 @@ public final class PadLANClient {
         self.transientBrowserRetryInterval = transientBrowserRetryInterval
         self.pasteAckTimeout = pasteAckTimeout
         self.now = now
+        self.liveViewReceiverFactory = liveViewReceiverFactory
         self.lastConnectedHostName = defaults.string(forKey: Self.lastHostNameKey)
 
         if let savedID = defaults.string(forKey: Self.clientIDKey),
@@ -688,7 +724,10 @@ public final class PadLANClient {
 
     public func requestLiveViewTargets() {
         guard isConnected, let sessionID = activeSessionID, supportsLiveView else { return }
-        _ = sendRaw(.liveViewTargetsRequest(requestID: UUID().uuidString), sessionID: sessionID)
+        let requestID = UUID().uuidString
+        pendingLiveViewTargetsRequestID = requestID
+        liveViewTargetsError = nil
+        _ = sendRaw(.liveViewTargetsRequest(requestID: requestID), sessionID: sessionID)
     }
 
     public func startLiveView(config: PadLiveViewConfig, requestPermissionPrompt: Bool = false) {
@@ -703,7 +742,9 @@ public final class PadLANClient {
         liveViewReceiver?.stop()
         liveViewReceiver = nil
         activeLiveViewStreamID = nil
+        lastLiveViewMetadata = nil
         liveViewStats = PadLiveViewStats()
+        liveViewSink.reset(removingDisplayedImage: true)
         let requestID = UUID().uuidString
         pendingLiveViewStartRequestID = requestID
         liveViewState = .connecting
@@ -724,9 +765,10 @@ public final class PadLANClient {
 
     public func stopLiveView() {
         let streamID = activeLiveViewStreamID
+        let hadPendingStart = pendingLiveViewStartRequestID != nil
         let sessionID = activeSessionID
         teardownLiveViewLocal(resetTargets: false)
-        if let sessionID, isConnected {
+        if let sessionID, isConnected, (streamID != nil || hadPendingStart) {
             _ = sendRaw(.liveViewStop(streamID: streamID), sessionID: sessionID)
         }
     }
@@ -759,9 +801,12 @@ public final class PadLANClient {
         activeLiveViewStreamID = nil
         lastLiveViewMetadata = nil
         liveViewStats = PadLiveViewStats()
+        liveViewSink.reset(removingDisplayedImage: true)
         liveViewState = .idle
         if resetTargets {
+            pendingLiveViewTargetsRequestID = nil
             liveViewTargets = []
+            liveViewTargetsError = nil
         }
     }
 
@@ -1026,61 +1071,90 @@ public final class PadLANClient {
             hostAppIcon = icon.flatMap { $0.count <= 16_384 ? $0 : nil }
             hostFrontmostApp = appName
             hostFrontmostBundleID = bundleIdentifier
-        case let .liveViewTargetsResponse(_, targets):
+        case let .liveViewTargetsResponse(requestID, targets):
+            guard let expected = pendingLiveViewTargetsRequestID, expected == requestID else {
+                return
+            }
+            pendingLiveViewTargetsRequestID = nil
+            liveViewTargetsError = nil
             liveViewTargets = targets
         case let .liveViewOffer(requestID, streamID, port, key, metadata):
-            guard isConnected else { return }
-            if let expected = pendingLiveViewStartRequestID, expected != requestID {
+            guard isConnected, let expected = pendingLiveViewStartRequestID, expected == requestID else {
                 _ = sendRaw(.liveViewStop(streamID: streamID), sessionID: sessionID)
                 return
             }
             pendingLiveViewStartRequestID = nil
             liveViewReceiver?.stop()
             liveViewReceiver = nil
-            activeLiveViewStreamID = streamID
-            lastLiveViewMetadata = metadata
             liveViewStats = PadLiveViewStats()
-            liveViewState = metadata.status == .pausedMinimized || metadata.status == .targetUnavailable
-                ? .paused(metadata)
-                : .streaming(metadata)
+
             guard key.count == 32,
                   port > 0,
-                  let host = (connection as? NWPadClientTransport)?.remoteHost,
-                  let endpointPort = NWEndpoint.Port(rawValue: port) else {
+                  let endpointPort = NWEndpoint.Port(rawValue: port),
+                  let host = connection?.remoteHost else {
+                activeLiveViewStreamID = nil
+                lastLiveViewMetadata = nil
+                liveViewSink.reset(removingDisplayedImage: true)
+                liveViewState = .error("Mac 返回的画面通道参数无效")
+                _ = sendRaw(.liveViewStop(streamID: streamID), sessionID: sessionID)
                 return
             }
-            let receiver = LiveViewReceiver(
-                streamID: streamID,
-                host: host,
-                port: endpointPort,
-                key: key,
-                sink: liveViewSink,
-                onRequestKeyframe: { [weak self] in
+
+            activeLiveViewStreamID = streamID
+            lastLiveViewMetadata = metadata
+            let sinkGeneration = liveViewSink.beginStream()
+            liveViewState = metadata.status == .pausedMinimized || metadata.status == .targetUnavailable
+                ? .paused(metadata)
+                : .connecting
+
+            let receiver = liveViewReceiverFactory(
+                streamID,
+                host,
+                endpointPort,
+                key,
+                liveViewSink,
+                sinkGeneration,
+                { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self,
+                              self.activeSessionID == sessionID,
+                              self.activeLiveViewStreamID == streamID,
+                              let meta = self.lastLiveViewMetadata,
+                              meta.status == .streaming else {
+                            return
+                        }
+                        self.liveViewState = .streaming(meta)
+                    }
+                },
+                { [weak self] in
                     Task { @MainActor [weak self] in
                         guard let self, self.activeSessionID == sessionID, self.activeLiveViewStreamID == streamID else { return }
                         self.requestLiveViewKeyframe()
                     }
                 },
-                onStats: { [weak self] stats in
+                { [weak self] stats in
                     Task { @MainActor [weak self] in
                         guard let self, self.activeSessionID == sessionID, self.activeLiveViewStreamID == streamID else { return }
                         self.liveViewStats = stats
                     }
                 },
-                onDisconnect: { [weak self] message in
+                { [weak self] message in
                     Task { @MainActor [weak self] in
                         guard let self, self.activeSessionID == sessionID, self.activeLiveViewStreamID == streamID else { return }
                         self.liveViewReceiver = nil
-                        if let message {
-                            self.liveViewState = .error(message)
-                        }
+                        self.activeLiveViewStreamID = nil
+                        self.lastLiveViewMetadata = nil
+                        self.liveViewStats = PadLiveViewStats()
+                        self.liveViewSink.reset(removingDisplayedImage: true)
+                        self.liveViewState = .error(message ?? "画面连接已断开")
+                        _ = self.sendRaw(.liveViewStop(streamID: streamID), sessionID: sessionID)
                     }
                 }
             )
             liveViewReceiver = receiver
             receiver.start()
         case let .liveViewState(metadata):
-            guard activeLiveViewStreamID == nil || activeLiveViewStreamID == metadata.streamID else { return }
+            guard activeLiveViewStreamID == metadata.streamID else { return }
             lastLiveViewMetadata = metadata
             switch metadata.status {
             case .starting:
@@ -1088,22 +1162,38 @@ public final class PadLANClient {
             case .streaming:
                 liveViewState = .streaming(metadata)
             case .pausedMinimized, .targetUnavailable:
+                // Flush displayed image without invalidating receiver generation so resume keeps working.
+                liveViewSink.flush(removingDisplayedImage: true)
                 liveViewState = .paused(metadata)
             case .stopped:
                 teardownLiveViewLocal(resetTargets: false)
                 liveViewState = .idle
             }
         case let .liveViewError(requestID, streamID, reason, message):
-            if let requestID, let expected = pendingLiveViewStartRequestID, requestID == expected {
-                pendingLiveViewStartRequestID = nil
-            }
-            if let streamID, let active = activeLiveViewStreamID, streamID != active {
+            if let requestID, requestID == pendingLiveViewTargetsRequestID {
+                pendingLiveViewTargetsRequestID = nil
+                liveViewTargetsError = message
+                if activeLiveViewStreamID == nil && pendingLiveViewStartRequestID == nil && reason == .permissionDenied {
+                    liveViewState = .permissionDenied(message)
+                }
                 return
+            }
+            if let requestID {
+                guard let expected = pendingLiveViewStartRequestID, requestID == expected else {
+                    return
+                }
+                pendingLiveViewStartRequestID = nil
+            } else {
+                guard streamID == nil || streamID == activeLiveViewStreamID else {
+                    return
+                }
             }
             liveViewReceiver?.stop()
             liveViewReceiver = nil
             activeLiveViewStreamID = nil
+            lastLiveViewMetadata = nil
             liveViewStats = PadLiveViewStats()
+            liveViewSink.reset(removingDisplayedImage: true)
             liveViewState = reason == .permissionDenied ? .permissionDenied(message) : .error(message)
         case let .screenCaptureFrame(requestID, captureID, displayID, displays, pixelWidth, pixelHeight, windows, previewJPEG):
             let payload = PadCaptureFramePayload(
@@ -1312,4 +1402,36 @@ public final class PadLANClient {
         lastAutoReconnectAttempt = currentTime
         connect(to: match)
     }
+
+    #if DEBUG
+    /// Populates a purely local preview connection state for Simulator screenshot capture.
+    public func applyPreviewState(
+        hostName: String,
+        appName: String,
+        bundleIdentifier: String?,
+        iconPNG: Data?,
+        supportsExtendedKeys: Bool = true,
+        supportsScreenCapture: Bool = true,
+        supportsLiveView: Bool = true
+    ) {
+        stopBrowsing()
+        cancelScheduledReconnect()
+        userDisconnected = true
+        suppressAutoReconnect = true
+        activeSessionID = UUID()
+        connectionState = .connected(hostName: hostName)
+        lastConnectedHostName = hostName
+        hostFrontmostApp = appName
+        hostFrontmostBundleID = bundleIdentifier
+        hostAppIcon = iconPNG
+        self.supportsExtendedKeys = supportsExtendedKeys
+        self.supportsScreenCapture = supportsScreenCapture
+        self.supportsLiveView = supportsLiveView
+        self.supportsMediaKeys = true
+        self.supportsImagePaste = true
+        pendingApprovalRequest = nil
+        connectionIssue = nil
+        discoveryIssue = nil
+    }
+    #endif
 }

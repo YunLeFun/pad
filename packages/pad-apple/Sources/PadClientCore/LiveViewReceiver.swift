@@ -4,21 +4,33 @@ import Network
 import PadLiveViewTransport
 import PadProtocol
 
+protocol PadLiveViewReceiving: AnyObject, Sendable {
+    func start()
+    func stop()
+}
+
 /// Dedicated encrypted TCP receiver that turns H.264 packets into display-ready `CMSampleBuffer`s.
-final class LiveViewReceiver: @unchecked Sendable {
+final class LiveViewReceiver: PadLiveViewReceiving, @unchecked Sendable {
     let streamID: String
     private let connection: NWConnection
     private let wire: LiveViewWire
     private let queue = DispatchQueue(label: "fun.yunle.pad.liveview.client", qos: .userInteractive)
     private let sink: PadLiveViewVideoSink
+    private let sinkGeneration: UInt64
+    private let onFirstFrameReady: @Sendable () -> Void
     private let onRequestKeyframe: @Sendable () -> Void
     private let onStats: @Sendable (PadLiveViewStats) -> Void
     private let onDisconnect: @Sendable (String?) -> Void
+    private let establishmentTimeout: TimeInterval
 
     private let stateLock = NSLock()
     private var _stopped = false
+    private var _handshakeComplete = false
+    private var _timeoutItem: DispatchWorkItem?
     private var streamBuffer: LiveViewStreamBuffer
     private var formatDescription: CMVideoFormatDescription?
+    private var awaitingKeyframe = true
+    private var didDeliverFirstFrame = false
     private var lastKeyframeRequestTime: TimeInterval = 0
     private var windowStartTime: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var windowFrames: Int = 0
@@ -32,6 +44,9 @@ final class LiveViewReceiver: @unchecked Sendable {
         port: NWEndpoint.Port,
         key: Data,
         sink: PadLiveViewVideoSink,
+        sinkGeneration: UInt64,
+        establishmentTimeout: TimeInterval = 10.0,
+        onFirstFrameReady: @escaping @Sendable () -> Void,
         onRequestKeyframe: @escaping @Sendable () -> Void,
         onStats: @escaping @Sendable (PadLiveViewStats) -> Void,
         onDisconnect: @escaping @Sendable (String?) -> Void
@@ -41,6 +56,9 @@ final class LiveViewReceiver: @unchecked Sendable {
         self.wire = wire
         self.streamBuffer = LiveViewStreamBuffer(wire: wire)
         self.sink = sink
+        self.sinkGeneration = sinkGeneration
+        self.establishmentTimeout = establishmentTimeout
+        self.onFirstFrameReady = onFirstFrameReady
         self.onRequestKeyframe = onRequestKeyframe
         self.onStats = onStats
         self.onDisconnect = onDisconnect
@@ -54,6 +72,23 @@ final class LiveViewReceiver: @unchecked Sendable {
     func start() {
         let streamID = self.streamID
         let wire = self.wire
+
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let timedOut = self.stateLock.withLock { !self._stopped && !self._handshakeComplete }
+            if timedOut {
+                self.handleFailure("连接画面通道超时")
+            }
+        }
+        stateLock.withLock {
+            _timeoutItem?.cancel()
+            _timeoutItem = _stopped ? nil : timeout
+        }
+        if !stateLock.withLock({ _stopped }) {
+            queue.asyncAfter(deadline: .now() + establishmentTimeout, execute: timeout)
+        }
+
+        // Install stateUpdateHandler before calling connection.start(queue:).
         connection.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             let stopped = self.stateLock.withLock { self._stopped }
@@ -62,11 +97,19 @@ final class LiveViewReceiver: @unchecked Sendable {
             case .ready:
                 let handshake = wire.makeAuthHandshake(streamID: streamID)
                 self.connection.send(content: handshake, completion: .contentProcessed { [weak self] error in
+                    guard let self else { return }
                     if let error {
-                        self?.handleFailure("画面通道握手失败：\(error.localizedDescription)")
+                        self.handleFailure("画面通道握手失败：\(error.localizedDescription)")
                         return
                     }
-                    self?.receiveNext()
+                    let timeoutItem = self.stateLock.withLock { () -> DispatchWorkItem? in
+                        self._handshakeComplete = true
+                        let item = self._timeoutItem
+                        self._timeoutItem = nil
+                        return item
+                    }
+                    timeoutItem?.cancel()
+                    self.receiveNext()
                 })
             case let .failed(error):
                 self.handleFailure("画面连接中断：\(error.localizedDescription)")
@@ -80,21 +123,26 @@ final class LiveViewReceiver: @unchecked Sendable {
     }
 
     func stop() {
-        let shouldCancel = stateLock.withLock { () -> Bool in
-            if _stopped { return false }
+        let timeoutItem = stateLock.withLock { () -> DispatchWorkItem? in
+            if _stopped { return nil }
             _stopped = true
-            return true
+            let item = _timeoutItem
+            _timeoutItem = nil
+            return item
         }
-        guard shouldCancel else { return }
+        timeoutItem?.cancel()
         connection.cancel()
     }
 
     private func handleFailure(_ message: String?) {
-        let shouldReport = stateLock.withLock { () -> Bool in
-            if _stopped { return false }
+        let (shouldReport, timeoutItem) = stateLock.withLock { () -> (Bool, DispatchWorkItem?) in
+            if _stopped { return (false, nil) }
             _stopped = true
-            return true
+            let item = _timeoutItem
+            _timeoutItem = nil
+            return (true, item)
         }
+        timeoutItem?.cancel()
         guard shouldReport else { return }
         connection.cancel()
         onDisconnect(message)
@@ -141,6 +189,11 @@ final class LiveViewReceiver: @unchecked Sendable {
             }
         case .h264VideoFrame:
             guard let formatDescription else {
+                awaitingKeyframe = true
+                requestKeyframeDebounced()
+                return
+            }
+            if awaitingKeyframe && !packet.isKeyframe {
                 requestKeyframeDebounced()
                 return
             }
@@ -152,10 +205,18 @@ final class LiveViewReceiver: @unchecked Sendable {
                 timestampUs: packet.timestampUs,
                 isKeyframe: packet.isKeyframe
             ) else {
+                awaitingKeyframe = true
                 requestKeyframeDebounced()
                 return
             }
-            sink.deliver(sampleBuffer)
+            if packet.isKeyframe {
+                awaitingKeyframe = false
+            }
+            sink.deliver(sampleBuffer, isKeyframe: packet.isKeyframe, generation: sinkGeneration)
+            if !didDeliverFirstFrame {
+                didDeliverFirstFrame = true
+                onFirstFrameReady()
+            }
             recordFrameStats(byteCount: packet.payload.count)
         }
     }
@@ -255,7 +316,7 @@ final class LiveViewReceiver: @unchecked Sendable {
         }
         guard copyStatus == kCMBlockBufferNoErr else { return nil }
 
-        let pts = CMTime(value: Int64(timestampUs), timescale: 1_000_000)
+        let pts = CMTime(value: Int64(bitPattern: timestampUs & 0x7FFF_FFFF_FFFF_FFFF), timescale: 1_000_000)
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
         var sampleSize = avccPayload.count
         var sampleBuffer: CMSampleBuffer?

@@ -1465,17 +1465,25 @@ struct PadHostLiveViewTests {
         let streamID: String
         let port: UInt16
         let key: Data
-        let currentSnapshot: PadLiveViewHostSnapshot
         private let lock = NSLock()
+        private var _snapshot: PadLiveViewHostSnapshot
         private(set) var stopped = false
         private(set) var keyframeRequests = 0
         private(set) var updatedConfigs: [PadLiveViewConfig] = []
+
+        var currentSnapshot: PadLiveViewHostSnapshot {
+            lock.withLock { _snapshot }
+        }
 
         init(streamID: String, port: UInt16, key: Data, snapshot: PadLiveViewHostSnapshot) {
             self.streamID = streamID
             self.port = port
             self.key = key
-            self.currentSnapshot = snapshot
+            self._snapshot = snapshot
+        }
+
+        func setSnapshot(_ snapshot: PadLiveViewHostSnapshot) {
+            lock.withLock { _snapshot = snapshot }
         }
 
         func update(config: PadLiveViewConfig) async {
@@ -1499,6 +1507,8 @@ struct PadHostLiveViewTests {
         var hasScreenCapturePermission: Bool { lock.withLock { _permitted } }
         var targets: [PadLiveViewTargetItem]
         var lastSession: MockLiveViewSession?
+        var createdSessions: [MockLiveViewSession] = []
+        var onStart: (@Sendable (String, PadLiveViewConfig) async throws -> MockLiveViewSession)?
 
         init(permitted: Bool, targets: [PadLiveViewTargetItem] = []) {
             self._permitted = permitted
@@ -1525,6 +1535,14 @@ struct PadHostLiveViewTests {
             onEvent: @escaping @Sendable (PadLiveViewHostEvent) -> Void
         ) async throws -> any PadLiveViewHostSession {
             guard hasScreenCapturePermission else { throw PadLiveViewProviderError.permissionDenied }
+            if let onStart {
+                let session = try await onStart(streamID, config)
+                lock.withLock {
+                    lastSession = session
+                    createdSessions.append(session)
+                }
+                return session
+            }
             let meta = PadLiveViewMetadata(
                 streamID: streamID,
                 target: config.target,
@@ -1546,31 +1564,39 @@ struct PadHostLiveViewTests {
                 key: LiveViewWire.newKey(),
                 snapshot: snapshot
             )
-            lock.withLock { lastSession = session }
+            lock.withLock {
+                lastSession = session
+                createdSessions.append(session)
+            }
             return session
         }
     }
 
     private final class RecordingLiveViewExecutor: PadCommandExecutor, @unchecked Sendable {
         private let lock = NSLock()
-        var pointers: [(CGPoint, PadLiveViewPointerAction, String?)] = []
-        var scrolls: [(CGPoint, Double, Double, PadScrollPhase, String?)] = []
+        var pointers: [(CGPoint, PadLiveViewPointerAction, String?, UInt32?)] = []
+        var scrolls: [(CGPoint, Double, Double, PadScrollPhase, String?, UInt32?)] = []
         var activatedBundles: [String] = []
+        var releaseCalls = 0
 
         @discardableResult
         func execute(_ command: PadCommand) -> PadCommandExecutionResult {
             PadCommandExecutionResult(ok: true)
         }
 
+        func releaseTransientInputState() {
+            lock.withLock { releaseCalls += 1 }
+        }
+
         @discardableResult
-        func liveViewPointer(at globalPoint: CGPoint, action: PadLiveViewPointerAction, targetBundleID: String?) -> Bool {
-            lock.withLock { pointers.append((globalPoint, action, targetBundleID)) }
+        func liveViewPointer(at globalPoint: CGPoint, action: PadLiveViewPointerAction, targetBundleID: String?, targetWindowID: UInt32?) -> Bool {
+            lock.withLock { pointers.append((globalPoint, action, targetBundleID, targetWindowID)) }
             return true
         }
 
         @discardableResult
-        func liveViewScroll(at globalPoint: CGPoint, dx: Double, dy: Double, phase: PadScrollPhase, targetBundleID: String?) -> Bool {
-            lock.withLock { scrolls.append((globalPoint, dx, dy, phase, targetBundleID)) }
+        func liveViewScroll(at globalPoint: CGPoint, dx: Double, dy: Double, phase: PadScrollPhase, targetBundleID: String?, targetWindowID: UInt32?) -> Bool {
+            lock.withLock { scrolls.append((globalPoint, dx, dy, phase, targetBundleID, targetWindowID)) }
             return true
         }
 
@@ -1579,6 +1605,29 @@ struct PadHostLiveViewTests {
             lock.withLock { activatedBundles.append(bundleID) }
             return true
         }
+    }
+
+    private func makeMockSession(streamID: String, title: String = "Codex", port: UInt16 = 49999) -> MockLiveViewSession {
+        let meta = PadLiveViewMetadata(
+            streamID: streamID,
+            target: .followFrontmost,
+            resolvedTitle: title,
+            resolvedBundleID: "com.openai.codex",
+            resolvedWindowID: 99,
+            resolvedDisplayID: 1,
+            sourcePixelWidth: 1280,
+            sourcePixelHeight: 800,
+            status: .streaming
+        )
+        return MockLiveViewSession(
+            streamID: streamID,
+            port: port,
+            key: LiveViewWire.newKey(),
+            snapshot: PadLiveViewHostSnapshot(
+                metadata: meta,
+                globalFrame: CGRect(x: 100, y: 200, width: 1000, height: 600)
+            )
+        )
     }
 
     @Test("LiveViewWire encrypts, authenticates handshakes, deframes 1-byte chunks, and rejects tampering")
@@ -1633,7 +1682,48 @@ struct PadHostLiveViewTests {
         }
     }
 
-    @Test("PadLANServer gates live view by trust/permission, maps coordinates, and tears down cleanly")
+    @Test("Timestamp tracker enforces strictly monotonic PTS and backpressure gate caps keyframes")
+    func timestampAndBackpressureInvariants() {
+        var pts = LiveViewH264TimestampTracker()
+        let t1 = pts.nextPTS(requestedUs: 1000)
+        let t2 = pts.nextPTS(requestedUs: 1000)
+        let t3 = pts.nextPTS(requestedUs: 500)
+        let t4 = pts.nextPTS(requestedUs: 5000)
+        #expect(t1 == 1000)
+        #expect(t2 > t1)
+        #expect(t3 > t2)
+        #expect(t4 == 5000)
+
+        var gate = LiveViewBackpressureGate(maxInFlightFrames: 2)
+        let d1 = gate.admitVideoFrame(isKeyframe: true)
+        let d2 = gate.admitVideoFrame(isKeyframe: false)
+        // Even an IDR keyframe is capped while 2 video frames are in flight.
+        let d3 = gate.admitVideoFrame(isKeyframe: true)
+        #expect(d1 == .send)
+        #expect(d2 == .send)
+        #expect(d3 == .drop)
+        #expect(gate.needsKeyframeRecovery)
+        #expect(gate.awaitingRecoveryIDR)
+
+        // Drain 1 frame: still waiting for full drain before requesting recovery.
+        let r1 = gate.markFrameCompleted()
+        #expect(!r1)
+        // Dependent P-frame stays suppressed while awaiting recovery IDR.
+        let d4 = gate.admitVideoFrame(isKeyframe: false)
+        #expect(d4 == .drop)
+        // Drain last frame: triggers exactly one recovery request.
+        let r2 = gate.markFrameCompleted()
+        #expect(r2)
+        #expect(!gate.needsKeyframeRecovery)
+        // Recovery IDR clears awaitingRecoveryIDR.
+        let d5 = gate.admitVideoFrame(isKeyframe: true)
+        #expect(d5 == .send)
+        #expect(!gate.awaitingRecoveryIDR)
+        let d6 = gate.admitVideoFrame(isKeyframe: false)
+        #expect(d6 == .send)
+    }
+
+    @Test("PadLANServer gates live view by trust/permission, maps coordinates, blocks paused input, and releases drag")
     @MainActor
     func serverLiveViewLifecycle() async throws {
         let suite = "fun.yunle.pad.tests.liveview.\(UUID().uuidString)"
@@ -1731,21 +1821,293 @@ struct PadHostLiveViewTests {
         #expect(executor.pointers[0].0 == CGPoint(x: 350, y: 500))
         #expect(executor.pointers[0].1 == .leftClick)
         #expect(executor.pointers[0].2 == "com.openai.codex")
+        #expect(executor.pointers[0].3 == 99)
         #expect(executor.scrolls.count == 1)
         #expect(executor.scrolls[0].0 == CGPoint(x: 600, y: 350))
         #expect(executor.scrolls[0].4 == "com.openai.codex")
+        #expect(executor.scrolls[0].5 == 99)
 
-        // Explicit Mac stop notifies client and tears down session.
+        // Hold left drag button.
+        server.handleIncomingCommand(
+            .liveViewPointer(streamID: streamID, point: PadNormalizedPoint(x: 0.5, y: 0.5), action: .leftDown),
+            from: trustedID
+        )
+
+        // Paused target blocks pointer and scroll injection.
+        let pausedMeta = PadLiveViewMetadata(
+            streamID: streamID,
+            target: .followFrontmost,
+            resolvedTitle: "Codex",
+            resolvedBundleID: "com.openai.codex",
+            resolvedWindowID: 99,
+            resolvedDisplayID: 1,
+            sourcePixelWidth: 1280,
+            sourcePixelHeight: 800,
+            status: .pausedMinimized
+        )
+        provider.lastSession?.setSnapshot(
+            PadLiveViewHostSnapshot(metadata: pausedMeta, globalFrame: CGRect(x: 100, y: 200, width: 1000, height: 600))
+        )
+        server.handleIncomingCommand(
+            .liveViewPointer(streamID: streamID, point: PadNormalizedPoint(x: 0.1, y: 0.1), action: .leftClick),
+            from: trustedID
+        )
+        server.handleIncomingCommand(
+            .liveViewScroll(streamID: streamID, point: PadNormalizedPoint(x: 0.1, y: 0.1), dx: 0, dy: 12, phase: .changed),
+            from: trustedID
+        )
+        #expect(executor.pointers.count == 2)
+        #expect(executor.scrolls.count == 1)
+
+        // Explicit Mac stop releases held button, notifies client, and tears down session.
+        let releasesBefore = executor.releaseCalls
         server.stopLiveView()
         #expect(!server.isLiveViewActive)
         #expect(server.liveViewTargetTitle == nil)
         #expect(provider.lastSession?.stopped == true)
+        #expect(executor.releaseCalls > releasesBefore)
         #expect(trustedTransport.sentCommands.contains {
             if case let .liveViewState(meta) = $0 {
                 return meta.streamID == streamID && meta.status == .stopped
             }
             return false
         })
+    }
+
+    @Test("Pending startup cancellation and reverse-order starts never publish stale offers")
+    @MainActor
+    func pendingStartCancellationAndGenerationOrdering() async throws {
+        let suite = "fun.yunle.pad.tests.liveview.races.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuations: [String: CheckedContinuation<Void, Never>] = [:]
+
+            func wait(key: String) async {
+                await withCheckedContinuation { cont in
+                    lock.withLock { continuations[key] = cont }
+                }
+            }
+
+            func hasWaiter(_ key: String) -> Bool {
+                lock.withLock { continuations[key] != nil }
+            }
+
+            func release(_ key: String) {
+                let cont = lock.withLock { continuations.removeValue(forKey: key) }
+                cont?.resume()
+            }
+        }
+
+        let gate = Gate()
+        let executor = RecordingLiveViewExecutor()
+        let provider = MockLiveViewProvider(permitted: true)
+        provider.onStart = { streamID, config in
+            let key: String
+            switch config.target {
+            case let .application(bid): key = bid
+            default: key = "default"
+            }
+            await gate.wait(key: key)
+            return self.makeMockSession(streamID: streamID, title: key, port: key == "new" ? 50002 : 50001)
+        }
+
+        let server = PadLANServer(
+            executor: executor,
+            defaults: defaults,
+            hostNameProvider: { "TestMac" },
+            observeWorkspace: false,
+            commandScheduler: { work in work() },
+            liveViewProvider: provider
+        )
+
+        let trustedID = UUID()
+        let transport = FakeHostTransport()
+        server.registerSession(id: trustedID, transport: transport)
+        server.handleIncomingCommand(
+            .hello(clientID: "RACE-CLIENT-123456", clientName: "iPhone", protocolVersion: PadServiceConstants.protocolVersion),
+            from: trustedID
+        )
+        server.approvePendingDevice()
+
+        // 1. Pending startup cancelled by liveViewStop(streamID: nil).
+        server.handleIncomingCommand(
+            .liveViewStart(requestID: "cancel-me", config: PadLiveViewConfig(target: .application(bundleID: "cancelled")), requestPermissionPrompt: false),
+            from: trustedID
+        )
+        let wait1 = ContinuousClock.now.advanced(by: .seconds(2))
+        while !gate.hasWaiter("cancelled") && ContinuousClock.now < wait1 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(gate.hasWaiter("cancelled"))
+        server.handleIncomingCommand(.liveViewStop(streamID: nil), from: trustedID)
+        gate.release("cancelled")
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(!server.isLiveViewActive)
+        #expect(!transport.sentCommands.contains {
+            if case let .liveViewOffer(req, _, _, _, _) = $0 { return req == "cancel-me" }
+            return false
+        })
+        #expect(provider.createdSessions.first?.stopped == true)
+
+        // 2. Reverse-order concurrent starts: "old" finishes AFTER "new" completes.
+        server.handleIncomingCommand(
+            .liveViewStart(requestID: "req-old", config: PadLiveViewConfig(target: .application(bundleID: "old")), requestPermissionPrompt: false),
+            from: trustedID
+        )
+        let waitOld = ContinuousClock.now.advanced(by: .seconds(2))
+        while !gate.hasWaiter("old") && ContinuousClock.now < waitOld {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        server.handleIncomingCommand(
+            .liveViewStart(requestID: "req-new", config: PadLiveViewConfig(target: .application(bundleID: "new")), requestPermissionPrompt: false),
+            from: trustedID
+        )
+        let waitNew = ContinuousClock.now.advanced(by: .seconds(2))
+        while !gate.hasWaiter("new") && ContinuousClock.now < waitNew {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        gate.release("new")
+        let waitActive = ContinuousClock.now.advanced(by: .seconds(2))
+        while server.liveViewTargetTitle != "new" && ContinuousClock.now < waitActive {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(server.liveViewTargetTitle == "new")
+
+        gate.release("old")
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(server.liveViewTargetTitle == "new")
+        let oldSession = provider.createdSessions.first(where: { $0.currentSnapshot.metadata.resolvedTitle == "old" })
+        let newSession = provider.createdSessions.first(where: { $0.currentSnapshot.metadata.resolvedTitle == "new" })
+        #expect(oldSession?.stopped == true)
+        #expect(newSession?.stopped == false)
+        #expect(!transport.sentCommands.contains {
+            if case let .liveViewOffer(req, _, _, _, _) = $0 { return req == "req-old" }
+            return false
+        })
+        server.stopLiveView()
+    }
+
+    @Test("Real loopback NWListener + LiveViewReceiver handshake, encrypted keyframe delivery, and EOF")
+    func loopbackMediaTransportIntegration() async throws {
+        let key = LiveViewWire.newKey()
+        let wire = LiveViewWire(key: key)
+        let streamID = "loopback-stream"
+        let listener = try NWListener(using: LiveViewWire.parameters())
+        let serverQueue = DispatchQueue(label: "fun.yunle.pad.tests.liveview.loopback")
+
+        final class Flag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _value = false
+            var value: Bool { lock.withLock { _value } }
+            func set(_ v: Bool) { lock.withLock { _value = v } }
+        }
+
+        let gotHandshake = Flag()
+        let gotFirstFrame = Flag()
+        let gotDisconnect = Flag()
+        let gotSample = Flag()
+
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: serverQueue)
+            connection.receive(
+                minimumIncompleteLength: LiveViewWire.handshakeLength,
+                maximumLength: LiveViewWire.handshakeLength
+            ) { data, _, _, error in
+                guard error == nil, let data, wire.verifyAuthHandshake(data, streamID: streamID) else {
+                    connection.cancel()
+                    return
+                }
+                gotHandshake.set(true)
+                let params = LiveViewH264ParameterSets(
+                    sps: [Data([0x67, 0x42, 0x00, 0x0A, 0xF8, 0x41, 0xA2])],
+                    pps: [Data([0x68, 0xCE, 0x38, 0x80])]
+                )
+                let configPacket = LiveViewPacket(
+                    kind: .h264Config,
+                    isKeyframe: true,
+                    width: 128,
+                    height: 96,
+                    sequence: 1,
+                    timestampUs: 1000,
+                    payload: params.encode()
+                )
+                let idrPacket = LiveViewPacket(
+                    kind: .h264VideoFrame,
+                    isKeyframe: true,
+                    width: 128,
+                    height: 96,
+                    sequence: 2,
+                    timestampUs: 1000,
+                    payload: Data([0x00, 0x00, 0x00, 0x05, 0x65, 0x88, 0x84, 0x00, 0x2F])
+                )
+                if let f1 = try? wire.encodeFrame(configPacket),
+                   let f2 = try? wire.encodeFrame(idrPacket) {
+                    connection.send(content: f1 + f2, completion: .contentProcessed { _ in
+                        serverQueue.asyncAfter(deadline: .now() + 0.1) {
+                            connection.cancel()
+                        }
+                    })
+                }
+            }
+        }
+
+        let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+            let resumed = Flag()
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    if let p = listener.port?.rawValue, !resumed.value {
+                        resumed.set(true)
+                        continuation.resume(returning: p)
+                    }
+                case let .failed(err):
+                    if !resumed.value {
+                        resumed.set(true)
+                        continuation.resume(throwing: err)
+                    }
+                default:
+                    break
+                }
+            }
+            listener.start(queue: serverQueue)
+        }
+        defer { listener.cancel() }
+
+        let sink = PadLiveViewVideoSink()
+        let sinkGen = sink.beginStream()
+        sink.setHandler { event in
+            if case .sample = event {
+                gotSample.set(true)
+            }
+        }
+
+        let receiver = LiveViewReceiver(
+            streamID: streamID,
+            host: .ipv4(.loopback),
+            port: NWEndpoint.Port(rawValue: port)!,
+            key: key,
+            sink: sink,
+            sinkGeneration: sinkGen,
+            establishmentTimeout: 3.0,
+            onFirstFrameReady: { gotFirstFrame.set(true) },
+            onRequestKeyframe: {},
+            onStats: { _ in },
+            onDisconnect: { _ in gotDisconnect.set(true) }
+        )
+        receiver.start()
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while (!gotHandshake.value || !gotFirstFrame.value || !gotSample.value || !gotDisconnect.value) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        receiver.stop()
+        #expect(gotHandshake.value)
+        #expect(gotSample.value)
+        #expect(gotFirstFrame.value)
+        #expect(gotDisconnect.value)
     }
 }
 #endif

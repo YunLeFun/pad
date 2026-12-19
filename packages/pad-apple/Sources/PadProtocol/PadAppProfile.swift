@@ -87,6 +87,8 @@ public struct PadAppProfile: Identifiable, Equatable, Sendable {
         stripShortcuts: [
             PadStripShortcut(id: "prev-chat", title: "上一会话", key: .tab, modifiers: [.control, .shift]),
             PadStripShortcut(id: "next-chat", title: "下一会话", key: .tab, modifiers: .control),
+            PadStripShortcut(id: "new-chat", title: "新建会话", key: .n, modifiers: .command),
+            PadStripShortcut(id: "search-chat", title: "搜索会话", key: .k, modifiers: .command),
         ]
     )
 
@@ -96,6 +98,8 @@ public struct PadAppProfile: Identifiable, Equatable, Sendable {
         stripShortcuts: [
             PadStripShortcut(id: "prev-chat", title: "上一会话", key: .upArrow, modifiers: .option),
             PadStripShortcut(id: "next-chat", title: "下一会话", key: .downArrow, modifiers: .option),
+            PadStripShortcut(id: "new-chat", title: "新建会话", key: .n, modifiers: .command),
+            PadStripShortcut(id: "search-chat", title: "搜索会话", key: .k, modifiers: .command),
             PadStripShortcut(id: "archive-chat", title: "归档会话", key: .a, modifiers: [.command, .option], sensitive: true),
         ]
     )

@@ -20,7 +20,7 @@
     <div class="stage">
       <div class="phone" data-screen="phone">
         <span class="side-key" aria-hidden="true"></span>
-        <img src="yunpad.webp" alt="云板 iPhone 主界面，右侧退格，左下撤回与复制" fetchpriority="high">
+        <img src="yunpad.webp" alt="云板 iPhone 主界面，顶部显示 Antigravity 图标与会话快捷条，底部按键带长按提示" fetchpriority="high">
       </div>
     </div>
     <div class="screens" role="group" aria-label="切换云板界面预览">
@@ -54,8 +54,8 @@
 const frame = document.querySelector('.phone')
 const switchers = [...document.querySelectorAll('.screens button')]
 const previews = {
-  phone: ['yunpad.webp','云板 iPhone 主界面，右侧退格，左下撤回与复制'],
-  outer: ['duo-outer.webp','iPhone Duo 外屏的紧凑面板'],
+  phone: ['yunpad.webp','云板 iPhone 主界面，顶部显示 Antigravity 图标与会话快捷条，底部按键带长按提示'],
+  outer: ['duo-outer.webp','iPhone Duo 外屏的紧凑面板，显示 Antigravity 图标与会话快捷条'],
   inner: ['duo-inner.webp','iPhone Duo 展开后，左侧触控，右侧输入和快捷键'],
   menu: ['return.webp','长按回车，组合键菜单对准回车键']
 }

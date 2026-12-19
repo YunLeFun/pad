@@ -35,6 +35,7 @@ private struct LiveVideoCanvas: UIViewRepresentable {
     let client: PadLANClient
     let videoSize: CGSize
     let naturalScroll: Bool
+    let isInteractive: Bool
     @Binding var zoomScale: CGFloat
     @Binding var panOffset: CGSize
     let onNeedsKeyframe: () -> Void
@@ -69,6 +70,9 @@ private struct LiveVideoCanvas: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.parent = self
+        if !isInteractive {
+            context.coordinator.cancelActiveScrollIfNeeded()
+        }
         guard let videoView = context.coordinator.videoView else { return }
         let clampedOffset = context.coordinator.clampOffset(panOffset, scale: zoomScale, in: uiView.bounds.size)
         var transform = CGAffineTransform.identity
@@ -104,21 +108,47 @@ private struct LiveVideoCanvas: UIViewRepresentable {
             sinkClient = client
             self.onNeedsKeyframe = onNeedsKeyframe
             let rendererBox = RendererBox(videoView?.displayLayer.sampleBufferRenderer)
-            client.liveViewSink.setHandler { [weak self] sampleBuffer in
+            client.liveViewSink.setHandler { [weak self] event in
                 guard let renderer = rendererBox.renderer else { return }
-                if renderer.status == .failed {
-                    renderer.flush()
-                    Task { @MainActor [weak self] in
-                        self?.requestKeyframeThrottled()
+                switch event {
+                case let .reset(removingDisplayedImage):
+                    rendererBox.setAwaitingKeyframe(true)
+                    renderer.flush(removingDisplayedImage: removingDisplayedImage)
+                case let .sample(sampleBuffer, isKeyframe):
+                    if renderer.status == .failed {
+                        renderer.flush()
+                        rendererBox.setAwaitingKeyframe(true)
+                        Task { @MainActor [weak self] in
+                            self?.requestKeyframeThrottled()
+                        }
+                        if !isKeyframe { return }
                     }
-                }
-                if renderer.isReadyForMoreMediaData {
-                    renderer.enqueue(sampleBuffer)
-                } else {
-                    renderer.flush()
+                    if !renderer.isReadyForMoreMediaData {
+                        renderer.flush()
+                        rendererBox.setAwaitingKeyframe(true)
+                        Task { @MainActor [weak self] in
+                            self?.requestKeyframeThrottled()
+                        }
+                        return
+                    }
+                    if rendererBox.isAwaitingKeyframe() {
+                        guard isKeyframe else {
+                            Task { @MainActor [weak self] in
+                                self?.requestKeyframeThrottled()
+                            }
+                            return
+                        }
+                        rendererBox.setAwaitingKeyframe(false)
+                    }
                     renderer.enqueue(sampleBuffer)
                 }
             }
+        }
+
+        func cancelActiveScrollIfNeeded() {
+            guard isScrolling else { return }
+            isScrolling = false
+            parent.client.sendLiveViewScroll(point: scrollAnchor, dx: 0, dy: 0, phase: .ended)
         }
 
         func detachSink() {
@@ -214,7 +244,7 @@ private struct LiveVideoCanvas: UIViewRepresentable {
         }
 
         @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-            guard let hostView else { return }
+            guard parent.isInteractive, let hostView else { return }
             let location = gesture.location(in: hostView)
             guard let point = normalizedPoint(for: location) else { return }
             HapticEngine.shared.play(.click)
@@ -223,7 +253,7 @@ private struct LiveVideoCanvas: UIViewRepresentable {
         }
 
         @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-            guard let hostView else { return }
+            guard parent.isInteractive, let hostView else { return }
             let location = gesture.location(in: hostView)
             guard let point = normalizedPoint(for: location) else { return }
             HapticEngine.shared.play(.click)
@@ -232,7 +262,7 @@ private struct LiveVideoCanvas: UIViewRepresentable {
         }
 
         @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-            guard gesture.state == .began, let hostView else { return }
+            guard parent.isInteractive, gesture.state == .began, let hostView else { return }
             let location = gesture.location(in: hostView)
             guard let point = normalizedPoint(for: location) else { return }
             HapticEngine.shared.play(.rightClick)
@@ -289,10 +319,17 @@ private struct LiveVideoCanvas: UIViewRepresentable {
         }
 
         private func handleScrollGesture(_ gesture: UIPanGestureRecognizer, in hostView: UIView) {
+            guard parent.isInteractive else {
+                cancelActiveScrollIfNeeded()
+                return
+            }
             let translation = gesture.translation(in: hostView)
             switch gesture.state {
             case .began:
-                scrollAnchor = normalizedPoint(for: gesture.location(in: hostView)) ?? PadNormalizedPoint(x: 0.5, y: 0.5)
+                guard let anchor = normalizedPoint(for: gesture.location(in: hostView)) else {
+                    return
+                }
+                scrollAnchor = anchor
                 lastScrollTranslation = translation
                 isScrolling = true
                 parent.client.sendLiveViewScroll(point: scrollAnchor, dx: 0, dy: 0, phase: .began)
@@ -315,8 +352,19 @@ private struct LiveVideoCanvas: UIViewRepresentable {
 
     private final class RendererBox: @unchecked Sendable {
         weak var renderer: AVSampleBufferVideoRenderer?
+        private let lock = NSLock()
+        private var awaitingKeyframe = true
+
         init(_ renderer: AVSampleBufferVideoRenderer?) {
             self.renderer = renderer
+        }
+
+        func isAwaitingKeyframe() -> Bool {
+            lock.withLock { awaitingKeyframe }
+        }
+
+        func setAwaitingKeyframe(_ value: Bool) {
+            lock.withLock { awaitingKeyframe = value }
         }
     }
 }
@@ -433,7 +481,7 @@ struct LiveScreenView: View {
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .background, .inactive:
-                if client.activeLiveViewStreamID != nil {
+                if client.activeLiveViewStreamID != nil || client.liveViewState == .connecting {
                     wasStreamingBeforeBackground = true
                     client.stopLiveView()
                 }
@@ -581,10 +629,15 @@ struct LiveScreenView: View {
 
     private var videoStage: some View {
         ZStack {
+            let isCanvasInteractive: Bool = {
+                if case .streaming = client.liveViewState { return true }
+                return false
+            }()
             LiveVideoCanvas(
                 client: client,
                 videoSize: videoSize,
                 naturalScroll: naturalScroll,
+                isInteractive: isCanvasInteractive,
                 zoomScale: $zoomScale,
                 panOffset: $panOffset,
                 onNeedsKeyframe: { client.requestLiveViewKeyframe() },
@@ -721,8 +774,31 @@ struct LiveScreenView: View {
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .padding(.horizontal, 24)
 
-        case .streaming, .idle:
+        case .streaming:
             EmptyView()
+
+        case .idle:
+            VStack(spacing: 12) {
+                Image(systemName: "play.slash")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                Text("看屏已停止")
+                    .font(.subheadline.weight(.medium))
+                HStack(spacing: 10) {
+                    Button("重新连接") {
+                        client.startLiveView(config: currentConfig)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!client.isConnected)
+                    Button("关闭") {
+                        dismiss()
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(22)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(.horizontal, 24)
         }
     }
 

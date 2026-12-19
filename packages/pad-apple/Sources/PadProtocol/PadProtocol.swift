@@ -357,13 +357,7 @@ public enum PadDeckProfile {
             command: .keyTap(keyCode: .z, modifiers: [.command], emitModifierFlagsChanged: true),
             style: .destructive
         ),
-        PadDeckButton(
-            id: "escape",
-            title: "取消",
-            subtitle: "Esc",
-            systemImage: "xmark.circle",
-            command: .keyTap(keyCode: .escape, modifiers: [], emitModifierFlagsChanged: false)
-        ),
+        escape,
         PadDeckButton(
             id: "bare-shift",
             title: "中/英",
@@ -371,14 +365,7 @@ public enum PadDeckProfile {
             systemImage: "globe",
             command: .modifierTap(keyCode: .leftShift)
         ),
-        PadDeckButton(
-            id: "interrupt",
-            title: "中断",
-            subtitle: "⌃C",
-            systemImage: "stop.circle",
-            command: .keyTap(keyCode: .c, modifiers: [.control], emitModifierFlagsChanged: true),
-            style: .destructive
-        ),
+        interrupt,
         PadDeckButton(
             id: "select-all",
             title: "全选",
@@ -402,6 +389,23 @@ public enum PadDeckProfile {
         ),
     ]
 
+    public static let escape = PadDeckButton(
+        id: "escape",
+        title: "取消",
+        subtitle: "Esc",
+        systemImage: "xmark.circle",
+        command: .keyTap(keyCode: .escape, modifiers: [], emitModifierFlagsChanged: false)
+    )
+
+    public static let interrupt = PadDeckButton(
+        id: "interrupt",
+        title: "中断",
+        subtitle: "⌃C",
+        systemImage: "stop.circle",
+        command: .keyTap(keyCode: .c, modifiers: [.control], emitModifierFlagsChanged: true),
+        style: .destructive
+    )
+
     public static let copy = PadDeckButton(
         id: "copy", title: "复制", subtitle: "⌘C", systemImage: "doc.on.doc",
         command: .keyTap(keyCode: .c, modifiers: [.command], emitModifierFlagsChanged: true)
@@ -411,6 +415,34 @@ public enum PadDeckProfile {
         id: "paste", title: "粘贴", subtitle: "⌘V", systemImage: "doc.on.clipboard",
         command: .keyTap(keyCode: .v, modifiers: [.command], emitModifierFlagsChanged: true)
     )
+
+    public static let cut = PadDeckButton(
+        id: "cut", title: "剪切", subtitle: "⌘X", systemImage: "scissors",
+        command: .keyTap(keyCode: .x, modifiers: [.command], emitModifierFlagsChanged: true),
+        style: .destructive
+    )
+
+    public static let redo = PadDeckButton(
+        id: "redo", title: "重做", subtitle: "⇧⌘Z", systemImage: "arrow.uturn.forward",
+        command: .keyTap(keyCode: .z, modifiers: [.command, .shift], emitModifierFlagsChanged: true)
+    )
+
+    public static let closeTab = PadDeckButton(
+        id: "close-tab", title: "关闭标签", subtitle: "⌘W", systemImage: "xmark.square",
+        command: .keyTap(keyCode: .w, modifiers: [.command], emitModifierFlagsChanged: true),
+        style: .destructive
+    )
+
+    /// Contextual long-press alternatives for main-deck buttons.
+    public static func secondaryActions(for buttonID: String) -> [PadDeckButton] {
+        switch buttonID {
+        case "copy": [paste, cut]
+        case "undo-voice": [redo]
+        case "escape": [interrupt]
+        case "interrupt": [escape]
+        default: []
+        }
+    }
 
     /// Terminal clear-line shortcut replacing GUI Undo when a terminal app is frontmost.
     public static let terminalClearLineButton = PadDeckButton(

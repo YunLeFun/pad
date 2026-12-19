@@ -2,7 +2,7 @@
 
 ## 产品页
 
-打开 `apps/site/index.html` 即可离线预览，也可在仓库根目录运行 `python3 -m http.server 4179 --bind 127.0.0.1 --directory apps/site`。页面是独立的静态文件，使用本地资源，无需账号或后台。手机画面取自 iPhone 15 Pro 模拟器，使用演示连接状态。正式公开前用获准展示的真机素材替换，检查屏幕中没有私密对话、主机名或配对码。
+打开 `apps/site/index.html` 即可离线预览，也可在仓库根目录运行 `python3 -m http.server 4179 --bind 127.0.0.1 --directory apps/site`。页面是独立的静态文件，使用本地资源，无需账号或后台。iPhone 主图、长按回车图与 Duo 外屏取自新版模拟器调试预览（带真实 Antigravity 应用图标，非真机连接）；Duo 内屏仍沿用此前展开态模拟器截图（当前 `simctl` 默认处于折叠态）。正式公开前用获准展示的真机素材替换，检查屏幕中没有私密对话、主机名或配对码。
 
 ## 体验版验收
 

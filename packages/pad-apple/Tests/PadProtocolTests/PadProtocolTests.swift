@@ -342,10 +342,12 @@ func appProfileResolutionAndFiltering() {
     #expect(antigravity.kind == .antigravity)
     #expect(!antigravity.isTerminal)
     #expect(antigravity.statusHint == nil)
-    #expect(antigravity.stripShortcuts.map(\.id) == ["prev-chat", "next-chat", "archive-chat"])
-    #expect(antigravity.stripShortcuts.map(\.legend) == ["⌥↑", "⌥↓", "⌥⌘A"])
+    #expect(antigravity.stripShortcuts.map(\.id) == ["prev-chat", "next-chat", "new-chat", "search-chat", "archive-chat"])
+    #expect(antigravity.stripShortcuts.map(\.legend) == ["⌥↑", "⌥↓", "⌘N", "⌘K", "⌥⌘A"])
     #expect(antigravity.stripShortcuts.last?.sensitive == true)
-    #expect(antigravity.stripShortcuts.allSatisfy { $0.command(extendedKeys: false) != nil })
+    #expect(antigravity.stripShortcuts.allSatisfy { $0.command(extendedKeys: true) != nil })
+    let agLegacyIDs = antigravity.stripShortcuts.filter { $0.command(extendedKeys: false) != nil }.map(\.id)
+    #expect(agLegacyIDs == ["prev-chat", "next-chat", "archive-chat"])
 
     let antigravitySub = PadAppProfile.resolve(frontmostAppName: "Helper", bundleIdentifier: "com.google.antigravity.dev")
     #expect(antigravitySub.kind == .antigravity)
@@ -355,8 +357,12 @@ func appProfileResolutionAndFiltering() {
 
     let codex = PadAppProfile.resolve(frontmostAppName: "Codex", bundleIdentifier: "com.openai.codex")
     #expect(codex.kind == .codex)
-    #expect(codex.stripShortcuts.map(\.title) == ["上一会话", "下一会话"])
-    #expect(codex.stripShortcuts.map(\.legend) == ["⌃⇧Tab", "⌃Tab"])
+    #expect(codex.stripShortcuts.map(\.id) == ["prev-chat", "next-chat", "new-chat", "search-chat"])
+    #expect(codex.stripShortcuts.map(\.title) == ["上一会话", "下一会话", "新建会话", "搜索会话"])
+    #expect(codex.stripShortcuts.map(\.legend) == ["⌃⇧Tab", "⌃Tab", "⌘N", "⌘K"])
+    #expect(codex.stripShortcuts.allSatisfy { $0.command(extendedKeys: true) != nil })
+    let codexLegacyIDs = codex.stripShortcuts.filter { $0.command(extendedKeys: false) != nil }.map(\.id)
+    #expect(codexLegacyIDs == ["prev-chat", "next-chat"])
 
     let codexNameFallback = PadAppProfile.resolve(frontmostAppName: "Codex", bundleIdentifier: " ")
     #expect(codexNameFallback.kind == .codex)
@@ -390,6 +396,21 @@ func appProfileResolutionAndFiltering() {
 
     let nilMatches = PadAppProfile.matchingShortcuts([global, forAG, forCodex, invalid], frontmostBundleID: nil)
     #expect(nilMatches.map(\.title) == ["Global"])
+}
+
+@Test("Shared deck buttons and long-press secondary action mappings")
+func secondaryDeckActions() {
+    #expect(PadDeckProfile.cut.command == .keyTap(keyCode: .x, modifiers: [.command], emitModifierFlagsChanged: true))
+    #expect(PadDeckProfile.cut.style == .destructive)
+    #expect(PadDeckProfile.redo.command == .keyTap(keyCode: .z, modifiers: [.command, .shift], emitModifierFlagsChanged: true))
+    #expect(PadDeckProfile.closeTab.command == .keyTap(keyCode: .w, modifiers: [.command], emitModifierFlagsChanged: true))
+    #expect(PadDeckProfile.closeTab.style == .destructive)
+
+    #expect(PadDeckProfile.secondaryActions(for: "copy").map(\.id) == ["paste", "cut"])
+    #expect(PadDeckProfile.secondaryActions(for: "undo-voice").map(\.id) == ["redo"])
+    #expect(PadDeckProfile.secondaryActions(for: "escape").map(\.id) == ["interrupt"])
+    #expect(PadDeckProfile.secondaryActions(for: "interrupt").map(\.id) == ["escape"])
+    #expect(PadDeckProfile.secondaryActions(for: "tab").isEmpty)
 }
 
 @Test("Live view protocol types, sanitization, and legacy hostState compatibility")

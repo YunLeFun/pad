@@ -34,12 +34,13 @@ private struct QuickAction: Identifiable {
             items.append(Self(line, tint: .purple))
         }
         items += [
-            chord("cut", "剪切", "scissors", .orange, .x, sensitive: true),
-            chord("redo", "重做", "arrow.uturn.forward", .mint, .z, [.command, .shift]),
+            Self(PadDeckProfile.cut, tint: .orange),
+            Self(PadDeckProfile.redo, tint: .mint),
             chord("find", "查找", "magnifyingglass", .blue, .f),
             chord("save", "保存", "square.and.arrow.down", .green, .s),
             chord("new-tab", "新建标签", "plus.square.on.square", .cyan, .t),
             chord("restore-tab", "恢复标签", "clock.arrow.circlepath", .indigo, .t, [.command, .shift]),
+            Self(PadDeckProfile.closeTab, tint: .red),
             chord("spotlight", "聚焦搜索", "sparkle.magnifyingglass", .pink, .space)
         ]
         if let alternate = deck.first(where: { $0.id == (terminal ? "escape" : "interrupt") }) {

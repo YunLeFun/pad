@@ -149,6 +149,10 @@ public final class PadLANServer {
     @ObservationIgnored private var sessionTransports: [UUID: any PadHostSessionTransport] = [:]
     @ObservationIgnored private var activeCapture: ActiveCapture?
     @ObservationIgnored private var activeLiveView: ActiveLiveView?
+    @ObservationIgnored private var liveViewGeneration: UInt64 = 0
+    @ObservationIgnored private var pendingLiveViewStartTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingLiveViewStartSessionID: UUID?
+    @ObservationIgnored private var isLiveViewMouseButtonHeld = false
     @ObservationIgnored private var authorizedSessionID: UUID? {
         didSet {
             if oldValue != authorizedSessionID {
@@ -741,6 +745,8 @@ public final class PadLANServer {
                active.sessionID == session.id,
                streamID == nil || active.streamID == streamID {
                 clearActiveLiveView(notifyClient: false)
+            } else if pendingLiveViewStartSessionID == session.id, streamID == nil {
+                clearActiveLiveView(for: session.id, notifyClient: false)
             }
         case let .liveViewRequestKeyframe(streamID):
             if let active = activeLiveView,
@@ -1032,14 +1038,28 @@ public final class PadLANServer {
     }
 
     private func clearActiveLiveView(for sessionID: UUID? = nil, notifyClient: Bool) {
-        guard let current = activeLiveView else {
-            if isLiveViewActive || liveViewTargetTitle != nil {
+        if sessionID == nil || pendingLiveViewStartSessionID == sessionID {
+            liveViewGeneration &+= 1
+            pendingLiveViewStartTask?.cancel()
+            pendingLiveViewStartTask = nil
+            pendingLiveViewStartSessionID = nil
+        }
+
+        let current = activeLiveView
+        let belongsToSession = current != nil && (sessionID == nil || current?.sessionID == sessionID)
+
+        if isLiveViewMouseButtonHeld && (sessionID == nil || belongsToSession) {
+            isLiveViewMouseButtonHeld = false
+            releaseTransientInputState()
+        }
+
+        guard let current, belongsToSession else {
+            if sessionID == nil, (isLiveViewActive || liveViewTargetTitle != nil) {
                 isLiveViewActive = false
                 liveViewTargetTitle = nil
             }
             return
         }
-        if let sessionID, current.sessionID != sessionID { return }
         activeLiveView = nil
         isLiveViewActive = false
         liveViewTargetTitle = nil
@@ -1150,10 +1170,12 @@ public final class PadLANServer {
         }
 
         clearActiveLiveView(notifyClient: false)
+        let generation = liveViewGeneration
         let streamID = UUID().uuidString
         let sanitized = config.sanitized()
+        pendingLiveViewStartSessionID = sessionID
 
-        Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             do {
                 let liveSession = try await provider.startLiveView(
                     streamID: streamID,
@@ -1165,6 +1187,8 @@ public final class PadLANServer {
                 }
 
                 guard let self,
+                      !Task.isCancelled,
+                      self.liveViewGeneration == generation,
                       self.authorizedSessionID == sessionID,
                       let target = self.sessions[sessionID],
                       case .authorized = target.authState else {
@@ -1172,7 +1196,8 @@ public final class PadLANServer {
                     return
                 }
 
-                self.clearActiveLiveView(notifyClient: false)
+                self.pendingLiveViewStartTask = nil
+                self.pendingLiveViewStartSessionID = nil
                 let snapshot = liveSession.currentSnapshot
                 self.activeLiveView = ActiveLiveView(
                     streamID: streamID,
@@ -1193,22 +1218,30 @@ public final class PadLANServer {
                 )
             } catch let error as PadLiveViewProviderError {
                 guard let self,
+                      !Task.isCancelled,
+                      self.liveViewGeneration == generation,
                       self.authorizedSessionID == sessionID,
                       let target = self.sessions[sessionID],
                       case .authorized = target.authState else {
                     return
                 }
+                self.pendingLiveViewStartTask = nil
+                self.pendingLiveViewStartSessionID = nil
                 self.send(
                     .liveViewError(requestID: requestID, streamID: streamID, reason: error.reason, message: error.userMessage),
                     to: target
                 )
             } catch {
                 guard let self,
+                      !Task.isCancelled,
+                      self.liveViewGeneration == generation,
                       self.authorizedSessionID == sessionID,
                       let target = self.sessions[sessionID],
                       case .authorized = target.authState else {
                     return
                 }
+                self.pendingLiveViewStartTask = nil
+                self.pendingLiveViewStartSessionID = nil
                 self.send(
                     .liveViewError(
                         requestID: requestID,
@@ -1220,6 +1253,7 @@ public final class PadLANServer {
                 )
             }
         }
+        pendingLiveViewStartTask = task
     }
 
     private func handleLiveViewEvent(_ event: PadLiveViewHostEvent, streamID: String, sessionID: UUID) {
@@ -1238,6 +1272,10 @@ public final class PadLANServer {
             activeLiveView = nil
             isLiveViewActive = false
             liveViewTargetTitle = nil
+            if isLiveViewMouseButtonHeld {
+                isLiveViewMouseButtonHeld = false
+                releaseTransientInputState()
+            }
             if let target = sessions[sessionID], case .authorized = target.authState {
                 send(.liveViewError(requestID: nil, streamID: streamID, reason: reason, message: message), to: target)
             }
@@ -1245,6 +1283,10 @@ public final class PadLANServer {
             activeLiveView = nil
             isLiveViewActive = false
             liveViewTargetTitle = nil
+            if isLiveViewMouseButtonHeld {
+                isLiveViewMouseButtonHeld = false
+                releaseTransientInputState()
+            }
         }
     }
 
@@ -1254,6 +1296,10 @@ public final class PadLANServer {
               active.sessionID == session.id else {
             return
         }
+        if isLiveViewMouseButtonHeld {
+            isLiveViewMouseButtonHeld = false
+            releaseTransientInputState()
+        }
         let sanitized = config.sanitized()
         let liveSession = active.session
         Task {
@@ -1261,16 +1307,17 @@ public final class PadLANServer {
         }
     }
 
-    private func mappedLiveViewPoint(_ point: PadNormalizedPoint, for active: ActiveLiveView) -> (CGPoint, String?)? {
-        let frame = active.session.currentSnapshot.globalFrame
+    private func mappedLiveViewTarget(_ point: PadNormalizedPoint, for active: ActiveLiveView) -> (CGPoint, String?, UInt32?)? {
+        let snapshot = active.session.currentSnapshot
+        guard snapshot.metadata.status == .streaming else { return nil }
+        let frame = snapshot.globalFrame
         guard frame.width > 1, frame.height > 1 else { return nil }
         let clamped = point.clamped()
         let globalPoint = CGPoint(
             x: frame.minX + CGFloat(clamped.x) * frame.width,
             y: frame.minY + CGFloat(clamped.y) * frame.height
         )
-        let bundleID = active.session.currentSnapshot.metadata.resolvedBundleID
-        return (globalPoint, bundleID)
+        return (globalPoint, snapshot.metadata.resolvedBundleID, snapshot.metadata.resolvedWindowID)
     }
 
     private func handleLiveViewPointer(
@@ -1282,12 +1329,20 @@ public final class PadLANServer {
         guard let active = activeLiveView,
               active.streamID == streamID,
               active.sessionID == session.id,
-              let (globalPoint, bundleID) = mappedLiveViewPoint(point, for: active) else {
+              let (globalPoint, bundleID, windowID) = mappedLiveViewTarget(point, for: active) else {
             return
+        }
+        switch action {
+        case .leftDown:
+            isLiveViewMouseButtonHeld = true
+        case .leftUp:
+            isLiveViewMouseButtonHeld = false
+        default:
+            break
         }
         let executor = self.executor
         commandScheduler {
-            executor.liveViewPointer(at: globalPoint, action: action, targetBundleID: bundleID)
+            executor.liveViewPointer(at: globalPoint, action: action, targetBundleID: bundleID, targetWindowID: windowID)
         }
     }
 
@@ -1303,12 +1358,12 @@ public final class PadLANServer {
               let active = activeLiveView,
               active.streamID == streamID,
               active.sessionID == session.id,
-              let (globalPoint, bundleID) = mappedLiveViewPoint(point, for: active) else {
+              let (globalPoint, bundleID, windowID) = mappedLiveViewTarget(point, for: active) else {
             return
         }
         let executor = self.executor
         commandScheduler {
-            executor.liveViewScroll(at: globalPoint, dx: dx, dy: dy, phase: phase, targetBundleID: bundleID)
+            executor.liveViewScroll(at: globalPoint, dx: dx, dy: dy, phase: phase, targetBundleID: bundleID, targetWindowID: windowID)
         }
     }
 
@@ -1326,7 +1381,7 @@ public final class PadLANServer {
             if ok {
                 Task {
                     try? await Task.sleep(for: .milliseconds(250))
-                    await liveSession.notifyFrontmostAppChanged()
+                    await liveSession.refreshTargetNow()
                 }
             }
         }
