@@ -492,3 +492,12 @@ func liveViewProtocolRoundTrip() throws {
         Issue.record("Expected legacy hostState")
     }
 }
+
+@Test("Extended key capability gate disables Cut on legacy hosts while keeping standard chords")
+func deckButtonExtendedKeySupport() {
+    #expect(!PadDeckProfile.isSupported(PadDeckProfile.cut, extendedKeys: false))
+    #expect(PadDeckProfile.isSupported(PadDeckProfile.cut, extendedKeys: true))
+    #expect(PadDeckProfile.isSupported(PadDeckProfile.paste, extendedKeys: false))
+    #expect(PadDeckProfile.isSupported(PadDeckProfile.redo, extendedKeys: false))
+    #expect(PadDeckProfile.isSupported(PadDeckProfile.closeTab, extendedKeys: false))
+}

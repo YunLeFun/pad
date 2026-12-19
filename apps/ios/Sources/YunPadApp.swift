@@ -30,6 +30,8 @@ struct ContentView: View {
     @State private var draftController = PadDraftSubmissionController()
     @AppStorage("yunpad.pressReturnAfterPaste") private var pressReturnAfterPaste = false
     @AppStorage("yunpad.keepAwake") private var keepAwakeWhileConnected = true
+    @State private var pendingTool: (tool: PadTouchpadTool, session: UUID)?
+    @AppStorage("yunpad.airMouseSpeed") private var airMouseSpeed = 1.0
     @State private var airMouse = AirMouseController()
     @State private var volumeController = HardwareVolumeController()
     @AppStorage("yunpad.padHeightExpansion") private var heightExpansion = 0.0
@@ -55,6 +57,7 @@ struct ContentView: View {
     @AppStorage("yunpad.primaryReturn") private var primaryReturn = PadQueueShortcut.enter
     @AppStorage("yunpad.codexReturn") private var codexReturn = PadQueueShortcut.enter
     @AppStorage("yunpad.overrideCodexReturn") private var overrideCodexReturn = false
+    @State private var layouts = PadLayouts.load(defaultName: "默认")
     @AppStorage("yunpad.shortcuts") private var shortcutData = Data()
     @State private var showVoiceChoices = false
     @State private var showConnectionStatus = false
@@ -112,7 +115,10 @@ struct ContentView: View {
             layout {
                 if !isInputFocused || proxy.size.height >= (split ? 170 : 290) {
                     VStack(spacing: 8) {
-                        touchpad(reserveGrip: !split && !isInputFocused && travel > 0)
+                        touchpad(
+                            reserveGrip: !split && !isInputFocused && travel > 0,
+                            reserveSideGrip: split && !isInputFocused && travel > 0
+                        )
                             .frame(minHeight: padMode == .caret && !split && !isInputFocused ? 140 : 120, maxHeight: .infinity)
                             .overlay(alignment: split ? .trailing : .bottom) {
                                 if !isInputFocused && travel > 0 {
@@ -196,13 +202,19 @@ struct ContentView: View {
             showReturnChoices = false
             activeSecondaryButtonID = nil
         }
+        .onChange(of: layouts) { _, value in value.save() }
         .sheet(isPresented: $showSettings) { settings }
         .sheet(isPresented: $showImageRelay) { ImageRelay(client: client) }
-        .fullScreenCover(isPresented: $showScreenCapture) { ScreenCaptureStudio(client: client) }
+        .fullScreenCover(isPresented: $showScreenCapture) { ScreenCaptureStudio(client: client, showAirMouse: layouts.current.tools.visible.contains(PadTouchpadTool.airMouse.rawValue)) }
         .fullScreenCover(isPresented: $showLiveView) {
             LiveScreenView(client: client, naturalScroll: naturalScroll, phoneDictation: phoneDictation)
         }
-        .sheet(isPresented: $showMore) {
+        .sheet(isPresented: $showMore, onDismiss: {
+            defer { pendingTool = nil }
+            if let pendingTool, pendingTool.session == client.activeSessionID {
+                presentTool(pendingTool.tool)
+            }
+        }) {
             moreFunctions
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
@@ -379,7 +391,9 @@ struct ContentView: View {
         }
     }
 
-    private func touchpad(reserveGrip: Bool) -> some View {
+    private var sideGripWidth: CGFloat { 32 }
+
+    private func touchpad(reserveGrip: Bool, reserveSideGrip: Bool) -> some View {
         let session = client.isConnected && scenePhase == .active && client.pendingApprovalRequest == nil
             ? client.activeSessionID : nil
         let dark = colorScheme == .dark
@@ -391,6 +405,7 @@ struct ContentView: View {
             handle: touchpadHandle,
             codingGestures: codingGestures,
             showsHint: client.isConnected,
+            scrollInset: reserveSideGrip ? sideGripWidth : 0,
             onShortcut: { id in
                 guard let session, client.activeSessionID == session,
                       let button = PadDeckProfile.vibeCodingDefault.first(where: { $0.id == id }) else { return }
@@ -428,12 +443,33 @@ struct ContentView: View {
             if client.isConnected {
                 VStack {
                     HStack {
-                        modeSwitcher
-                        Spacer()
+                        ViewThatFits(in: .horizontal) {
+                            modeSwitcher(showLabels: true)
+                            modeSwitcher(showLabels: false)
+                        }
+                        Spacer(minLength: 4)
                         HStack(spacing: 6) {
-                            liveViewToggle
-                            screenCaptureToggle
-                            airMouseToggle
+                            ForEach(layouts.current.tools.visible, id: \.self) { id in
+                                if let tool = PadTouchpadTool(rawValue: id) {
+                                    if tool == .airMouse {
+                                        if padMode == .pointer, let session = client.activeSessionID {
+                                            AirMouseHoldControl(controller: airMouse, client: client, sessionID: session)
+                                                .accessibilityIdentifier("yunpad.airMouseToggle")
+                                        }
+                                    } else {
+                                        Button { presentTool(tool) } label: {
+                                            Image(systemName: tool.symbol)
+                                                .font(.system(size: 18, weight: .medium))
+                                                .frame(width: 44, height: 44)
+                                                .capsuleSurface()
+                                        }
+                                        .buttonStyle(PadPressStyle())
+                                        .disabled(client.pendingApprovalRequest != nil)
+                                        .accessibilityLabel(tool == .liveView ? "随身看屏" : "截取 Mac 区域画面")
+                                        .accessibilityIdentifier("yunpad.\(id)")
+                                    }
+                                }
+                            }
                         }
                     }
                     Spacer(minLength: 0)
@@ -504,7 +540,7 @@ struct ContentView: View {
         return Capsule()
             .fill(resizeOffset == 0 ? Color.secondary.opacity(0.48) : Color.accentColor)
             .frame(width: split ? 5 : 48, height: split ? 48 : 5)
-            .frame(width: split ? 32 : 84, height: split ? 84 : 32)
+            .frame(width: split ? sideGripWidth : 84, height: split ? 84 : 32)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
                 .updating($resizeOffset) { value, offset, _ in
@@ -527,7 +563,7 @@ struct ContentView: View {
             .accessibilityAction(named: "恢复默认大小") { save(0) }
     }
 
-    private var modeSwitcher: some View {
+    private func modeSwitcher(showLabels: Bool) -> some View {
         HStack(spacing: 0) {
             ForEach(PadTouchpadMode.allCases, id: \.self) { mode in
                 Button {
@@ -544,10 +580,10 @@ struct ContentView: View {
                             }
                         }
                         .accessibilityHidden(true)
-                        Text(mode == .pointer ? "指针" : "光标")
+                        if showLabels { Text(mode == .pointer ? "指针" : "光标") }
                     }
                     .foregroundStyle(padMode == mode ? Color.accentColor : Color.secondary)
-                    .frame(width: 74, height: 44)
+                    .frame(width: showLabels ? 74 : 44, height: 44)
                     .background {
                         if padMode == mode {
                             Capsule().fill(Color.accentColor.opacity(0.18)).padding(3)
@@ -555,6 +591,7 @@ struct ContentView: View {
                     }
                     .contentShape(Rectangle())
                 }
+                .accessibilityLabel(mode == .pointer ? "指针" : "光标")
                 .accessibilityIdentifier(mode == .pointer ? "yunpad.mode.pointer" : "yunpad.mode.caret")
                 .accessibilityAddTraits(padMode == mode ? .isSelected : [])
             }
@@ -737,73 +774,16 @@ struct ContentView: View {
         .accessibilityIdentifier("yunpad.hostMenu")
     }
 
-    private var liveViewToggle: some View {
-        Button {
-            HapticEngine.shared.play(.click)
-            airMouse.stop()
-            isInputFocused = false
-            showLiveView = true
-        } label: {
-            Label("看屏", systemImage: "play.display")
-                .font(.caption.weight(.semibold))
-                .minimumScaleFactor(0.8)
-                .frame(minHeight: 44)
+    private func presentTool(_ tool: PadTouchpadTool) {
+        guard client.isConnected, client.pendingApprovalRequest == nil, scenePhase == .active else { return }
+        HapticEngine.shared.play(.click)
+        airMouse.stop()
+        isInputFocused = false
+        switch tool {
+        case .liveView: showLiveView = true
+        case .capture: showScreenCapture = true
+        case .airMouse: break
         }
-        .controlSize(.small)
-        .padButtonStyle()
-        .buttonBorderShape(.capsule)
-        .disabled(!client.isConnected || client.pendingApprovalRequest != nil)
-        .opacity(client.isConnected && client.pendingApprovalRequest == nil ? 1 : 0.72)
-        .accessibilityLabel("开启随身看屏实时查看 Mac 应用画面")
-        .accessibilityIdentifier("yunpad.liveView")
-    }
-
-    private var screenCaptureToggle: some View {
-        Button {
-            HapticEngine.shared.play(.click)
-            airMouse.stop()
-            isInputFocused = false
-            showScreenCapture = true
-        } label: {
-            Image(systemName: "camera.viewfinder")
-                .font(.caption.weight(.semibold))
-                .frame(minWidth: 36, minHeight: 44)
-        }
-        .controlSize(.small)
-        .padButtonStyle()
-        .buttonBorderShape(.capsule)
-        .disabled(!client.isConnected || client.pendingApprovalRequest != nil)
-        .opacity(client.isConnected && client.pendingApprovalRequest == nil ? 1 : 0.72)
-        .accessibilityLabel("截取 Mac 区域画面")
-        .accessibilityIdentifier("yunpad.capture")
-    }
-
-    private var airMouseToggle: some View {
-        Button {
-            if airMouse.isActive {
-                airMouse.stop()
-            } else if scenePhase == .active, client.isConnected, let session = client.activeSessionID {
-                airMouse.start(sessionID: session) { [weak client = client] dx, dy in
-                    guard let client, client.activeSessionID == session, client.isConnected else { return }
-                    client.send(.pointerDelta(dx: dx, dy: dy))
-                }
-            }
-            HapticEngine.shared.play(.click)
-        } label: {
-            Image(systemName: "gyroscope")
-                .symbolEffect(.pulse, isActive: airMouse.isActive)
-                .font(.caption.weight(.semibold))
-                .frame(minWidth: 36, minHeight: 44)
-        }
-        .controlSize(.small)
-        .padButtonStyle(prominent: airMouse.isActive)
-        .buttonBorderShape(.capsule)
-        .tint(.accentColor)
-        .disabled(!client.isConnected || !airMouse.isAvailable)
-        .opacity(client.isConnected && airMouse.isAvailable ? 1 : 0.72)
-        .accessibilityLabel("飞鼠")
-        .accessibilityValue(airMouse.isActive ? "已开启" : "已关闭")
-        .accessibilityIdentifier("yunpad.airMouseToggle")
     }
 
     private func playConnectedUnlockEffect() {
@@ -965,22 +945,22 @@ struct ContentView: View {
     }
 
     private var shortcutStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                stripChip(PadAppProfile.appSwitch)
-                ForEach(appProfile.stripShortcuts) { item in
-                    stripChip(item)
-                }
-                ForEach(PadAppProfile.matchingShortcuts(shortcuts, frontmostBundleID: client.hostFrontmostBundleID)) { item in
-                    shortcutChip(item, custom: true)
+        let chips = PadStripItem.catalog(profile: appProfile, shortcuts: shortcuts, bundle: client.hostFrontmostBundleID)
+        let visible = layouts.current.strip.resolved(available: chips.filter(\.active).map(\.id)).visible
+        return HStack(spacing: 6) {
+            LayoutMenu(layouts: $layouts, chips: chips)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(visible, id: \.self) { id in
+                        if let item = chips.first(where: { $0.id == id }) {
+                            shortcutChip(item.key, custom: item.sensitive)
+                                .accessibilityIdentifier("yunpad.strip.\(id)")
+                        }
+                    }
                 }
             }
+            .id(layouts.selected)
         }
-    }
-
-    private func stripChip(_ item: PadStripShortcut) -> some View {
-        shortcutChip(item.shortcut, custom: item.sensitive)
-            .accessibilityIdentifier("yunpad.strip.\(item.id)")
     }
 
     private func shortcutChip(_ item: PadShortcut, custom: Bool) -> some View {
@@ -1171,9 +1151,11 @@ struct ContentView: View {
                 .padding(.vertical, 8)
             Divider()
             ForEach(actions) { action in
+                let supported = PadDeckProfile.isSupported(action, extendedKeys: client.supportsExtendedKeys)
                 Button {
                     activeSecondaryButtonID = nil
-                    guard let secondarySession, secondarySession == client.activeSessionID,
+                    guard supported,
+                          let secondarySession, secondarySession == client.activeSessionID,
                           client.isConnected, secondaryApp == client.hostFrontmostBundleID,
                           client.pendingApprovalRequest == nil else { return }
                     perform(action)
@@ -1194,6 +1176,8 @@ struct ContentView: View {
                     .frame(minHeight: 46)
                     .contentShape(Rectangle())
                 }
+                .disabled(!supported)
+                .opacity(supported ? 1 : 0.45)
                 .accessibilityLabel("\(action.title)，\(action.subtitle)")
                 .accessibilityIdentifier("yunpad.deck.\(parent.id).secondary.\(action.id)")
             }
@@ -1285,18 +1269,8 @@ struct ContentView: View {
         }
     }
 
-    private var gestureSettings: some View {
+    @ViewBuilder private var gestureSettings: some View {
         Section("触控板") {
-            VStack(alignment: .leading) {
-                Text("竖屏触控区高度")
-                Slider(value: $heightExpansion, in: 0...1)
-                    .accessibilityLabel("竖屏触控区高度")
-                Text("分栏触控区宽度")
-                Slider(value: $widthExpansion, in: 0...1)
-                    .accessibilityLabel("分栏触控区宽度")
-                Text("拖动触控板边缘的短条调整大小，双击恢复。放大后可上下滚动按键区。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
             Button("恢复默认大小") {
                 heightExpansion = 0
                 widthExpansion = 0
@@ -1314,6 +1288,24 @@ struct ContentView: View {
                 Text("三指轻点为中键。开启编程手势后，三指改为回车和撤回，并启用补全、语音等手势。")
                     .foregroundStyle(.secondary)
             }
+        }
+        Section {
+            NavigationLink {
+                List {
+                    ToolPlacementSection(tools: $layouts.current.tools)
+                    Button("恢复默认工具") { layouts.current.tools = PadTouchpadTool.defaults }
+                }
+                .environment(\.editMode, .constant(.active))
+                .navigationTitle("触控板工具")
+            } label: {
+                Label("触控板右上角", systemImage: "pin")
+            }
+            LabeledContent("飞鼠移动速度", value: airMouseSpeed.formatted(.percent.precision(.fractionLength(0))))
+            Slider(value: $airMouseSpeed, in: 0.5...2, step: 0.1)
+                .accessibilityLabel("飞鼠移动速度")
+                .accessibilityValue(airMouseSpeed.formatted(.percent.precision(.fractionLength(0))))
+        } footer: {
+            Text("在「更多功能」里按住飞鼠，或固定到触控板后在指针模式下按住陀螺仪按钮，左右转动或上下倾斜手机来移动指针。松手即停，可重新调整握姿。")
         }
     }
 
@@ -1423,20 +1415,14 @@ struct ContentView: View {
                     extendedKeys: client.supportsExtendedKeys,
                     frontmostAppName: client.hostFrontmostApp,
                     frontmostBundleID: client.hostFrontmostBundleID,
+                    saved: $layouts.current.more,
                     shortcuts: shortcutBinding,
-                    onLiveView: {
+                    tools: $layouts.current.tools,
+                    client: client,
+                    openTool: { tool in
+                        guard client.isConnected, let session = client.activeSessionID else { return }
+                        pendingTool = (tool, session)
                         showMore = false
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(160))
-                            showLiveView = true
-                        }
-                    },
-                    onScreenCapture: {
-                        showMore = false
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(160))
-                            showScreenCapture = true
-                        }
                     }) { button in
             showMore = false
             perform(button)
@@ -1941,13 +1927,15 @@ private struct AboutYunPad: View {
             Section("使用指南") {
                 topic("切换与自定义快捷键", "command", [
                     "横滑快捷栏，点切换应用返回最近使用的应用。上一会话和下一会话发送 ⌃⇧Tab 和 ⌃Tab，其他应用可能切换标签或忽略按键。",
+                    "点快捷栏左侧的布局名称，可另存、切换或编辑布局。Codex 前台时，点「新建会话」发送 ⌘N，工作目录由 Codex 决定。",
                     "打开「更多功能」点「编辑」，拖动右侧手柄排序，点眼睛隐藏或显示，点「完成」保存。这里的排列独立于主面板。",
                     "在设置的自定义快捷键中添加、修改、排序或删除按钮。Skydive 预设只发送 ⌘D，需要先在 Mac 上配置对应快捷键。"
                 ])
                 topic("移动、点击和拖拽", "hand.tap", [
+                    "在「更多功能 → 编辑」点图钉选择右上角显示的工具，拖动手柄排序。所有工具都可以收起。",
                     "拖动触控板下边缘的短条放大或缩小，分栏时拖动右边缘。双击短条恢复默认大小。",
                     "指针模式下，单指滑动移动，轻点左键。快速点两次，第二次按住滑动即可拖拽，抬手释放。",
-                    "双指同时轻点或静止按住约 0.18 秒触发右键。滚动时请让两指落下后直接滑动。三指轻点默认发送中键。",
+                    "双指同时轻点或静止按住约 0.18 秒触发右键。双指直接滑动可滚动页面，也可在触控板右侧浅色区域单指上下滑动。三指轻点默认发送中键。",
                     "编辑文字时切换到光标模式。单指移动插入点，双指按词跳转。"
                 ])
                 topic("粘贴手机图片", "photo", [
@@ -1955,7 +1943,7 @@ private struct AboutYunPad: View {
                     "核对预览和目标应用后点「粘贴到…」。图片可能会压缩，始终不会自动回车。请在 Mac 上确认附件后再发送。"
                 ])
                 topic("远程截屏与标注", "camera.viewfinder", [
-                    "轻点触控板右上角「截屏」即可把 Mac 当前屏幕定格到手机上。轻点任意窗口自动套框，拖动四角精裁，双指放大看清小字。",
+                    "轻点「更多功能」里的「截屏」即可把 Mac 当前屏幕定格到手机上。轻点任意窗口自动套框，拖动四角精裁，双指放大看清小字。",
                     "切换到「圈画」可直接在手机上画红圈标注。点「粘贴到…」会在 Mac 端以原始清晰度合成并自动粘贴，也可复制、识别文字或分享到手机。",
                     "如果 Mac 尚未授予「屏幕录制」权限，会自动切换为两点框选模式：轻点或按侧边音量键钉住起点，接力滑动后再轻点拍下。"
                 ])

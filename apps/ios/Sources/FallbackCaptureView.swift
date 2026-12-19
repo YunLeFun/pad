@@ -8,6 +8,7 @@ import UIKit
 /// Air Mouse, hold-to-pan Spacebar, physical volume shutter, and 1.5s held-button lease heartbeat.
 struct FallbackCaptureView: View {
     let client: PadLANClient
+    let showAirMouse: Bool
     let sessionID: UUID
     let bannerMessage: String
     let canRequestUpgrade: Bool
@@ -174,18 +175,10 @@ struct FallbackCaptureView: View {
 
                     Spacer()
 
-                    Button {
-                        toggleAirMouse()
-                    } label: {
-                        Label("飞鼠", systemImage: "gyroscope")
-                            .font(.caption.weight(.semibold))
-                            .symbolEffect(.pulse, isActive: airMouse.isActive)
+                    if showAirMouse {
+                        AirMouseHoldControl(controller: airMouse, client: client, sessionID: sessionID, precision: precisionMode)
+                            .accessibilityIdentifier("yunpad.capture.fallback.airMouse")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .tint(airMouse.isActive ? .cyan : .white.opacity(0.18))
-                    .disabled(!airMouse.isAvailable || !client.isConnected)
-                    .accessibilityIdentifier("yunpad.capture.fallback.airMouse")
                 }
                 Spacer()
                 if isDraggingPhase {
@@ -337,19 +330,6 @@ struct FallbackCaptureView: View {
         } else {
             HapticEngine.shared.play(.click)
         }
-    }
-
-    private func toggleAirMouse() {
-        if airMouse.isActive {
-            airMouse.stop()
-        } else if client.isConnected, client.activeSessionID == sessionID {
-            airMouse.start(sessionID: sessionID) { [weak client = client] dx, dy in
-                guard let client, client.activeSessionID == sessionID, client.isConnected else { return }
-                let scale = precisionMode ? 0.35 : 1.0
-                client.send(.pointerDelta(dx: dx * scale, dy: dy * scale))
-            }
-        }
-        HapticEngine.shared.play(.caretTick)
     }
 
     private func updateHeartbeat(for phase: PadFallbackCaptureStateMachine.Phase) {

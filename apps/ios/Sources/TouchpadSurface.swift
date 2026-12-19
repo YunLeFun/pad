@@ -50,6 +50,7 @@ struct TouchpadSurface: UIViewRepresentable {
     var handle: TouchpadHandle?
     let codingGestures: Bool
     var showsHint: Bool = true
+    var scrollInset: CGFloat = 0
     let onShortcut: (String) -> Void
     let dismissKeyboard: () -> Void
     let onCommand: (PadCommand) -> Void
@@ -73,6 +74,7 @@ struct TouchpadSurface: UIViewRepresentable {
         view.naturalScroll = naturalScroll
         view.codingGestures = codingGestures
         view.showsHint = showsHint
+        view.scrollInset = scrollInset
         view.onShortcut = onShortcut
         view.dismissKeyboard = dismissKeyboard
         view.onCommand = onCommand
@@ -110,6 +112,14 @@ final class TouchpadUIView: UIView {
     private let icon = UIImageView()
     private let caption = UILabel()
     private let guide = CAShapeLayer()
+    var scrollInset: CGFloat = 0 {
+        didSet { if scrollInset != oldValue { setNeedsLayout() } }
+    }
+    private var scrollStrip: Range<CGFloat> {
+        PadTouchpadKinematics.scrollStrip(width: bounds.width, trailingInset: scrollInset)
+    }
+    private var edgeStartY: CGFloat?
+    private let strip = UIView()
     private let pulse = CALayer()
     private var fingers = Set<UITouch>()
     private var peakCount = 0
@@ -149,6 +159,18 @@ final class TouchpadUIView: UIView {
         layer.cornerRadius = 28
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
+        strip.isUserInteractionEnabled = false
+        strip.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.08)
+        strip.layer.cornerRadius = 12
+        let arrows = UIImageView(image: UIImage(systemName: "arrow.up.and.down"))
+        arrows.tintColor = .tertiaryLabel
+        arrows.translatesAutoresizingMaskIntoConstraints = false
+        strip.addSubview(arrows)
+        NSLayoutConstraint.activate([
+            arrows.centerXAnchor.constraint(equalTo: strip.centerXAnchor),
+            arrows.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
+        ])
+        addSubview(strip)
         layer.addSublayer(guide)
         pulse.bounds = CGRect(x: 0, y: 0, width: 38, height: 38)
         pulse.cornerRadius = 19
@@ -199,6 +221,11 @@ final class TouchpadUIView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         hint.isHidden = !showsHint || bounds.height < hint.bounds.height + 116
+        strip.isHidden = mode != .pointer || !showsHint
+        let inset = min(60, max(0, (bounds.height - 36) / 2))
+        let range = scrollStrip
+        strip.frame = CGRect(x: range.lowerBound, y: inset, width: range.upperBound - range.lowerBound,
+                             height: bounds.height - 2 * inset)
         guard mode == .caret else { return }
         let path = UIBezierPath()
         let x = bounds.midX, y = bounds.midY
@@ -300,6 +327,9 @@ final class TouchpadUIView: UIView {
             startDragLeaseHeartbeat()
             HapticEngine.shared.play(.caretTick)
         }
+        // Lock the route at touch-down. Crossing the strip never changes an active drag.
+        edgeStartY = mode == .pointer && peakCount == 1 && !dragging && scrollStrip.contains(lastPoint.x)
+            ? lastPoint.y : nil
         previousTap = nil
         pressTask?.cancel()
         if mode == .pointer, fingers.count >= 2 {
@@ -326,7 +356,7 @@ final class TouchpadUIView: UIView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard !chordClicked, fingers.count == peakCount, !fingers.isDisjoint(with: touches) else { return }
-        if fingers.count == 1, let finger = fingers.first {
+        if fingers.count == 1, edgeStartY == nil, let finger = fingers.first {
             var total = CGPoint.zero
             for sample in event?.coalescedTouches(for: finger) ?? [finger] {
                 let point = sample.location(in: self)
@@ -345,7 +375,7 @@ final class TouchpadUIView: UIView {
                 }
             }
             if total != .zero { onCommand?(.pointerDelta(dx: total.x, dy: total.y)) }
-        } else if fingers.count >= 2 {
+        } else {
             let point = centroid
             let time = event?.timestamp ?? CACurrentMediaTime()
             let dx = point.x - lastPoint.x, dy = point.y - lastPoint.y
@@ -353,7 +383,11 @@ final class TouchpadUIView: UIView {
             lastPoint = point
             lastTime = time
             travel += hypot(dx, dy)
-            guard fingers.count == 2 else { return }
+            if let edgeStartY {
+                guard scrolling || abs(point.y - edgeStartY) >= 5 else { return }
+            } else if fingers.count != 2 {
+                return
+            }
             if mode == .caret {
                 scrub(dx, dy, words: true)
             } else if travel >= 5 {
@@ -361,10 +395,11 @@ final class TouchpadUIView: UIView {
                     scrolling = true
                     onCommand?(.scrollDelta(dx: 0, dy: 0, phase: .began))
                 }
+                let horizontal = edgeStartY == nil ? dx : 0
                 let scale = naturalScroll ? 1.4 : -1.4
-                scroll(dx * scale, dy * scale)
+                scroll(horizontal * scale, dy * scale)
                 let duration = max(dt, 1.0 / 240)
-                velocity.x = 0.7 * velocity.x + 0.3 * dx * scale / duration
+                velocity.x = 0.7 * velocity.x + 0.3 * horizontal * scale / duration
                 velocity.y = 0.7 * velocity.y + 0.3 * dy * scale / duration
             }
         }
@@ -441,6 +476,7 @@ final class TouchpadUIView: UIView {
     private func endTracking() {
         fingers.removeAll()
         peakCount = 0
+        edgeStartY = nil
         pressTask?.cancel()
         pressTask = nil
         tip = nil

@@ -433,6 +433,15 @@ public enum PadDeckProfile {
         style: .destructive
     )
 
+    /// Returns true when the given deck button's command is supported by the connected host.
+    public static func isSupported(_ button: PadDeckButton, extendedKeys: Bool) -> Bool {
+        if case let .keyTap(keyCode, modifiers, _) = button.command, !modifiers.isEmpty {
+            return PadShortcut(title: button.title, key: keyCode, modifiers: modifiers)
+                .command(extendedKeys: extendedKeys) != nil
+        }
+        return true
+    }
+
     /// Contextual long-press alternatives for main-deck buttons.
     public static func secondaryActions(for buttonID: String) -> [PadDeckButton] {
         switch buttonID {

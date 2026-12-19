@@ -722,6 +722,16 @@ struct PadAirMouseMapperTests {
         #expect(lsUp.dy < 0 && abs(lsUp.dx) < 1e-9)
     }
 
+    @Test func airMouseRampsSmoothlyOutOfRest() throws {
+        let slow = try #require(mapper.delta(rotationRate: upright * 0.061, gravity: upright, dt: 1 / 60))
+        let steady = try #require(mapper.delta(rotationRate: upright * 0.2, gravity: upright, dt: 1 / 60))
+        #expect(slow.dx > 0 && slow.dx < 0.001)
+        #expect(abs(steady.dx - 100 * 0.2 * 1.09 / 60) < 1e-9)
+        let precise = PadAirMouseMapper(sensitivity: 50)
+        let half = try #require(precise.delta(rotationRate: upright * 0.2, gravity: upright, dt: 1 / 60))
+        #expect(half.dx == steady.dx / 2)
+    }
+
     @Test func filtersJitterBoundsIntervalAndChecksBoundaries() throws {
         #expect(mapper.delta(rotationRate: .init(0.03, 0.04, 1), gravity: upright, dt: 0.01) == nil)
         #expect(mapper.delta(rotationRate: .init(0.06, 0, 0), gravity: upright, dt: 0.01) == nil)
@@ -754,6 +764,16 @@ struct PadAirMouseMapperTests {
 
 @Suite("PadTouchpadAndApproval")
 struct PadTouchpadAndApprovalTests {
+    @Test("The right scroll strip stays clear of the split resize handle")
+    func scrollStripBounds() {
+        #expect(PadTouchpadKinematics.scrollStrip(width: 390, trailingInset: 0) == 354..<390)
+        let split = PadTouchpadKinematics.scrollStrip(width: 420, trailingInset: 32)
+        #expect(split == 352..<388)
+        #expect(!split.contains(388))
+        #expect(!split.overlaps(388..<420))
+        #expect(PadTouchpadKinematics.scrollStrip(width: 0, trailingInset: 32).isEmpty)
+    }
+
     @Test("Pointer kinematics provide sub-pixel precision when slow and ramp cleanly for TV sweeps")
     func pointerKinematics() throws {
         #expect(PadTouchpadKinematics.pointerDelta(rawDX: 0.01, rawDY: 0.01, dt: 1.0 / 120.0) == nil)

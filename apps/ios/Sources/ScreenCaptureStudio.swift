@@ -9,6 +9,7 @@ import UIKit
 /// - Automatic fallback (Option 1): Two-tap anchor driving native macOS `⌘⌃⇧4` when Screen Recording permission is missing or host is legacy.
 struct ScreenCaptureStudio: View {
     let client: PadLANClient
+    let showAirMouse: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
@@ -172,6 +173,7 @@ struct ScreenCaptureStudio: View {
                 if let session = sessionID {
                     FallbackCaptureView(
                         client: client,
+                        showAirMouse: showAirMouse,
                         sessionID: session,
                         bannerMessage: banner,
                         canRequestUpgrade: canRequestUpgrade,

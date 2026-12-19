@@ -3,12 +3,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>云板 · 用 iPhone 掌控 Mac</title>
-<meta name="description" content="把 iPhone 变成 Mac 的无线触控板，支持双指滚动、语音输入、切换会话与自定义快捷键。">
+<meta name="description" content="把 iPhone 变成 Mac 的无线触控板，支持双指滚动、语音输入、切换会话、自定义快捷键与按需随身看屏。">
+<link rel="icon" type="image/svg+xml" href="wave.svg">
+<link rel="canonical" href="https://www.yunle.fun/apps/pad/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://www.yunle.fun/apps/pad/">
+<meta property="og:title" content="云板 · 用 iPhone 掌控 Mac">
+<meta property="og:description" content="把 iPhone 变成 Mac 的无线触控板，支持双指滚动、语音输入、切换会话、自定义快捷键与按需随身看屏。">
+<meta property="og:image" content="https://www.yunle.fun/apps/pad/yunpad.webp">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="site.css">
 <body>
 <header>
   <strong><img src="wave.svg" alt="">云板</strong>
-  <nav><button data-open="guide">使用指南</button><button data-open="notes">研发手记</button></nav>
+  <nav><button data-open="guide">使用指南</button><button data-open="notes">研发手记</button><button data-open="download">获取体验版</button></nav>
 </header>
 <main>
   <section>
@@ -37,12 +45,30 @@
   <ol><li>打开 Mac 菜单栏里的云板，按提示授予辅助功能权限。</li><li>将 iPhone 和 Mac 连到同一 Wi-Fi，允许访问本地网络，在手机右上角选择电脑。</li><li>核对两端六位设备码，在 Mac 上允许连接。</li></ol>
   <p>展开 iPhone Duo，触控区和按键会在足够宽的窗口里并排显示。长按回车，在按键旁选择组合键。</p>
   <p>轻点触控区是左键，双指轻点是右键。长按语音可切换输入方式，手机键盘回车换行，纸飞机传送草稿。</p>
+  <p>如需离桌查看应用进度或精裁截屏，可在 Mac 端按需开启「屏幕录制」权限；未开启看屏或退出页面时零后台采集，看屏期间 Mac 菜单栏会显示眼睛图标并支持一键停止。</p>
 </dialog>
 <dialog id="notes">
   <h2>研发手记</h2>
   <h3>从沙发上操作 Mac</h3><p>Mac 接上电视后，改一行字、点一次确认，都要去找键盘和触控板。云板的第一步是把这些动作放进手机里。画面由 Mac 输出，手机只负责操作。</p>
   <h3>把滑动和点击分开</h3><p>移动和滚动走 UDP，点击和按键走 TCP。手机持续发送累计位移，偶尔少收一个包，下个包还能补回距离。无线通道不可用时，回到 TCP。</p>
   <h3>一个回车键的取舍</h3><p>早期的“排队”和“回车”可能发出相同的按键。现在只保留一个按钮，显示实际键名。排队行为交给桌面应用，手机草稿可以先换行再传送。</p>
+  <h3>按需看屏，关闭零开销</h3><p>离开工位时，只想盯一眼目标应用、点一下确认或发一句语音。随身看屏优先采集单个应用/窗口，走独立硬件 H.264 加密视频流，关闭即销毁采集与端口。</p>
+</dialog>
+<dialog id="download">
+  <h2>获取体验版</h2>
+  <p>云板目前处于打磨阶段，公开安装包即将陆续上线。下载地址就绪后会在此处直接更新。</p>
+  <div class="downloads">
+    <!-- TODO: 发布后将下方卡片替换为 <a class="dl-link" href="https://testflight.apple.com/join/...">TestFlight 加入</a> -->
+    <div class="dl-card">
+      <div><strong>iPhone / iPad</strong><small>需要 iOS 17.0 或更高版本</small></div>
+      <span class="dl-badge">TestFlight 即将开放</span>
+    </div>
+    <div class="dl-card">
+      <div><strong>Mac 菜单栏伴侣端</strong><small>需要 macOS 14.0 或更高版本（Apple 已公证）</small></div>
+      <a class="dl-link" href="https://github.com/YunLeFun/pad/releases/download/v0.1.0/YunPadMac-0.1.0.dmg">下载 v0.1.0 DMG</a>
+    </div>
+  </div>
+  <p class="dl-note">开发者可先从源码自行构建：<a href="https://github.com/YunLeFun/pad" target="_blank" rel="noopener noreferrer">github.com/YunLeFun/pad</a><br>零账号、零云端中转；当前体验版建议仅在可信个人局域网或 Apple 点对点连接中使用。查看 <a href="privacy.html">隐私政策</a>。</p>
 </dialog>
 <dialog id="demo">
   <h2>手势演示</h2>

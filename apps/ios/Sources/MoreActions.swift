@@ -34,13 +34,14 @@ private struct QuickAction: Identifiable {
             items.append(Self(line, tint: .purple))
         }
         items += [
-            Self(PadDeckProfile.cut, tint: .orange),
-            Self(PadDeckProfile.redo, tint: .mint),
+            Self(PadDeckProfile.cut, tint: .orange, supported: PadDeckProfile.isSupported(PadDeckProfile.cut, extendedKeys: extended)),
+            Self(PadDeckProfile.redo, tint: .mint, supported: PadDeckProfile.isSupported(PadDeckProfile.redo, extendedKeys: extended)),
             chord("find", "查找", "magnifyingglass", .blue, .f),
             chord("save", "保存", "square.and.arrow.down", .green, .s),
+            chord("new-chat", "新建会话", "square.and.pencil", .blue, .n),
             chord("new-tab", "新建标签", "plus.square.on.square", .cyan, .t),
             chord("restore-tab", "恢复标签", "clock.arrow.circlepath", .indigo, .t, [.command, .shift]),
-            Self(PadDeckProfile.closeTab, tint: .red),
+            Self(PadDeckProfile.closeTab, tint: .red, supported: PadDeckProfile.isSupported(PadDeckProfile.closeTab, extendedKeys: extended)),
             chord("spotlight", "聚焦搜索", "sparkle.magnifyingglass", .pink, .space)
         ]
         if let alternate = deck.first(where: { $0.id == (terminal ? "escape" : "interrupt") }) {
@@ -64,6 +65,71 @@ private struct QuickAction: Identifiable {
     }
 }
 
+extension PadTouchpadTool {
+    var title: String {
+        switch self {
+        case .liveView: "看屏"
+        case .capture: "截屏"
+        case .airMouse: "飞鼠"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .liveView: "play.display"
+        case .capture: "camera.viewfinder"
+        case .airMouse: "gyroscope"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .liveView: .indigo
+        case .capture: .teal
+        case .airMouse: .orange
+        }
+    }
+}
+
+struct ToolPlacementSection: View {
+    @Binding var tools: PadActionLayout
+
+    var body: some View {
+        Section {
+            ForEach(tools.order.compactMap(PadTouchpadTool.init(rawValue:)), id: \.self) { tool in
+                let id = tool.rawValue
+                let pinned = !tools.hidden.contains(id)
+                HStack(spacing: 10) {
+                    Button {
+                        if pinned { tools.hidden.insert(id) } else { tools.hidden.remove(id) }
+                    } label: {
+                        Image(systemName: pinned ? "pin.fill" : "pin.slash")
+                            .foregroundStyle(pinned ? Color.accentColor : Color.secondary)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(tool.title)
+                    .accessibilityValue(pinned ? "已固定到触控板" : "仅在更多功能显示")
+                    .accessibilityIdentifier("yunpad.tools.pin.\(id)")
+                    Image(systemName: tool.symbol).foregroundStyle(tool.tint).frame(width: 24)
+                    Text(tool.title)
+                    Spacer()
+                    Text(pinned ? "已固定" : "仅更多").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .onMove { offsets, target in
+                var updated = tools
+                updated.order.move(fromOffsets: offsets, toOffset: target)
+                tools = updated
+            }
+        } header: {
+            Text("触控板右上角")
+        } footer: {
+            Text("点图钉固定或收起，拖动手柄调整顺序。可以全部收起，三个工具始终可在「更多功能」使用。")
+        }
+    }
+}
+
 struct MoreActions<Gestures: View, Volume: View>: View {
     let deck: [PadDeckButton]
     let terminal: Bool
@@ -71,16 +137,19 @@ struct MoreActions<Gestures: View, Volume: View>: View {
     let extendedKeys: Bool
     var frontmostAppName: String? = nil
     var frontmostBundleID: String? = nil
+    @Binding var saved: PadActionLayout
     @Binding var shortcuts: [PadShortcut]
-    var onLiveView: (() -> Void)? = nil
-    var onScreenCapture: (() -> Void)? = nil
+    @Binding var tools: PadActionLayout
+    let client: PadLANClient
+    let openTool: (PadTouchpadTool) -> Void
+    @State private var toolDraft = PadTouchpadTool.defaults
+    @State private var airMouse = AirMouseController()
     let run: (PadDeckButton) -> Void
     @ViewBuilder let volume: () -> Volume
     @ViewBuilder let gestures: () -> Gestures
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
-    @AppStorage("yunpad.moreLayout") private var layoutData = Data()
     @State private var editing = false
     @State private var draft = PadActionLayout()
 
@@ -91,7 +160,6 @@ struct MoreActions<Gestures: View, Volume: View>: View {
         let activeIDs = Set(ids)
         let knownIDs = activeIDs.union(shortcuts.filter(\.isValid).map { "custom-\($0.id.uuidString)" })
         let byID = Dictionary(actions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let saved = (try? JSONDecoder().decode(PadActionLayout.self, from: layoutData)) ?? PadActionLayout()
         let layout = saved.resolved(available: ids)
         NavigationStack {
             Group {
@@ -106,6 +174,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(editing ? "取消" : "编辑") {
+                        toolDraft = tools
                         draft = layout
                         editing.toggle()
                     }
@@ -115,8 +184,8 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                     Button("完成") {
                         if editing {
                             let merged = saved.merging(active: draft, activeIDs: activeIDs, knownIDs: knownIDs)
-                            guard let data = try? JSONEncoder().encode(merged) else { return }
-                            layoutData = data
+                            tools = toolDraft
+                            saved = merged
                             editing = false
                         } else {
                             dismiss()
@@ -131,71 +200,25 @@ struct MoreActions<Gestures: View, Volume: View>: View {
     private func panel(_ actions: [QuickAction]) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 180 : 86), spacing: 10)], spacing: 10) {
+                    ForEach(tools.order, id: \.self) { id in
+                        if let tool = PadTouchpadTool(rawValue: id) {
+                            if tool == .airMouse, let session = client.activeSessionID, connected {
+                                AirMouseHoldControl(controller: airMouse, client: client, sessionID: session, expanded: true)
+                                    .accessibilityIdentifier("yunpad.more.airMouse")
+                            } else {
+                                Button { openTool(tool) } label: {
+                                    ToolTile(tool: tool)
+                                }
+                                .buttonStyle(PadPressStyle())
+                                .disabled(!connected || tool == .airMouse)
+                                .opacity(connected ? 1 : 0.5)
+                                .accessibilityIdentifier("yunpad.more.\(id)")
+                            }
+                        }
+                    }
+                }
                 volume()
-                if let onLiveView {
-                    Button {
-                        onLiveView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "play.display")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(.indigo)
-                                .frame(width: 36, height: 36)
-                                .background(Color.indigo.opacity(0.14), in: RoundedRectangle(cornerRadius: 11))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("随身看屏")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text("按应用实时查看画面并直接点控")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.bold())
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
-                    }
-                    .buttonStyle(PadPressStyle())
-                    .disabled(!connected)
-                    .opacity(connected ? 1 : 0.5)
-                    .accessibilityIdentifier("yunpad.more.liveView")
-                }
-                if let onScreenCapture {
-                    Button {
-                        onScreenCapture()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "camera.viewfinder")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(.cyan)
-                                .frame(width: 36, height: 36)
-                                .background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 11))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("远程截屏与标注")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text("定格画面、点窗套框、画圈直贴")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.bold())
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
-                    }
-                    .buttonStyle(PadPressStyle())
-                    .disabled(!connected)
-                    .opacity(connected ? 1 : 0.5)
-                    .accessibilityIdentifier("yunpad.more.capture")
-                }
                 if actions.isEmpty {
                     ContentUnavailableView("快捷操作已隐藏", systemImage: "eye.slash",
                                            description: Text("点左上角「编辑」重新显示。"))
@@ -287,6 +310,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
 
     private func editor(ids: [String], catalog: [String: QuickAction]) -> some View {
         List {
+            ToolPlacementSection(tools: $toolDraft)
             Section {
                 ForEach(draft.order, id: \.self) { id in
                     if let item = catalog[id] {
@@ -315,9 +339,32 @@ struct MoreActions<Gestures: View, Volume: View>: View {
             } footer: {
                 Text("仅调整「更多功能」。隐藏不会删除快捷键。")
             }
-            Button("恢复默认排列") { draft = PadActionLayout().resolved(available: ids) }
+            Button("恢复默认排列") {
+                toolDraft = PadTouchpadTool.defaults
+                draft = PadActionLayout().resolved(available: ids)
+            }
                 .accessibilityIdentifier("yunpad.more.reset")
         }
         .environment(\.editMode, .constant(.active))
+    }
+}
+
+struct ToolTile: View {
+    let tool: PadTouchpadTool
+    var active = false
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: tool.symbol)
+                .foregroundStyle(tool.tint)
+                .font(.system(size: 20, weight: .medium))
+            Text(tool == .airMouse ? (active ? "移动中" : "按住飞鼠") : tool.title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 72)
+        .background(active ? tool.tint.opacity(0.18) : Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 18))
+        .contentShape(Rectangle())
     }
 }

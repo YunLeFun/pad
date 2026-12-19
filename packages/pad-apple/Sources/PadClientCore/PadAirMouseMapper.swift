@@ -45,7 +45,9 @@ public struct PadAirMouseMapper: Sendable {
         let speed = hypot(horizontal, vertical)
         guard speed.isFinite, speed > deadZone else { return nil }
         let acceleration = 1 + min(1.8, speed * 0.45)
-        let scale = sensitivity * min(dt, 0.1) * acceleration
+        // Ease into movement without adding a frame of filtering delay.
+        let ramp = min(1, (speed - deadZone) / 0.14)
+        let scale = sensitivity * min(dt, 0.1) * acceleration * ramp
         return (horizontal * scale, vertical * scale)
     }
 }

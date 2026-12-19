@@ -14,6 +14,8 @@
     "ios:generate": "xcodegen generate --spec apps/ios/project.yml --project apps/ios",
     "ios:build": "xcodebuild -project apps/ios/YunPad.xcodeproj -scheme YunPad -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build",
     "generate": "pnpm mac:generate && pnpm ios:generate",
+    "release:mac": "bash scripts/release-mac.sh",
+    "export:ios": "bash scripts/export-ios.sh",
     "check": "pnpm apple:test && pnpm generate && pnpm mac:build && pnpm ios:build"
   }
 }
