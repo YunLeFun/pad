@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 
 enum PadTouchpadMode: String, CaseIterable {
-    case pointer, caret
+    case pointer, caret, focus
 
     // An isolated I-beam avoids the letter prefix of the system text cursor symbol.
     @MainActor static let insertionCursor: UIImage = {
@@ -119,7 +119,10 @@ final class TouchpadUIView: UIView {
         PadTouchpadKinematics.scrollStrip(width: bounds.width, trailingInset: scrollInset)
     }
     private var edgeStartY: CGFloat?
-    private let strip = UIView()
+    private let scrollHint = UIImageView(image: UIImage(
+        systemName: "chevron.up.chevron.down",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+    ))
     private let pulse = CALayer()
     private var fingers = Set<UITouch>()
     private var peakCount = 0
@@ -159,18 +162,9 @@ final class TouchpadUIView: UIView {
         layer.cornerRadius = 28
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
-        strip.isUserInteractionEnabled = false
-        strip.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.08)
-        strip.layer.cornerRadius = 12
-        let arrows = UIImageView(image: UIImage(systemName: "arrow.up.and.down"))
-        arrows.tintColor = .tertiaryLabel
-        arrows.translatesAutoresizingMaskIntoConstraints = false
-        strip.addSubview(arrows)
-        NSLayoutConstraint.activate([
-            arrows.centerXAnchor.constraint(equalTo: strip.centerXAnchor),
-            arrows.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
-        ])
-        addSubview(strip)
+        scrollHint.tintColor = .tertiaryLabel
+        scrollHint.isAccessibilityElement = false
+        addSubview(scrollHint)
         layer.addSublayer(guide)
         pulse.bounds = CGRect(x: 0, y: 0, width: 38, height: 38)
         pulse.cornerRadius = 19
@@ -211,8 +205,12 @@ final class TouchpadUIView: UIView {
 
     private func updateHint() {
         let caret = mode == .caret
+        let focus = mode == .focus
         guide.isHidden = !showsHint || !caret
+        hint.isHidden = !showsHint || focus || bounds.height < hint.bounds.height + 116
+        scrollHint.isHidden = mode != .pointer || !showsHint
         setNeedsLayout()
+        guard !focus else { return }
         icon.image = caret ? PadTouchpadMode.insertionCursor : UIImage(systemName: "hand.point.up.left")
         let extra = codingGestures ? "编程手势已开启" : "三指轻点中键"
         caption.text = caret ? "单指滑移光标 · 双指按词跳转" : "轻点左键 · 双击按住拖拽\n双指轻点右键 · 双指滚动 · \(extra)"
@@ -220,12 +218,10 @@ final class TouchpadUIView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        hint.isHidden = !showsHint || bounds.height < hint.bounds.height + 116
-        strip.isHidden = mode != .pointer || !showsHint
-        let inset = min(60, max(0, (bounds.height - 36) / 2))
+        hint.isHidden = !showsHint || mode == .focus || bounds.height < hint.bounds.height + 116
+        scrollHint.isHidden = mode != .pointer || !showsHint
         let range = scrollStrip
-        strip.frame = CGRect(x: range.lowerBound, y: inset, width: range.upperBound - range.lowerBound,
-                             height: bounds.height - 2 * inset)
+        scrollHint.center = CGPoint(x: (range.lowerBound + range.upperBound) / 2, y: bounds.midY)
         guard mode == .caret else { return }
         let path = UIBezierPath()
         let x = bounds.midX, y = bounds.midY
@@ -290,6 +286,7 @@ final class TouchpadUIView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard mode != .focus else { return }
         stopScroll()
         let time = event?.timestamp ?? touches.first?.timestamp ?? 0
         if fingers.isEmpty {
@@ -355,6 +352,7 @@ final class TouchpadUIView: UIView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard mode != .focus else { return }
         guard !chordClicked, fingers.count == peakCount, !fingers.isDisjoint(with: touches) else { return }
         if fingers.count == 1, edgeStartY == nil, let finger = fingers.first {
             var total = CGPoint.zero
@@ -393,6 +391,7 @@ final class TouchpadUIView: UIView {
             } else if travel >= 5 {
                 if !scrolling {
                     scrolling = true
+                    if edgeStartY != nil { scrollHint.tintColor = nil }
                     onCommand?(.scrollDelta(dx: 0, dy: 0, phase: .began))
                 }
                 let horizontal = edgeStartY == nil ? dx : 0
@@ -548,6 +547,7 @@ final class TouchpadUIView: UIView {
         remainder = .zero
         if scrolling {
             scrolling = false
+            scrollHint.tintColor = .tertiaryLabel
             onCommand?(.scrollDelta(dx: 0, dy: 0, phase: .ended))
         }
     }

@@ -172,11 +172,12 @@ struct PadProtocolTests {
     let withMedia = PadCommand.hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: nil, extendedKeys: true, mediaKeys: true)
     let mediaDecoded = try buffer.append(PadFrameCodec.encode(withMedia))
     #expect(mediaDecoded == [withMedia])
-    if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, _, _) = try PadFrameCodec.decodePayload(legacy) {
+    if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, _, _, _, appSwitcher, _, _, _, _) = try PadFrameCodec.decodePayload(legacy) {
         #expect(mediaKeys == nil)
         #expect(imagePaste == nil)
         #expect(screenCapture == nil)
         #expect(liveView == nil)
+        #expect(appSwitcher == nil)
     } else {
         Issue.record("Expected legacy hostState payload")
     }
@@ -357,12 +358,12 @@ func appProfileResolutionAndFiltering() {
 
     let codex = PadAppProfile.resolve(frontmostAppName: "Codex", bundleIdentifier: "com.openai.codex")
     #expect(codex.kind == .codex)
-    #expect(codex.stripShortcuts.map(\.id) == ["prev-chat", "next-chat", "new-chat", "search-chat"])
-    #expect(codex.stripShortcuts.map(\.title) == ["上一会话", "下一会话", "新建会话", "搜索会话"])
-    #expect(codex.stripShortcuts.map(\.legend) == ["⌃⇧Tab", "⌃Tab", "⌘N", "⌘K"])
+    #expect(codex.stripShortcuts.map(\.id) == ["prev-chat", "next-chat", "new-chat", "recent-chat", "history-back", "history-forward", "attention-chat", "search-chat"])
+    #expect(codex.stripShortcuts.map(\.title) == ["上一标签", "下一标签", "新建会话", "最近会话", "后退", "前进", "待处理会话", "搜索会话"])
+    #expect(codex.stripShortcuts.map(\.legend) == ["⌃⇧Tab", "⌃Tab", "⌘N", "⌥⌘2", "⌘[", "⌘]", "⌥⌘A", "⌘K"])
     #expect(codex.stripShortcuts.allSatisfy { $0.command(extendedKeys: true) != nil })
     let codexLegacyIDs = codex.stripShortcuts.filter { $0.command(extendedKeys: false) != nil }.map(\.id)
-    #expect(codexLegacyIDs == ["prev-chat", "next-chat"])
+    #expect(codexLegacyIDs == ["prev-chat", "next-chat", "attention-chat"])
 
     let codexNameFallback = PadAppProfile.resolve(frontmostAppName: "Codex", bundleIdentifier: " ")
     #expect(codexNameFallback.kind == .codex)
@@ -430,7 +431,7 @@ func liveViewProtocolRoundTrip() throws {
     #expect(sanitized.maxPixelHeight % 2 == 0)
     #expect(sanitized.maxFPS == PadLiveViewLimits.maxFPS)
 
-    let targetItem = PadLiveViewTargetItem(
+    var targetItem = PadLiveViewTargetItem(
         id: "win:42",
         target: .window(windowID: 42, bundleID: "com.openai.codex"),
         title: "Codex",
@@ -441,6 +442,12 @@ func liveViewProtocolRoundTrip() throws {
         isFrontmost: true,
         isMinimized: false
     )
+    let legacyTarget = try JSONEncoder().encode(targetItem)
+    #expect(try JSONDecoder().decode(PadLiveViewTargetItem.self, from: legacyTarget).iconPNG == nil)
+    targetItem.iconPNG = Data(repeating: 255, count: PadLiveViewLimits.maxTargetIconBytes)
+    let fullList = Array(repeating: targetItem, count: PadLiveViewLimits.maxTargets)
+    _ = try PadFrameCodec.encode(.liveViewTargetsResponse(requestID: "full", targets: fullList))
+
     let metadata = PadLiveViewMetadata(
         streamID: "stream-1",
         target: .followFrontmost,
@@ -483,11 +490,12 @@ func liveViewProtocolRoundTrip() throws {
     {"hostState":{"hostName":"OldMac","appName":"Finder","bundleIdentifier":"com.apple.finder"}}
     """
     let legacyCommand = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
-    if case let .hostState(hostName, appName, bundleID, _, _, _, _, _, liveView, _, _) = legacyCommand {
+    if case let .hostState(hostName, appName, bundleID, _, _, _, _, _, liveView, _, _, _, appSwitcher, _, _, _, _) = legacyCommand {
         #expect(hostName == "OldMac")
         #expect(appName == "Finder")
         #expect(bundleID == "com.apple.finder")
         #expect(liveView == nil)
+        #expect(appSwitcher == nil)
     } else {
         Issue.record("Expected legacy hostState")
     }
@@ -500,4 +508,124 @@ func deckButtonExtendedKeySupport() {
     #expect(PadDeckProfile.isSupported(PadDeckProfile.paste, extendedKeys: false))
     #expect(PadDeckProfile.isSupported(PadDeckProfile.redo, extendedKeys: false))
     #expect(PadDeckProfile.isSupported(PadDeckProfile.closeTab, extendedKeys: false))
+}
+
+@Test func codexChatPresetsMatchNumberAndScope() {
+    let recent = PadAppProfile.codexRecentPresets
+    #expect(recent.map(\.legend) == (1...6).map { "⌥⌘\($0)" })
+    #expect(recent.allSatisfy { $0.command(extendedKeys: true) != nil })
+    let presets = PadAppProfile.codexChatPresets
+    #expect(presets.map(\.legend) == (1...9).map { "⌘\($0)" })
+    #expect(presets.map(\.title) == (1...9).map { "会话 \($0)" })
+    #expect(presets.allSatisfy { $0.command(extendedKeys: true) != nil && $0.command(extendedKeys: false) == nil })
+    #expect(PadAppProfile.matchingShortcuts(presets, frontmostBundleID: "com.openai.codex") == presets)
+    #expect(PadAppProfile.matchingShortcuts(presets, frontmostBundleID: "com.apple.Terminal").isEmpty)
+}
+
+@Test("App switcher commands and PadRunningApp round-trip cleanly with legacy compatibility")
+func appSwitcherProtocolRoundTrip() throws {
+    let apps = [
+        PadRunningApp(
+            bundleIdentifier: "sh.paseo.desktop",
+            name: "Paseo",
+            isFrontmost: false,
+            isHidden: false,
+            iconPNG: Data([0x89, 0x50, 0x4E, 0x47])
+        ),
+        PadRunningApp(
+            bundleIdentifier: "com.openai.codex",
+            name: "Codex",
+            isFrontmost: true,
+            isHidden: false,
+            iconPNG: nil
+        ),
+    ]
+    let samples: [PadCommand] = [
+        .hostState(hostName: "Mac", appName: "Codex", bundleIdentifier: "com.openai.codex", appSwitcher: true),
+        .runningAppsRequest(requestID: "apps-req-1"),
+        .runningAppsResponse(requestID: "apps-req-1", apps: apps),
+        .activateApp(bundleIdentifier: "sh.paseo.desktop"),
+    ]
+
+    var combined = Data()
+    for sample in samples {
+        combined.append(try PadFrameCodec.encode(sample))
+    }
+    var buffer = PadFrameBuffer()
+    let decoded = try buffer.append(combined)
+    #expect(decoded == samples)
+    #expect(apps[0].id == "sh.paseo.desktop")
+    #expect(samples[1].summary == "runningAppsRequest")
+    #expect(samples[2].summary == "runningAppsResponse(2)")
+    #expect(samples[3].summary == "activateApp(sh.paseo.desktop)")
+
+    let legacyJSON = #"{"hostState":{"hostName":"OldMac","appName":"Finder"}}"#
+    let legacy = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
+    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, appSwitcher, _, _, _, _) = legacy {
+        #expect(appSwitcher == nil)
+    } else {
+        Issue.record("Expected legacy hostState")
+    }
+}
+
+@Test func codexThreadFramesRoundTrip() throws {
+    let row = PadCodexThread(id: UUID(), projectID: UUID(), project: "Workspace", title: "Title", updatedAt: Date(timeIntervalSince1970: 123))
+    let commands: [PadCommand] = [
+        .codexSelectionRequest(request: UUID()),
+        .codexSelection(request: UUID(), thread: row),
+        .codexSelection(request: UUID(), thread: nil),
+        .codexList(request: UUID(), more: true),
+        .codexList(request: UUID(), more: false, project: UUID()),
+        .codexPage(request: UUID(), threads: [row], hasMore: false, error: nil),
+        .codexOpen(request: UUID(), thread: row.id),
+        .codexOpened(request: UUID(), error: "failed")
+    ]
+    for command in commands {
+        let data = try PadFrameCodec.encode(command)
+        #expect(try PadFrameCodec.decodePayload(Data(data.dropFirst(4))) == command)
+    }
+}
+
+@Test("Focus navigation commands and legacy hostState compatibility")
+func focusNavigationProtocolRoundTrip() throws {
+    let activeState = PadFocusNavState(
+        status: .active,
+        appName: "Finder",
+        current: PadFocusElementSummary(title: "允许", role: .button, index: 1, totalCount: 6, isEnabled: true)
+    )
+    let samples: [PadCommand] = [
+        .hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: "com.apple.finder", focusNavigation: true),
+        .focusNavStart,
+        .focusNavStop,
+        .focusNavRefresh,
+        .focusNavMove(direction: .up),
+        .focusNavMove(direction: .down),
+        .focusNavMove(direction: .left),
+        .focusNavMove(direction: .right),
+        .focusNavMove(direction: .next),
+        .focusNavMove(direction: .previous),
+        .focusNavJumpToInput,
+        .focusNavActivate,
+        .focusNavState(activeState),
+        .focusNavState(.inactive),
+    ]
+
+    var combined = Data()
+    for sample in samples {
+        combined.append(try PadFrameCodec.encode(sample))
+    }
+    var buffer = PadFrameBuffer()
+    let decoded = try buffer.append(combined)
+    #expect(decoded == samples)
+    #expect(samples[1].summary == "focusNavStart")
+    #expect(samples[4].summary == "focusNavMove(up)")
+    #expect(samples[12].summary == "focusNavState(active)")
+
+    let legacyJSON = #"{"hostState":{"hostName":"OldMac","appName":"Finder"}}"#
+    let legacy = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
+    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, focusNavigation) = legacy {
+        #expect(focusNavigation == nil)
+    } else {
+        Issue.record("Expected legacy hostState")
+    }
 }

@@ -107,7 +107,7 @@ section p{font-size:clamp(17px,1.78vw,29px);line-height:1.6;color:#344358;margin
 .phone:after{bottom:2.3%;width:36%;height:.7%}
 .screens{position:relative;font-size:clamp(13px,1vw,17px)}
 .screens button[aria-pressed=true]{background:white;box-shadow:0 2px 8px #153c7022;color:#004abc}
-dialog{color:var(--ink);background-color:#f9fbffe0;border-radius:28px;width:min(530px,92vw);padding:clamp(22px,4vw,40px);box-shadow:0 20px 90px #142a6130}
+dialog{color:var(--ink);background-color:#f9fbffe0;border-radius:28px;width:min(530px,92vw);max-height:85svh;overflow-y:auto;padding:clamp(22px,4vw,40px);box-shadow:0 20px 90px #142a6130}
 dialog::backdrop{background:#15284744;backdrop-filter:blur(8px)}
 h2{margin:0 0 22px}h3{margin:20px 0 5px}dialog p,li{color:#394558;line-height:1.75;margin:6px 0}ol{padding-left:22px}
 .close{position:absolute;right:18px;top:18px;font-size:24px;border-radius:50%;width:38px;height:38px;padding:0;background:#eef4fa}

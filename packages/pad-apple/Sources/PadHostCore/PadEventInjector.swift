@@ -296,7 +296,10 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
     @discardableResult
     public func execute(_ command: PadCommand) -> PadCommandExecutionResult {
         switch command {
-        case .microphoneStart, .microphoneReady, .microphoneAudio, .microphoneStop, .motionOffer, .motionStart, .motionSync, .hello, .helloAck, .hostState, .pasteResult,
+        case .microphoneStart, .microphoneReady, .microphoneAudio, .microphoneStop, .motionOffer, .motionStart, .motionSync, .hello, .helloAck, .hostState, .pasteResult, .composerFocusFailed,
+             .focusNavStart, .focusNavStop, .focusNavRefresh, .focusNavMove, .focusNavJumpToInput, .focusNavActivate, .focusNavState,
+             .codexSelectionRequest, .codexSelection, .codexList, .codexPage, .codexOpen, .codexOpened,
+             .runningAppsRequest, .runningAppsResponse, .activateApp,
              .approvalRequest, .approvalResponse, .approvalCancelled,
              .screenCaptureRequest, .screenCaptureFrame, .screenCaptureError,
              .screenCaptureCommit, .screenCaptureCommitResult, .screenCaptureCancel,
@@ -304,6 +307,8 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
              .liveViewUpdate, .liveViewState, .liveViewError, .liveViewStop,
              .liveViewRequestKeyframe, .liveViewPointer, .liveViewScroll, .liveViewActivateTarget:
             return PadCommandExecutionResult(ok: true)
+        case .focusCodexComposer:
+            return PadCommandExecutionResult(ok: CodexComposer.focus())
         case let .keyTap(keyCode, modifiers, emitModifierFlagsChanged):
             let ok = keyTap(
                 keyCode: keyCode,
@@ -837,15 +842,54 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
     public func activateApplication(bundleID: String) -> Bool {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        return runOnMainSync {
-            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed).first else {
-                return false
+        let outcome = runOnMainSync { () -> (ok: Bool, pid: pid_t?) in
+            let candidates = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed)
+            guard let app = candidates.first(where: { $0.activationPolicy == .regular && !$0.isTerminated })
+                ?? candidates.first(where: { !$0.isTerminated }) else {
+                return (false, nil)
             }
             if app.isHidden {
                 app.unhide()
             }
-            return app.activate(options: [])
+            let activated = app.activate(options: [])
+            let isFront = activated || NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+            if !isFront, let url = app.bundleURL {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                config.createsNewApplicationInstance = false
+                NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
+                return (true, app.processIdentifier)
+            }
+            return (isFront, app.processIdentifier)
         }
+        if outcome.ok, let pid = outcome.pid, accessibilityProvider() {
+            unminimizeWindowIfAllMinimized(for: pid)
+        }
+        return outcome.ok
+    }
+
+    private func unminimizeWindowIfAllMinimized(for pid: pid_t) {
+        let appElement = AXUIElementCreateApplication(pid)
+        var windowsValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue) == .success,
+              let windows = windowsValue as? [AXUIElement],
+              !windows.isEmpty else {
+            return
+        }
+        var firstMinimized: AXUIElement?
+        for window in windows {
+            var minimizedValue: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimizedValue)
+            guard status == .success, (minimizedValue as? Bool) == true else {
+                return
+            }
+            if firstMinimized == nil {
+                firstMinimized = window
+            }
+        }
+        guard let target = firstMinimized else { return }
+        AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        AXUIElementPerformAction(target, kAXRaiseAction as CFString)
     }
 
     private func windowMetadata(for windowID: UInt32) -> (frame: CGRect, title: String?)? {

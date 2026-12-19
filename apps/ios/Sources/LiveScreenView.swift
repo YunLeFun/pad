@@ -209,8 +209,9 @@ private struct LiveVideoCanvas: UIViewRepresentable {
 
         func clampOffset(_ offset: CGSize, scale: CGFloat, in container: CGSize) -> CGSize {
             guard scale > 1.01, container.width > 0, container.height > 0 else { return .zero }
-            let maxX = (container.width * (scale - 1)) / 2
-            let maxY = (container.height * (scale - 1)) / 2
+            let fitted = aspectFitRect(for: parent.videoSize, in: CGRect(origin: .zero, size: container))
+            let maxX = max(0, fitted.width * scale - container.width) / 2
+            let maxY = max(0, fitted.height * scale - container.height) / 2
             return CGSize(
                 width: min(max(offset.width, -maxX), maxX),
                 height: min(max(offset.height, -maxY), maxY)
@@ -392,6 +393,12 @@ struct LiveScreenView: View {
     @State private var selectedTarget: PadLiveViewTarget = .followFrontmost
     @State private var draftController = PadDraftSubmissionController()
     @State private var touchpadHandle = TouchpadHandle()
+    @State private var isImmersive = false
+    @State private var showImmersiveInput = false
+    @State private var toolbarAnchor = UnitPoint.bottomTrailing
+    @GestureState private var toolbarDrag: CGSize = .zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var preferredLandscape: Bool?
     @State private var zoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
     @State private var showTargetPicker = false
@@ -458,13 +465,142 @@ struct LiveScreenView: View {
         }
     }
 
+    private func resetViewport() {
+        zoomScale = 1
+        panOffset = .zero
+        activeRipple = nil
+    }
+
+    private func toggleImmersion() {
+        isInputFocused = false
+        showImmersiveInput = false
+        preferredLandscape = nil
+        resetViewport()
+        isImmersive.toggle()
+    }
+
+
+    private func immersiveControls(size: CGSize, landscape: Bool, available: CGSize) -> some View {
+        // Five 44-point cells, with a ten-point margin on each edge.
+        let travelX = max(0, available.width - 220 - 20)
+        let travelY = max(0, available.height - 44 - 20)
+        let originX = (available.width - travelX) / 2
+        let originY = (available.height - travelY) / 2
+        let x = toolbarAnchor.x * travelX
+        let y = toolbarAnchor.y * travelY
+        return HStack(spacing: 0) {
+            Image(systemName: "circle.grid.2x3.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                        .updating($toolbarDrag) { value, state, _ in
+                            state = value.translation
+                        }
+                        .onEnded { value in
+                            toolbarAnchor = UnitPoint(
+                                x: travelX > 0 ? min(1, max(0, (x + value.translation.width) / travelX)) : toolbarAnchor.x,
+                                y: travelY > 0 ? min(1, max(0, (y + value.translation.height) / travelY)) : toolbarAnchor.y
+                            )
+                        }
+                )
+                .accessibilityLabel("移动悬浮栏")
+                .accessibilityIdentifier("yunpad.liveView.dragHandle")
+                .accessibilityAction(named: "移到顶部") { toolbarAnchor.y = 0 }
+                .accessibilityAction(named: "移到底部") { toolbarAnchor.y = 1 }
+                .accessibilityAction(named: "移到左侧") { toolbarAnchor.x = 0 }
+                .accessibilityAction(named: "移到右侧") { toolbarAnchor.x = 1 }
+
+            Button {
+                showImmersiveInput = true
+            } label: {
+                Image(systemName: "keyboard").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("打开键盘向 Mac 输入文字")
+            .accessibilityIdentifier("yunpad.liveView.keyboard")
+
+            Button {
+                preferredLandscape = !landscape
+                resetViewport()
+            } label: {
+                Image(systemName: "rotate.right").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(landscape ? "切换到竖屏" : "切换到横屏")
+            .accessibilityIdentifier("yunpad.liveView.rotate")
+
+            Button {
+                if zoomScale > 1 {
+                    resetViewport()
+                } else {
+                    let x = size.width / videoSize.width
+                    let y = size.height / videoSize.height
+                    zoomScale = min(4, max(x, y) / max(0.001, min(x, y)))
+                }
+            } label: {
+                Image(systemName: zoomScale > 1 ? "arrow.uturn.backward" : "crop")
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(zoomScale > 1 ? "还原完整画面" : "铺满屏幕")
+            .accessibilityIdentifier("yunpad.liveView.fill")
+
+            Button(action: toggleImmersion) {
+                Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("退出沉浸式全屏")
+            .accessibilityIdentifier("yunpad.liveView.exitFullscreen")
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 17, weight: .medium))
+        .foregroundStyle(.primary)
+        .capsuleSurface()
+        .position(
+            x: originX + min(travelX, max(0, x + toolbarDrag.width)),
+            y: originY + min(travelY, max(0, y + toolbarDrag.height))
+        )
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            topBar
-            videoStage
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            bottomDock
+            if !isImmersive { topBar }
+            GeometryReader { geometry in
+                // Extend only the video under system insets, keeping controls inside the safe area.
+                let insets = isImmersive ? geometry.safeAreaInsets : EdgeInsets()
+                let size = CGSize(
+                    width: geometry.size.width + insets.leading + insets.trailing,
+                    height: geometry.size.height + insets.top + insets.bottom
+                )
+                let landscape = size.width > size.height
+                let rotated = preferredLandscape.map { $0 != landscape } ?? false
+                let viewport = rotated ? CGSize(width: size.height, height: size.width) : size
+                // Rotate the gesture host and feedback together in the same local coordinate space.
+                videoStage
+                    .frame(width: viewport.width, height: viewport.height)
+                    .rotationEffect(.degrees(rotated ? 90 : 0))
+                    .position(x: size.width / 2 - insets.leading, y: size.height / 2 - insets.top)
+                    .onChange(of: landscape) { _, _ in resetViewport() }
+
+                if isImmersive && !showImmersiveInput {
+                    immersiveControls(size: viewport, landscape: preferredLandscape ?? landscape,
+                                      available: geometry.size)
+                        .transition(.opacity)
+                }
+            }
+            if !isImmersive { bottomDock }
         }
+        .ignoresSafeArea(.keyboard, edges: isImmersive ? .bottom : [])
+        .overlay(alignment: .bottom) {
+            if isImmersive && showImmersiveInput {
+                quickInputBar
+                    .padding(.vertical, 6)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    .task { isInputFocused = true }
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: showImmersiveInput)
+        .statusBarHidden(isImmersive)
+        .persistentSystemOverlays(isImmersive ? .hidden : .automatic)
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showTargetPicker) {
@@ -473,10 +609,11 @@ struct LiveScreenView: View {
                 .presentationDragIndicator(.visible)
         }
         .onAppear {
-            guard !didStartInitialStream else { return }
-            didStartInitialStream = true
-            client.requestLiveViewTargets()
-            client.startLiveView(config: currentConfig)
+            if !didStartInitialStream {
+                didStartInitialStream = true
+                client.requestLiveViewTargets()
+                client.startLiveView(config: currentConfig)
+            }
         }
         .microphoneAlert(client)
         .onChange(of: scenePhase) { _, newPhase in
@@ -550,6 +687,15 @@ struct LiveScreenView: View {
             .accessibilityIdentifier("yunpad.liveView.targetPicker")
 
             Spacer(minLength: 4)
+
+            Button(action: toggleImmersion) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(.white.opacity(0.14), in: Circle())
+            }
+            .accessibilityLabel("沉浸式全屏")
+            .accessibilityIdentifier("yunpad.liveView.fullscreen")
 
             Menu {
                 Section("画质与帧率") {
@@ -655,7 +801,7 @@ struct LiveScreenView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.7)))
             }
 
-            if zoomScale > 1.08 {
+            if !isImmersive && zoomScale > 1.08 {
                 VStack {
                     HStack {
                         Spacer()
@@ -916,102 +1062,72 @@ struct LiveScreenView: View {
     }
 
     private var quickInputBar: some View {
-        let hasDraft = !draftController.draftText.isEmpty
-        return HStack(spacing: 8) {
-            Button {
-                HapticEngine.shared.play(.voiceTrigger)
-                if phoneDictation || client.phoneMicrophoneActive {
-                    client.togglePhoneMicrophone()
-                } else {
-                    _ = client.send(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false))
-                }
-            } label: {
-                Image(systemName: (client.voiceInputActive || client.phoneMicrophoneRecording) ? "waveform" : phoneDictation ? "iphone" : "mic.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(Color.accentColor.opacity(0.85), in: Circle())
+        VStack(spacing: 4) {
+            if let message = draftController.errorMessage ?? draftController.warningMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
             }
-            .disabled(!client.isConnected)
-            .accessibilityLabel(client.voiceInputActive ? "Mac 听写中" : client.phoneMicrophoneActive ? "停止手机麦克风" : "触发 Mac 语音输入")
-
-            TextField(
-                "输入或听写文字发送到 Mac",
-                text: $draftController.draftText,
-                prompt: Text("输入文字").foregroundStyle(.white.opacity(0.45)),
-                axis: .vertical
-            )
-            .lineLimit(1...3)
-            .textFieldStyle(.plain)
-            .foregroundStyle(.white)
-            .focused($isInputFocused)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .accessibilityIdentifier("yunpad.liveView.input")
-
-            if hasDraft || draftController.isSending {
-                Toggle(isOn: $pressReturnAfterPaste) {
-                    Image(systemName: pressReturnAfterPaste ? "return" : "doc.on.clipboard")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                }
-                .toggleStyle(.button)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.circle)
-                .tint(pressReturnAfterPaste ? .accentColor : .teal)
-                .accessibilityLabel("粘贴后自动回车")
-
-                Button(action: sendDraft) {
-                    if draftController.isSending {
-                        ProgressView().controlSize(.small).frame(width: 38, height: 38)
-                    } else {
-                        Image(systemName: pressReturnAfterPaste ? "paperplane.fill" : "arrow.up.circle.fill")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 38, height: 38)
+            if isInputFocused || isImmersive {
+                HStack {
+                    RelayReturnToggle(pressReturnAfterPaste: $pressReturnAfterPaste)
+                    Spacer()
+                    Button {
+                        isInputFocused = false
+                        showImmersiveInput = false
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .frame(width: 44, height: 44)
                     }
-                }
-                .background(Color.accentColor, in: Circle())
-                .disabled(draftController.isSending || !client.isConnected || !draftController.hasSendableDraft)
-                .accessibilityLabel("发送到 Mac")
-            } else if isInputFocused {
-                Button {
-                    isInputFocused = false
-                } label: {
-                    Image(systemName: "keyboard.chevron.compact.down")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .frame(width: 36, height: 36)
+                    .relayButton()
+                    .accessibilityLabel("收起键盘")
+                    .accessibilityIdentifier("yunpad.liveView.hideKeyboard")
                 }
             }
-        }
-        .padding(.horizontal, 12)
-    }
+            HStack(spacing: 8) {
+                if !isInputFocused && !isImmersive {
+                    Button {
+                        HapticEngine.shared.play(.voiceTrigger)
+                        if phoneDictation || client.phoneMicrophoneActive {
+                            client.togglePhoneMicrophone()
+                        } else {
+                            _ = client.send(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false))
+                        }
+                    } label: {
+                        Image(systemName: (client.voiceInputActive || client.phoneMicrophoneRecording) ? "waveform" : phoneDictation ? "iphone" : "mic.fill")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle((client.voiceInputActive || client.phoneMicrophoneRecording) ? Color.red : Color.primary)
+                            .frame(width: 44, height: 44)
+                    }
+                    .relayButton()
+                    .disabled(!client.isConnected)
+                    .accessibilityLabel(client.voiceInputActive ? "Mac 听写中" : client.phoneMicrophoneActive ? "停止手机麦克风" : "触发 Mac 语音输入")
+                }
+                ClipboardRelayButton(client: client, controller: draftController)
 
-    private func sendDraft() {
-        guard client.isConnected, let sessionID = client.activeSessionID,
-              let submission = draftController.beginSubmission(sessionID: sessionID) else {
-            return
-        }
-        HapticEngine.shared.play(.click)
-        client.sendPasteText(
-            requestID: submission.requestID,
-            sessionID: sessionID,
-            text: submission.text,
-            pressReturnAfter: pressReturnAfterPaste
-        ) { ok, message in
-            draftController.completeSubmission(
-                requestID: submission.requestID,
-                sessionID: sessionID,
-                ok: ok,
-                message: message
-            )
-            if ok {
-                HapticEngine.shared.play(.keyTap)
+                TextField(
+                    "输入或听写文字发送到 Mac",
+                    text: $draftController.draftText,
+                    prompt: Text("输入文字").foregroundStyle(.white.opacity(0.45)),
+                    axis: .vertical
+                )
+                .lineLimit(1...3)
+                .textFieldStyle(.plain)
+                .foregroundStyle(.white)
+                .focused($isInputFocused)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .relayField()
+                .accessibilityIdentifier("yunpad.liveView.input")
+
+                DraftSendButton(client: client, controller: draftController, autoReturn: pressReturnAfterPaste)
+                    .accessibilityIdentifier("yunpad.liveView.sendButton")
             }
         }
+        .glassGroup()
+        .padding(.horizontal, 10)
     }
 
     private func showRipple(at location: CGPoint, isRightClick: Bool) {
@@ -1028,6 +1144,21 @@ struct LiveScreenView: View {
         }
     }
 
+    private func windowIcon(for item: PadLiveViewTargetItem) -> some View {
+        let icon = item.iconPNG.flatMap { $0.count <= PadLiveViewLimits.maxTargetIconBytes ? $0 : nil }
+        let currentIcon = item.isFrontmost && item.bundleID == client.hostFrontmostBundleID
+            ? client.hostAppIcon : nil
+        return MacAppIcon(data: icon ?? currentIcon, fallback: "macwindow")
+            .overlay(alignment: .bottomTrailing) {
+                if item.isFrontmost || item.isMinimized {
+                    Circle()
+                        .fill(item.isFrontmost ? Color.green : Color.orange)
+                        .frame(width: 9, height: 9)
+                        .overlay(Circle().stroke(.black, lineWidth: 1.5))
+                }
+            }
+    }
+
     private var targetPickerSheet: some View {
         NavigationStack {
             List {
@@ -1036,9 +1167,7 @@ struct LiveScreenView: View {
                         selectTarget(.followFrontmost)
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "sparkles.tv")
-                                .foregroundStyle(.cyan)
-                                .frame(width: 24)
+                            MacAppIcon(data: client.hostAppIcon, fallback: "sparkles.tv")
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("跟随当前前台应用")
                                     .foregroundStyle(.primary)
@@ -1063,9 +1192,7 @@ struct LiveScreenView: View {
                                 selectTarget(item.target)
                             } label: {
                                 HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(item.isFrontmost ? Color.green : (item.isMinimized ? Color.orange : Color.secondary.opacity(0.4)))
-                                        .frame(width: 8, height: 8)
+                                    windowIcon(for: item)
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
                                             Text(item.title)

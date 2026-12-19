@@ -9,6 +9,7 @@
 ### 1. 为什么用单独的 `F6`，而不是 `Ctrl + Option + V` 或单按 `Fn`？
 
 - **修饰键丢失问题**：微信输入法（`WeType.app` 3.0.4）内部 `ShortcutDetector.syncModifiersWithFlags` 通过独立的 **`flagsChanged` 事件**追踪修饰键状态；而部分手势工具（如 OpenGestures 的 `ActionRunner.tap`）只发带 flag 的 `keyDown` / `keyUp`，不发独立 `flagsChanged`，导致组合键容易漏触发。
+- **长按 `Fn` 可能同时唤起微信和微信输入法**。如果两边都绑定了长按 `Fn`，建议在 Mac 版微信设置中关闭或更改语音快捷键，再将微信输入法的「启动语音输入」设为单按 `F6`，与云板默认按键一致。
 - **单按 `Fn` 容易冲突**：`Fn`（地球仪键）常被 macOS 绑定给切换输入法、表情面板或听写，模拟触发非常不稳定。
 - **为什么选 `F6`（`keyCode = 97`）**：微信输入法 3.0.4 官方允许「首键使用 `Command / Option / Control / Shift / Fn / Tab` 或 `F3-F6`」；单独的 `F6` 无修饰键依赖，且避开了 VS Code 的 `F5` 调试快捷键。
 

@@ -55,6 +55,8 @@ public enum PadKeyCode: UInt16, Codable, Sendable, CaseIterable {
     case seven = 26
     case eight = 28
     case zero = 29
+    case rightBracket = 30
+    case leftBracket = 33
     case o = 31
     case i = 34
     case p = 35
@@ -151,7 +153,25 @@ public enum PadCommand: Codable, Equatable, Sendable {
     case motionStart(epoch: UInt64)
     case motionSync(PadMotionSnapshot)
     case helloAck(accepted: Bool, status: PadHandshakeStatus, hostName: String, protocolVersion: Int, reason: String?)
-    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, voiceInputActive: Bool? = nil, phoneMicrophone: Bool? = nil)
+    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, bracketKeys: Bool? = nil, composerFocus: Bool? = nil, voiceInputActive: Bool? = nil, appSwitcher: Bool? = nil, codexThreads: Bool? = nil, phoneMicrophone: Bool? = nil, codexSelection: Bool? = nil, focusNavigation: Bool? = nil)
+    case focusCodexComposer
+    case composerFocusFailed
+    case focusNavStart
+    case focusNavStop
+    case focusNavRefresh
+    case focusNavMove(direction: PadFocusDirection)
+    case focusNavJumpToInput
+    case focusNavActivate
+    case focusNavState(PadFocusNavState)
+    case codexSelectionRequest(request: UUID)
+    case codexSelection(request: UUID, thread: PadCodexThread?)
+    case codexList(request: UUID, more: Bool, project: UUID? = nil)
+    case codexPage(request: UUID, threads: [PadCodexThread], hasMore: Bool, error: String?)
+    case codexOpen(request: UUID, thread: UUID)
+    case codexOpened(request: UUID, error: String?)
+    case runningAppsRequest(requestID: String)
+    case runningAppsResponse(requestID: String, apps: [PadRunningApp])
+    case activateApp(bundleIdentifier: String)
     case keyTap(keyCode: PadKeyCode, modifiers: PadModifierFlags, emitModifierFlagsChanged: Bool)
     case keyState(keyCode: PadKeyCode, modifiers: PadModifierFlags, isDown: Bool)
     case modifierTap(keyCode: PadKeyCode)
@@ -195,8 +215,29 @@ public enum PadCommand: Codable, Equatable, Sendable {
             return "hello(\(clientName) [\(PadDeviceIdentity.shortCode(for: clientID))], v\(version))"
         case let .helloAck(accepted, status, hostName, version, _):
             return "helloAck(\(hostName), \(status.rawValue), accepted=\(accepted), v\(version))"
-        case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _):
+        case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
             return "hostState(\(hostName): \(appName))"
+        case .focusCodexComposer: return "focusCodexComposer"
+        case .composerFocusFailed: return "composerFocusFailed"
+        case .focusNavStart: return "focusNavStart"
+        case .focusNavStop: return "focusNavStop"
+        case .focusNavRefresh: return "focusNavRefresh"
+        case let .focusNavMove(direction): return "focusNavMove(\(direction.rawValue))"
+        case .focusNavJumpToInput: return "focusNavJumpToInput"
+        case .focusNavActivate: return "focusNavActivate"
+        case let .focusNavState(state): return "focusNavState(\(state.status.rawValue))"
+        case .codexSelectionRequest: return "codexSelectionRequest"
+        case .codexSelection: return "codexSelection"
+        case .codexList: return "codexList"
+        case .codexPage: return "codexPage"
+        case .codexOpen: return "codexOpen"
+        case .codexOpened: return "codexOpened"
+        case .runningAppsRequest:
+            return "runningAppsRequest"
+        case let .runningAppsResponse(_, apps):
+            return "runningAppsResponse(\(apps.count))"
+        case let .activateApp(bundleID):
+            return "activateApp(\(bundleID))"
         case let .keyTap(keyCode, modifiers, _):
             return "keyTap(\(keyCode), mods=\(modifiers.rawValue))"
         case let .keyState(keyCode, _, isDown):

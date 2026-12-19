@@ -1,0 +1,235 @@
+import Foundation
+import Observation
+import PadProtocol
+
+@MainActor @Observable
+public final class PadCodexBrowser {
+    public private(set) var threads: [PadCodexThread] = []
+    public private(set) var current: PadCodexThread?
+    // Preserve the last confirmed navigation position when the window exposes no title.
+    public var position: PadCodexThread? { current ?? recent.first }
+    public private(set) var loadingProject = false
+    private var snapshots: [UUID: [PadCodexThread]] = [:]
+    private var projectRequest: UUID?
+    private var projectID: UUID?
+    private var projectRows: [PadCodexThread] = []
+    private var failedProject: UUID?
+    @ObservationIgnored private var projectTimeout: Task<Void, Never>?
+    public private(set) var recent: [PadCodexThread] = []
+    public private(set) var hasMore = false
+    public private(set) var loading = false
+    public private(set) var opening: UUID?
+    public private(set) var error: String?
+    public private(set) var lastOpenRequest: UUID?
+    public var previous: PadCodexThread? { recent.count == 2 ? recent[1] : nil }
+    private var selectionRequest: UUID?
+    private var selectionDeadline = ContinuousClock.now
+    private var suppressOldSelectionUntil = ContinuousClock.now
+    private var request: UUID?
+    private var target: PadCodexThread?
+    private var appending = false
+    @ObservationIgnored private var timeout: Task<Void, Never>?
+
+    func beginSelection() -> UUID? {
+        guard opening == nil, ContinuousClock.now >= suppressOldSelectionUntil else { return nil }
+        if selectionRequest != nil {
+            guard ContinuousClock.now >= selectionDeadline else { return nil }
+            clearSelection()
+        }
+        selectionDeadline = .now + .seconds(4)
+        let token = UUID()
+        selectionRequest = token
+        return token
+    }
+
+    func clearSelection() {
+        selectionRequest = nil
+        current = nil
+    }
+
+    func selected(_ token: UUID, thread: PadCodexThread?) {
+        guard token == selectionRequest, opening == nil else { return }
+        selectionRequest = nil
+        guard thread != current else { return }
+        current = thread
+        if let thread { remember(thread) }
+    }
+
+    private func remember(_ thread: PadCodexThread) {
+        recent = [thread] + recent.filter { $0.id != thread.id }.prefix(1)
+    }
+
+    public var displayedThreads: [PadCodexThread] {
+        var rows = threads.filter { snapshots[$0.projectID] == nil }
+        for snapshot in snapshots.values { rows.append(contentsOf: snapshot) }
+        if let position, !rows.contains(where: { $0.id == position.id }) { rows.append(position) }
+        return rows
+    }
+
+    public var projectThreads: [PadCodexThread] {
+        guard let position else { return [] }
+        if let snapshot = snapshots[position.projectID], snapshot.contains(where: { $0.id == position.id }) {
+            return snapshot
+        }
+        return displayedThreads.filter { $0.projectID == position.projectID }.sorted(by: PadCodexProject.precedes)
+    }
+
+    public func neighbor(_ direction: Direction) -> PadCodexThread? {
+        guard let position, !loadingProject else { return nil }
+        let rows = projectThreads
+        guard let index = rows.firstIndex(where: { $0.id == position.id }) else { return nil }
+        let destination = index + direction.rawValue
+        return rows.indices.contains(destination) ? rows[destination] : nil
+    }
+
+    public enum Direction: Int { case up = -1, down = 1 }
+
+    func beginProject(refresh: Bool = false) -> PadCommand? {
+        guard let anchor = position, !loadingProject else { return nil }
+        let project = anchor.projectID
+        if !refresh {
+            guard failedProject != project, snapshots[project]?.contains(where: { $0.id == anchor.id }) != true else { return nil }
+        }
+        failedProject = nil
+        projectID = project
+        projectRows = []
+        loadingProject = true
+        return projectPage(project, more: false)
+    }
+
+    private func projectPage(_ project: UUID, more: Bool) -> PadCommand {
+        let token = UUID()
+        projectRequest = token
+        projectTimeout?.cancel()
+        projectTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled, self?.projectRequest == token else { return }
+            self?.endProject("项目会话加载超时，请刷新。")
+        }
+        return .codexList(request: token, more: more, project: project)
+    }
+
+    func isProjectRequest(_ id: UUID) -> Bool { projectRequest == id }
+
+    func receiveProject(_ id: UUID, page: [PadCodexThread], more: Bool, error: String?) -> PadCommand? {
+        guard projectRequest == id, let project = projectID else { return nil }
+        guard error == nil else { endProject(error); return nil }
+        var seen = Set(projectRows.map(\.id))
+        projectRows.append(contentsOf: page.filter { $0.projectID == project && seen.insert($0.id).inserted })
+        if more && position?.projectID == project { return projectPage(project, more: true) }
+        if !more {
+            snapshots[project] = projectRows.sorted(by: PadCodexProject.precedes)
+            if let position, position.projectID == project, !seen.contains(position.id) {
+                failedProject = project
+            }
+        }
+        endProject(nil)
+        return beginProject()
+    }
+
+    func endProject(_ message: String?) {
+        if let message { failedProject = projectID; error = message }
+        projectTimeout?.cancel()
+        projectTimeout = nil
+        loadingProject = false
+        projectID = nil
+        projectRequest = nil
+        projectRows = []
+    }
+
+    func begin(more: Bool = false, target: PadCodexThread? = nil) -> UUID? {
+        guard request == nil, !more || hasMore else { return nil }
+        let id = UUID()
+        request = id
+        if target != nil { selectionRequest = nil }
+        self.target = target
+        opening = target?.id
+        loading = target == nil
+        appending = more
+        error = nil
+        timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled, self?.request == id else { return }
+            self?.finish("Mac 响应超时，请刷新重试。")
+        }
+        return id
+    }
+
+    func receive(_ id: UUID, threads page: [PadCodexThread], more: Bool, error: String?) {
+        guard id == request, loading else { return }
+        if error == nil {
+            var combined = appending ? threads : []
+            var seen = Set(combined.map(\.id))
+            combined.append(contentsOf: page.filter { seen.insert($0.id).inserted })
+            threads = combined
+            hasMore = more
+            let byID = Dictionary(uniqueKeysWithValues: combined.map { ($0.id, $0) })
+            recent = recent.map { byID[$0.id] ?? $0 }
+        }
+        finish(error)
+    }
+
+    func opened(_ id: UUID, error: String?) {
+        guard id == request, let target else { return }
+        if error == nil {
+            // Launch Services acknowledges dispatch before the desktop finishes navigating.
+            current = nil
+            suppressOldSelectionUntil = .now + .milliseconds(950)
+            remember(target)
+            lastOpenRequest = id
+        }
+        finish(error)
+    }
+
+    func finish(_ message: String?) {
+        timeout?.cancel()
+        timeout = nil
+        request = nil
+        target = nil
+        opening = nil
+        loading = false
+        error = message
+    }
+
+    func reset() {
+        finish(nil)
+        endProject(nil)
+        snapshots = [:]
+        failedProject = nil
+        clearSelection()
+        suppressOldSelectionUntil = .now
+        threads = []
+        recent = []
+        hasMore = false
+        lastOpenRequest = nil
+    }
+}
+
+public struct PadCodexProject: Identifiable, Sendable {
+    public let id: UUID
+    public let name: String
+    public let threads: [PadCodexThread]
+
+    static func precedes(_ lhs: PadCodexThread, _ rhs: PadCodexThread) -> Bool {
+        if lhs.updatedAt == rhs.updatedAt { return lhs.id.uuidString < rhs.id.uuidString }
+        return lhs.updatedAt > rhs.updatedAt
+    }
+
+    public static func groups(_ threads: [PadCodexThread], matching text: String, currentID: UUID? = nil) -> [Self] {
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rows = threads.filter {
+            query.isEmpty || $0.project.localizedCaseInsensitiveContains(query)
+                || $0.title.localizedCaseInsensitiveContains(query)
+        }
+        return Dictionary(grouping: rows, by: \.projectID).compactMap { id, group -> Self? in
+            let sorted = group.sorted(by: precedes)
+            guard let first = sorted.first else { return nil }
+            return Self(id: id, name: first.project, threads: sorted)
+        }.sorted {
+            let lhsCurrent = $0.threads.contains { $0.id == currentID }
+            let rhsCurrent = $1.threads.contains { $0.id == currentID }
+            if lhsCurrent != rhsCurrent { return lhsCurrent }
+            return precedes($0.threads[0], $1.threads[0])
+        }
+    }
+}

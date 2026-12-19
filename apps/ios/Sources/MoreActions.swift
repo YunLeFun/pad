@@ -3,7 +3,7 @@ import PadProtocol
 import SwiftUI
 
 /// Layout identity is separate from the command, which may depend on the foreground app.
-private struct QuickAction: Identifiable {
+struct QuickAction: Identifiable {
     let id: String
     let button: PadDeckButton
     let tint: Color
@@ -44,6 +44,9 @@ private struct QuickAction: Identifiable {
             Self(PadDeckProfile.closeTab, tint: .red, supported: PadDeckProfile.isSupported(PadDeckProfile.closeTab, extendedKeys: extended)),
             chord("spotlight", "聚焦搜索", "sparkle.magnifyingglass", .pink, .space)
         ]
+        if frontmostBundleID?.lowercased() == PadAppProfile.codexBundleID {
+            items.append(Self(PadStripItem.focusButton, tint: .blue))
+        }
         if let alternate = deck.first(where: { $0.id == (terminal ? "escape" : "interrupt") }) {
             items.append(Self(alternate, tint: terminal ? .gray : .red, slot: "context-key"))
         }
@@ -52,6 +55,21 @@ private struct QuickAction: Identifiable {
                  tint: .purple, sensitive: true, extended: extended)
         }
         return items
+    }
+
+    static func mainPanel(deck: [PadDeckButton], terminal: Bool, extended: Bool,
+                          bundle: String?, shortcuts: [PadShortcut]) -> [Self] {
+        let primary = PadMainPanel.defaults.compactMap { slot -> Self? in
+            let id = switch slot {
+            case "escape" where terminal: "interrupt"
+            case "undo-voice" where terminal: "clear-line"
+            default: slot
+            }
+            guard let button = deck.first(where: { $0.id == id }) else { return nil }
+            return Self(button, tint: slot == "voice-f6" ? .green : .blue, slot: slot)
+        }
+        return primary + catalog(deck: deck, terminal: terminal, extended: extended,
+                                 frontmostBundleID: bundle, shortcuts: shortcuts)
     }
 
     private init(shortcut: PadShortcut, id: String, symbol: String, tint: Color,
@@ -137,6 +155,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
     let extendedKeys: Bool
     var frontmostAppName: String? = nil
     var frontmostBundleID: String? = nil
+    @Binding var mainPanel: PadMainPanel
     @Binding var saved: PadActionLayout
     @Binding var shortcuts: [PadShortcut]
     @Binding var tools: PadActionLayout
@@ -158,7 +177,8 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                                           frontmostBundleID: frontmostBundleID, shortcuts: shortcuts)
         let ids = actions.map(\.id)
         let activeIDs = Set(ids)
-        let knownIDs = activeIDs.union(shortcuts.filter(\.isValid).map { "custom-\($0.id.uuidString)" })
+        let knownIDs = activeIDs.union([PadStripItem.focusButton.id])
+            .union(shortcuts.filter(\.isValid).map { "custom-\($0.id.uuidString)" })
         let byID = Dictionary(actions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let layout = saved.resolved(available: ids)
         NavigationStack {
@@ -223,10 +243,28 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                     ContentUnavailableView("快捷操作已隐藏", systemImage: "eye.slash",
                                            description: Text("点左上角「编辑」重新显示。"))
                 } else {
+                    Text("长按快捷操作可固定到主面板")
+                        .font(.footnote).foregroundStyle(.secondary)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 200 : 100),
                                                 spacing: 10)], spacing: 10) {
                         ForEach(actions) { item in
+                            let pinned = mainPanel.order.contains(item.id)
                             tile(item)
+                                .overlay(alignment: .topTrailing) {
+                                    if pinned {
+                                        Image(systemName: "pin.fill")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                            .padding(8).allowsHitTesting(false)
+                                    }
+                                }
+                                .contextMenu {
+                                    Button(pinned ? "从主面板移除" : "固定到主面板",
+                                           systemImage: pinned ? "pin.slash" : "pin") {
+                                        mainPanel.toggle(item.id)
+                                        HapticEngine.shared.play(.caretTick)
+                                    }
+                                    .accessibilityIdentifier("yunpad.pin.\(item.id)")
+                                }
                         }
                     }
                     if !connected {

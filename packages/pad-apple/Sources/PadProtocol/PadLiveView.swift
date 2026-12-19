@@ -3,6 +3,8 @@ import Foundation
 /// Shared bounds for on-demand live view negotiation, encoding, and framing.
 public enum PadLiveViewLimits {
     public static let maxTargets = 48
+    // Leave room for base64 expansion and window metadata in the control frame.
+    public static let maxTargetIconBytes = 10 * 1024
     public static let minDimension = 320
     public static let maxDimension = 1920
     public static let minFPS = 5
@@ -105,6 +107,7 @@ public struct PadLiveViewTargetItem: Identifiable, Codable, Equatable, Hashable,
     public let displayID: UInt32?
     public let isFrontmost: Bool
     public let isMinimized: Bool
+    public var iconPNG: Data?
 
     public init(
         id: String,

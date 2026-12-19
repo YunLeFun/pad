@@ -25,6 +25,23 @@ extension View {
         }
     }
 
+    func relayButton(prominent: Bool = false) -> some View {
+        controlSize(.mini)
+            .padButtonStyle(prominent: prominent)
+            .buttonBorderShape(.circle)
+            .frame(minWidth: 44, minHeight: 44)
+    }
+
+    @ViewBuilder
+    func relayField() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        if #available(iOS 26.0, *) {
+            glassEffect(.regular, in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+        }
+    }
+
     @ViewBuilder
     func deckShape() -> some View {
         if #available(iOS 26.0, *) {

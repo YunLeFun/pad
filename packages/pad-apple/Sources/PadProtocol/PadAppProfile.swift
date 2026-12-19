@@ -81,13 +81,35 @@ public struct PadAppProfile: Identifiable, Equatable, Sendable {
         stripShortcuts: [prevTab, nextTab]
     )
 
+    public static let codexBundleID = "com.openai.codex"
+
+    /// Create fresh identities so saved presets can be edited independently.
+    public static var codexChatPresets: [PadShortcut] {
+        let numbers: [PadKeyCode] = [.one, .two, .three, .four, .five, .six, .seven, .eight, .nine]
+        return numbers.enumerated().map { index, key in
+            PadShortcut(title: "会话 \(index + 1)", key: key, modifiers: .command,
+                        appBundleID: codexBundleID, appName: "Codex")
+        }
+    }
+
+    public static var codexRecentPresets: [PadShortcut] {
+        codexChatPresets.prefix(6).enumerated().map { index, preset in
+            PadShortcut(title: "最近 \(index + 1)", key: preset.key, modifiers: [.option, .command],
+                        appBundleID: codexBundleID, appName: "Codex")
+        }
+    }
+
     public static let codex = PadAppProfile(
         kind: .codex,
         statusHint: nil,
         stripShortcuts: [
-            PadStripShortcut(id: "prev-chat", title: "上一会话", key: .tab, modifiers: [.control, .shift]),
-            PadStripShortcut(id: "next-chat", title: "下一会话", key: .tab, modifiers: .control),
+            PadStripShortcut(id: "prev-chat", title: "上一标签", key: .tab, modifiers: [.control, .shift]),
+            PadStripShortcut(id: "next-chat", title: "下一标签", key: .tab, modifiers: .control),
             PadStripShortcut(id: "new-chat", title: "新建会话", key: .n, modifiers: .command),
+            PadStripShortcut(id: "recent-chat", title: "最近会话", key: .two, modifiers: [.command, .option]),
+            PadStripShortcut(id: "history-back", title: "后退", key: .leftBracket, modifiers: .command),
+            PadStripShortcut(id: "history-forward", title: "前进", key: .rightBracket, modifiers: .command),
+            PadStripShortcut(id: "attention-chat", title: "待处理会话", key: .a, modifiers: [.command, .option]),
             PadStripShortcut(id: "search-chat", title: "搜索会话", key: .k, modifiers: .command),
         ]
     )
@@ -112,7 +134,7 @@ public struct PadAppProfile: Identifiable, Equatable, Sendable {
         if normalizedBundleID == "com.google.antigravity" || normalizedBundleID.hasPrefix("com.google.antigravity.") {
             return .antigravity
         }
-        if normalizedBundleID == "com.openai.codex" {
+        if normalizedBundleID == codexBundleID {
             return .codex
         }
         if PadDeckProfile.isTerminalApp(name: name, bundleIdentifier: bundleIdentifier) {

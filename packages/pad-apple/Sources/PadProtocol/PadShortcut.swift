@@ -61,12 +61,12 @@ public struct PadShortcut: Codable, Identifiable, Equatable, Sendable {
     public static let keys: [PadKeyCode] = [
         .a, .b, .c, .d, .e, .f, .g, .h, .i, .j, .k, .l, .m, .n, .o, .p, .q, .r, .s, .t, .u, .v, .w, .x, .y, .z,
         .zero, .one, .two, .three, .four, .five, .six, .seven, .eight, .nine,
-        .tab, .returnKey, .space, .escape, .leftArrow, .rightArrow, .upArrow, .downArrow, .minus, .equal, .f5, .f6
+        .tab, .returnKey, .space, .escape, .leftArrow, .rightArrow, .upArrow, .downArrow, .minus, .equal, .f5, .f6, .leftBracket, .rightBracket
     ]
 
     public static let legends = Dictionary(uniqueKeysWithValues: zip(keys,
         "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".map(String.init) +
-        ["Tab", "↩", "␣", "Esc", "←", "→", "↑", "↓", "−", "=", "F5", "F6"]))
+        ["Tab", "↩", "␣", "Esc", "←", "→", "↑", "↓", "−", "=", "F5", "F6", "[", "]"]))
 
     public var legend: String {
         (modifiers.contains(.control) ? "⌃" : "") + (modifiers.contains(.option) ? "⌥" : "")

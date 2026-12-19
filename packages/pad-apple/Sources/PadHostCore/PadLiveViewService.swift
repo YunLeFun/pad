@@ -293,6 +293,7 @@ public struct MacLiveViewProvider: PadLiveViewProviding {
 
         var items: [PadLiveViewTargetItem] = []
         var windowCandidates: [PadLiveViewTargetItem] = []
+        var owners: [UInt32: pid_t] = [:]
 
         for window in content.windows {
             guard window.windowLayer == 0 else { continue }
@@ -316,6 +317,7 @@ public struct MacLiveViewProvider: PadLiveViewProviding {
             let isFrontmost = (bundleID != nil && bundleID == frontmostBundleID)
             let isMinimized = !window.isOnScreen
             let target = PadLiveViewTarget.window(windowID: window.windowID, bundleID: bundleID)
+            owners[window.windowID] = app?.processID
             windowCandidates.append(
                 PadLiveViewTargetItem(
                     id: "win:\(window.windowID)",
@@ -347,7 +349,22 @@ public struct MacLiveViewProvider: PadLiveViewProviding {
         }
 
         let maxWindowCount = max(0, PadLiveViewLimits.maxTargets - sortedDisplays.count)
-        items.append(contentsOf: windowCandidates.prefix(maxWindowCount))
+        let windows = windowCandidates.prefix(maxWindowCount)
+        let icons = await MainActor.run { [owners] in
+            var thumbnails: [pid_t: Data] = [:]
+            let processes = Set(windows.compactMap { $0.windowID.flatMap { owners[$0] } })
+            for pid in processes {
+                guard let icon = NSRunningApplication(processIdentifier: pid)?.icon,
+                      let png = PadLANServer.thumbnail(icon),
+                      png.count <= PadLiveViewLimits.maxTargetIconBytes else { continue }
+                thumbnails[pid] = png
+            }
+            return thumbnails
+        }
+        for var window in windows {
+            window.iconPNG = window.windowID.flatMap { owners[$0] }.flatMap { icons[$0] }
+            items.append(window)
+        }
 
         for display in sortedDisplays {
             let name = displayNames[display.displayID] ?? (display.displayID == mainDisplayID ? "主显示器" : "显示器 \(display.displayID)")

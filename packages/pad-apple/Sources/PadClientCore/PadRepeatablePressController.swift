@@ -11,7 +11,7 @@ public final class PadRepeatablePressController {
     private let initialDelay: Duration
     private let repeatInterval: Duration
     private var repeatTask: Task<Void, Never>?
-    private var isRepeatActive = false
+    private var hasFired = false
 
     public init(
         initialDelay: Duration = .milliseconds(380),
@@ -24,6 +24,7 @@ public final class PadRepeatablePressController {
     public func pressBegan(
         sessionID: UUID? = nil,
         inBounds: Bool,
+        firesOnPress: Bool = false,
         action: @escaping @MainActor (UUID?) -> Void
     ) {
         guard !isPressed else { return }
@@ -33,9 +34,13 @@ public final class PadRepeatablePressController {
         }
         isPressed = true
         didCancelCurrentPress = false
-        isRepeatActive = false
+        hasFired = firesOnPress
         originatingSessionID = sessionID
         repeatTask?.cancel()
+        if firesOnPress {
+            action(sessionID)
+            guard isPressed, originatingSessionID == sessionID else { return }
+        }
         repeatTask = Task { @MainActor [weak self, initialDelay, repeatInterval, sessionID] in
             do {
                 try await Task.sleep(for: initialDelay)
@@ -49,7 +54,7 @@ public final class PadRepeatablePressController {
                   !Task.isCancelled else {
                 return
             }
-            self.isRepeatActive = true
+            self.hasFired = true
             while self.isPressed,
                   !self.didCancelCurrentPress,
                   self.originatingSessionID == sessionID,
@@ -72,7 +77,7 @@ public final class PadRepeatablePressController {
 
     public func pressEnded(inBounds: Bool, action: @escaping @MainActor (UUID?) -> Void) {
         let boundSessionID = originatingSessionID
-        let shouldTap = isPressed && !didCancelCurrentPress && !isRepeatActive && inBounds
+        let shouldTap = isPressed && !didCancelCurrentPress && !hasFired && inBounds
         reset()
         if shouldTap {
             action(boundSessionID)
@@ -94,7 +99,7 @@ public final class PadRepeatablePressController {
         repeatTask?.cancel()
         repeatTask = nil
         isPressed = false
-        isRepeatActive = false
+        hasFired = false
         originatingSessionID = nil
     }
 }

@@ -266,7 +266,18 @@ public final class PadLANClient {
     }
 
     public private(set) var voiceInputActive = false
+    public private(set) var supportsComposerFocus = false
+    public private(set) var composerFocusFailed = false
+    public private(set) var supportsBracketKeys = false
     public private(set) var supportsLiveView = false
+    public private(set) var supportsAppSwitcher = false
+    public private(set) var supportsFocusNavigation = false
+    public private(set) var focusNavState: PadFocusNavState = .inactive
+    public let codexBrowser = PadCodexBrowser()
+    public private(set) var supportsCodexSelection = false
+    public private(set) var supportsCodexThreads = false
+    public private(set) var runningApps: [PadRunningApp] = []
+    public private(set) var isLoadingRunningApps = false
     public private(set) var liveViewState: PadLiveViewClientState = .idle
     public private(set) var liveViewTargets: [PadLiveViewTargetItem] = []
     public private(set) var liveViewTargetsError: String?
@@ -358,6 +369,7 @@ public final class PadLANClient {
     @ObservationIgnored private var liveViewReceiver: (any PadLiveViewReceiving)?
     @ObservationIgnored private var pendingLiveViewStartRequestID: String?
     @ObservationIgnored private var pendingLiveViewTargetsRequestID: String?
+    @ObservationIgnored private var pendingRunningAppsRequestID: String?
     @ObservationIgnored private var lastLiveViewMetadata: PadLiveViewMetadata?
     @ObservationIgnored private let liveViewReceiverFactory: LiveViewReceiverFactory
 
@@ -590,11 +602,74 @@ public final class PadLANClient {
         terminateConnection(reason: .userInitiated, expectedSessionID: activeSessionID)
     }
 
+    public func observeCodexSelection(session: UUID) async {
+        guard session == activeSessionID else { return }
+        defer { if session == activeSessionID { codexBrowser.clearSelection() } }
+        while !Task.isCancelled, session == activeSessionID, isConnected, supportsCodexSelection,
+              hostFrontmostBundleID == PadAppProfile.codexBundleID, pendingApprovalRequest == nil {
+            if let token = codexBrowser.beginSelection() {
+                _ = sendRaw(.codexSelectionRequest(request: token), sessionID: session)
+            }
+            do { try await Task.sleep(for: .milliseconds(1250)) } catch { break }
+        }
+    }
+
+    private func sendProjectPage(_ command: PadCommand?, session: UUID) {
+        guard let command else { return }
+        if !sendRaw(command, sessionID: session) {
+            codexBrowser.endProject("无法加载项目会话，请检查连接。")
+        }
+    }
+
+    private func loadCurrentProject(session: UUID, refresh: Bool = false) {
+        guard supportsCodexSelection, isConnected, activeSessionID == session,
+              hostFrontmostBundleID == PadAppProfile.codexBundleID,
+              pendingApprovalRequest == nil else { return }
+        sendProjectPage(codexBrowser.beginProject(refresh: refresh), session: session)
+    }
+
+    public func requestCodexThreads(session: UUID, more: Bool = false) {
+        guard session == activeSessionID, supportsCodexThreads, isConnected,
+              pendingApprovalRequest == nil, let id = codexBrowser.begin(more: more) else { return }
+        if !more { loadCurrentProject(session: session, refresh: true) }
+        if !sendRaw(.codexList(request: id, more: more), sessionID: session) {
+            codexBrowser.finish("无法加载会话，请检查连接。")
+        }
+    }
+
+    public func openCodexThread(_ thread: PadCodexThread, session: UUID) {
+        guard session == activeSessionID, supportsCodexThreads, isConnected,
+              pendingApprovalRequest == nil, let id = codexBrowser.begin(target: thread) else { return }
+        if !sendRaw(.codexOpen(request: id, thread: thread.id), sessionID: session) {
+            codexBrowser.finish("无法打开会话，请检查连接。")
+        }
+    }
+
+    /// Reject stale selections if the session or foreground application changed.
+    public func sendCodexNavigation(_ shortcut: PadShortcut, sessionID: UUID) -> Bool {
+        guard activeSessionID == sessionID, pendingApprovalRequest == nil,
+              PadAppProfile.resolve(frontmostAppName: hostFrontmostApp,
+                                    bundleIdentifier: hostFrontmostBundleID).kind == .codex,
+              let command = shortcut.command(extendedKeys: supportsExtendedKeys) else { return false }
+        return send(command)
+    }
+
+    public func supportsKeyCode(in command: PadCommand) -> Bool {
+        switch command {
+        case .focusCodexComposer: return supportsComposerFocus
+        case let .keyTap(key, _, _), let .keyState(key, _, _), let .modifierTap(key):
+            return supportsBracketKeys || (key != .leftBracket && key != .rightBracket)
+        default: return true
+        }
+    }
+
     @discardableResult
     public func send(_ command: PadCommand) -> Bool {
+        guard supportsKeyCode(in: command) else { return false }
         guard isConnected, let sessionID = activeSessionID else {
             return false
         }
+        if command == .focusCodexComposer { composerFocusFailed = false }
         if motionSender?.send(command) == true { return true }
         if case let .pointerDelta(dx, dy) = command {
             guard dx.isFinite, dy.isFinite else { return false }
@@ -853,6 +928,31 @@ public final class PadLANClient {
         _ = sendRaw(.liveViewActivateTarget(streamID: streamID), sessionID: sessionID)
     }
 
+    // MARK: - App Switcher
+
+    @discardableResult
+    public func requestRunningApps() -> Bool {
+        guard isConnected, let sessionID = activeSessionID, supportsAppSwitcher else { return false }
+        let requestID = UUID().uuidString
+        pendingRunningAppsRequestID = requestID
+        isLoadingRunningApps = true
+        guard sendRaw(.runningAppsRequest(requestID: requestID), sessionID: sessionID) else {
+            pendingRunningAppsRequestID = nil
+            isLoadingRunningApps = false
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    public func activateApp(bundleIdentifier: String) -> Bool {
+        let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, isConnected, let sessionID = activeSessionID, supportsAppSwitcher else {
+            return false
+        }
+        return sendRaw(.activateApp(bundleIdentifier: trimmed), sessionID: sessionID)
+    }
+
     private func teardownLiveViewLocal(resetTargets: Bool) {
         pendingLiveViewStartRequestID = nil
         liveViewReceiver?.stop()
@@ -990,7 +1090,19 @@ public final class PadLANClient {
         supportsPhoneMicrophone = false
         stopPhoneMicrophone()
         voiceInputActive = false
+        supportsComposerFocus = false
+        composerFocusFailed = false
+        supportsBracketKeys = false
         supportsLiveView = false
+        supportsAppSwitcher = false
+        supportsFocusNavigation = false
+        focusNavState = .inactive
+        supportsCodexThreads = false
+        supportsCodexSelection = false
+        codexBrowser.reset()
+        runningApps = []
+        isLoadingRunningApps = false
+        pendingRunningAppsRequestID = nil
         teardownLiveViewLocal(resetTargets: true)
         hostAppIcon = nil
         hostFrontmostApp = nil
@@ -1168,17 +1280,57 @@ public final class PadLANClient {
                     expectedSessionID: sessionID
                 )
             }
-        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView, voiceInputActive, phoneMicrophone):
+        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, voiceInputActive, appSwitcher, codexThreads, phoneMicrophone, codexSelection, focusNavigation):
             supportsPhoneMicrophone = phoneMicrophone == true
-            self.voiceInputActive = voiceInputActive == true
             supportsImagePaste = imagePaste == true
             supportsExtendedKeys = extendedKeys == true
             supportsMediaKeys = mediaKeys == true
             supportsScreenCapture = screenCapture == true
+            self.voiceInputActive = voiceInputActive == true
+            supportsComposerFocus = composerFocus == true
+            supportsBracketKeys = bracketKeys == true
             supportsLiveView = liveView == true
+            supportsAppSwitcher = appSwitcher == true
+            supportsFocusNavigation = focusNavigation == true
+            if !supportsFocusNavigation {
+                focusNavState = .inactive
+            }
+            supportsCodexThreads = codexThreads == true
+            supportsCodexSelection = codexSelection == true
+            if bundleIdentifier != PadAppProfile.codexBundleID || !supportsCodexSelection {
+                codexBrowser.clearSelection()
+            }
             hostAppIcon = icon.flatMap { $0.count <= 16_384 ? $0 : nil }
             hostFrontmostApp = appName
             hostFrontmostBundleID = bundleIdentifier
+        case let .codexSelection(request, thread):
+            codexBrowser.selected(request, thread: thread)
+            if thread != nil { loadCurrentProject(session: sessionID) }
+        case let .codexPage(id, threads, more, message):
+            if codexBrowser.isProjectRequest(id) {
+                let next = codexBrowser.receiveProject(id, page: threads, more: more, error: message)
+                sendProjectPage(next, session: sessionID)
+            } else {
+                codexBrowser.receive(id, threads: threads, more: more, error: message)
+            }
+        case let .codexOpened(id, message):
+            codexBrowser.opened(id, error: message)
+            if message == nil { loadCurrentProject(session: sessionID) }
+        case let .runningAppsResponse(requestID, apps):
+            guard let expected = pendingRunningAppsRequestID, expected == requestID else {
+                return
+            }
+            pendingRunningAppsRequestID = nil
+            isLoadingRunningApps = false
+            runningApps = apps.map { app in
+                PadRunningApp(
+                    bundleIdentifier: app.bundleIdentifier,
+                    name: app.name,
+                    isFrontmost: app.isFrontmost,
+                    isHidden: app.isHidden,
+                    iconPNG: app.iconPNG.flatMap { $0.count <= 16_384 ? $0 : nil }
+                )
+            }
         case let .liveViewTargetsResponse(requestID, targets):
             guard let expected = pendingLiveViewTargetsRequestID, expected == requestID else {
                 return
@@ -1330,6 +1482,10 @@ public final class PadLANClient {
                     exportedImage: exportedImage
                 )
             )
+        case .composerFocusFailed:
+            composerFocusFailed = true
+        case let .focusNavState(state):
+            focusNavState = state
         case let .pasteResult(requestID, ok, message):
             finishPendingPaste(requestID: requestID, sessionID: sessionID, ok: ok, message: message)
         case let .approvalRequest(requestID, title, detail, requireBiometric):
@@ -1509,6 +1665,39 @@ public final class PadLANClient {
         cancelScheduledReconnect()
         lastAutoReconnectAttempt = currentTime
         connect(to: match)
+    }
+
+    // MARK: - On-Demand Focus Navigation
+
+    public func startFocusNavigation() {
+        guard isConnected, supportsFocusNavigation else { return }
+        _ = send(.focusNavStart)
+    }
+
+    public func stopFocusNavigation() {
+        focusNavState = .inactive
+        guard isConnected, supportsFocusNavigation else { return }
+        _ = send(.focusNavStop)
+    }
+
+    public func refreshFocusNavigation() {
+        guard isConnected, supportsFocusNavigation else { return }
+        _ = send(.focusNavRefresh)
+    }
+
+    public func moveFocus(_ direction: PadFocusDirection) {
+        guard isConnected, supportsFocusNavigation else { return }
+        _ = send(.focusNavMove(direction: direction))
+    }
+
+    public func jumpFocusToInput() {
+        guard isConnected, supportsFocusNavigation else { return }
+        _ = send(.focusNavJumpToInput)
+    }
+
+    public func activateFocusedElement() {
+        guard isConnected, supportsFocusNavigation else { return }
+        _ = send(.focusNavActivate)
     }
 
     #if DEBUG

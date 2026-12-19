@@ -75,6 +75,7 @@ public final class PadLANServer {
     public private(set) var pendingApprovalRequestID: String?
     public private(set) var isLiveViewActive = false
     public private(set) var liveViewTargetTitle: String?
+    public private(set) var isFocusNavActive = false
     public private(set) var trustedDevices: [PadTrustedDevice] = []
     public private(set) var pendingDevice: PadPendingDevice? {
         didSet {
@@ -101,6 +102,14 @@ public final class PadLANServer {
         var motion = PadMotionSnapshot(epoch: 0)
         var earlyMotion: PadMotionSnapshot?
         var authState: SessionAuthState = .awaitingHello
+        var codexCatalog = CodexThreads.Catalog()
+        var readingSelection = false
+        var nextSelectionRead = ContinuousClock.now
+        var lastLookup: CodexSelection?
+        var nextLookup = ContinuousClock.now
+        var listingThreads = false
+        var listingProject = false
+        var openingThread = false
 
         init(id: UUID, transport: any PadHostSessionTransport) {
             self.id = id
@@ -111,6 +120,7 @@ public final class PadLANServer {
     @ObservationIgnored private let executor: any PadCommandExecutor
     @ObservationIgnored private let screenCaptureProvider: any PadScreenCaptureProviding
     @ObservationIgnored private let liveViewProvider: any PadLiveViewProviding
+    @ObservationIgnored private let focusNavProvider: any PadFocusNavigationProviding
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let hostNameProvider: @Sendable () -> String
     @ObservationIgnored private let commandScheduler: @Sendable (@escaping @Sendable () -> Void) -> Void
@@ -149,6 +159,7 @@ public final class PadLANServer {
     @ObservationIgnored private var sessionTransports: [UUID: any PadHostSessionTransport] = [:]
     @ObservationIgnored private var activeCapture: ActiveCapture?
     @ObservationIgnored private var activeLiveView: ActiveLiveView?
+    @ObservationIgnored private var focusNavSessionID: UUID?
     @ObservationIgnored private var liveViewGeneration: UInt64 = 0
     @ObservationIgnored private var pendingLiveViewStartTask: Task<Void, Never>?
     @ObservationIgnored private var pendingLiveViewStartSessionID: UUID?
@@ -164,6 +175,7 @@ public final class PadLANServer {
                 motionListener?.stop()
                 motionListener = nil
                 clearActiveLiveView(notifyClient: false)
+                stopFocusNavigation(notifyClient: false)
             }
         }
     }
@@ -172,18 +184,24 @@ public final class PadLANServer {
     @ObservationIgnored private var isMouseButtonHeld = false
     @ObservationIgnored nonisolated(unsafe) private var appObserver: NSObjectProtocol?
     @ObservationIgnored private var frontmostBundleID: String?
+    @ObservationIgnored private var recentAppBundleIDs: [String] = []
+    @ObservationIgnored private var appIconCache: [String: Data] = [:]
+    @ObservationIgnored private let runningAppsProvider: (@MainActor () -> [PadRunningApp])?
 
     public init(
         executor: any PadCommandExecutor = MacCGEventInjector(),
         defaults: UserDefaults = .standard,
         screenCaptureProvider: any PadScreenCaptureProviding = MacScreenCaptureProvider(),
-        liveViewProvider: any PadLiveViewProviding = MacLiveViewProvider()
+        liveViewProvider: any PadLiveViewProviding = MacLiveViewProvider(),
+        focusNavProvider: any PadFocusNavigationProviding = MacFocusNavigationService()
     ) {
         self.executor = executor
         self.screenCaptureProvider = screenCaptureProvider
         self.liveViewProvider = liveViewProvider
+        self.focusNavProvider = focusNavProvider
         self.defaults = defaults
         self.hostNameProvider = { Host.current().localizedName ?? "Mac" }
+        self.runningAppsProvider = nil
         let queue = self.executorQueue
         self.commandScheduler = { work in queue.async(execute: work) }
         self.trustedDevices = Self.loadTrustedDevices(from: defaults)
@@ -198,13 +216,17 @@ public final class PadLANServer {
         observeWorkspace: Bool,
         commandScheduler: (@Sendable (@escaping @Sendable () -> Void) -> Void)? = nil,
         screenCaptureProvider: any PadScreenCaptureProviding = MacScreenCaptureProvider(),
-        liveViewProvider: any PadLiveViewProviding = MacLiveViewProvider()
+        liveViewProvider: any PadLiveViewProviding = MacLiveViewProvider(),
+        focusNavProvider: any PadFocusNavigationProviding = MacFocusNavigationService(),
+        runningAppsProvider: (@MainActor () -> [PadRunningApp])? = nil
     ) {
         self.executor = executor
         self.screenCaptureProvider = screenCaptureProvider
         self.liveViewProvider = liveViewProvider
+        self.focusNavProvider = focusNavProvider
         self.defaults = defaults
         self.hostNameProvider = hostNameProvider
+        self.runningAppsProvider = runningAppsProvider
         let queue = self.executorQueue
         self.commandScheduler = commandScheduler ?? { work in queue.async(execute: work) }
         self.trustedDevices = Self.loadTrustedDevices(from: defaults)
@@ -270,6 +292,7 @@ public final class PadLANServer {
         let cancelled = failPendingApproval(statusMessage: "服务已停止，验证已取消", notifyClient: false)
         clearActiveCapture()
         clearActiveLiveView(notifyClient: false)
+        stopFocusNavigation(notifyClient: false)
         heldButtonLeaseTask?.cancel()
         heldButtonLeaseTask = nil
         isMouseButtonHeld = false
@@ -720,6 +743,89 @@ public final class PadLANServer {
         }
     }
 
+    private func readSelection(_ request: UUID, session: ClientSession) {
+        guard !session.readingSelection, !session.openingThread,
+              frontmostBundleID == PadAppProfile.codexBundleID,
+              ContinuousClock.now >= session.nextSelectionRead else { return }
+        session.nextSelectionRead = .now + .milliseconds(650)
+        session.readingSelection = true
+        Task { [weak self, weak session] in
+            let signal = await Task.detached(priority: .utility) { CodexSelection.read() }.value
+            guard let self, let session else { return }
+            defer { session.readingSelection = false }
+            guard self.authorizedSessionID == session.id, self.sessions[session.id] === session,
+                  case .authorized = session.authState, self.frontmostBundleID == PadAppProfile.codexBundleID else { return }
+            if let signal, session.codexCatalog.resolve(signal) == nil, !session.listingThreads,
+               session.lastLookup != signal || ContinuousClock.now >= session.nextLookup {
+                session.lastLookup = signal
+                session.nextLookup = .now + .seconds(30)
+                let page = await Task.detached(priority: .utility) {
+                    let id: UUID? = if case let .id(id) = signal { id } else { nil }
+                    return try? CodexThreads.list(cursor: nil, threadID: id)
+                }.value
+                guard self.authorizedSessionID == session.id, self.sessions[session.id] === session,
+                      case .authorized = session.authState,
+                      self.frontmostBundleID == PadAppProfile.codexBundleID else { return }
+                if let page { session.codexCatalog.indexSelection(page) }
+            }
+            let row = signal.flatMap { session.codexCatalog.resolve($0) }
+            self.send(.codexSelection(request: request, thread: row), to: session)
+        }
+    }
+
+    private func listThreads(request: UUID, more: Bool, project: UUID?, session: ClientSession) {
+        let directory = project.flatMap { session.codexCatalog.directory(for: $0) }
+        let cursor = more ? session.codexCatalog.nextCursor(for: project) : nil
+        let busy = project == nil ? session.listingThreads : session.listingProject
+        guard !busy, project == nil || directory != nil, !more || cursor != nil else {
+            send(.codexPage(request: request, threads: [], hasMore: false,
+                            error: "列表正在更新或已过期，请稍后刷新。"), to: session)
+            return
+        }
+        if project == nil { session.listingThreads = true } else { session.listingProject = true }
+        Task { [weak self, weak session] in
+            let result = await Task.detached(priority: .userInitiated) {
+                try CodexThreads.list(cursor: cursor, directory: directory)
+            }.result
+            guard let self, let session, self.authorizedSessionID == session.id,
+                  self.sessions[session.id] === session, case .authorized = session.authState else { return }
+            if project == nil { session.listingThreads = false } else { session.listingProject = false }
+            switch result {
+            case .success(let page):
+                let threads: [PadCodexThread]
+                if let project {
+                    threads = session.codexCatalog.consumeProject(page, project: project, more: more)
+                } else {
+                    threads = session.codexCatalog.consume(page, more: more)
+                }
+                self.send(.codexPage(request: request, threads: threads,
+                                     hasMore: session.codexCatalog.nextCursor(for: project) != nil, error: nil), to: session)
+            case .failure(let error):
+                let failure = error as? CodexThreads.Failure ?? .unavailable
+                self.send(.codexPage(request: request, threads: [], hasMore: false,
+                                     error: failure.localizedDescription), to: session)
+            }
+        }
+    }
+
+    private func openThread(request: UUID, thread: UUID, session: ClientSession) {
+        guard !session.openingThread, let link = session.codexCatalog.link(for: thread) else {
+            send(.codexOpened(request: request, error: CodexThreads.Failure.invalid.localizedDescription), to: session)
+            return
+        }
+        session.openingThread = true
+        Task { [weak self, weak session] in
+            guard let self, let session, self.authorizedSessionID == session.id,
+                  self.sessions[session.id] === session, case .authorized = session.authState else { return }
+            var message: String?
+            do { try await CodexThreads.open(link) }
+            catch { message = "无法打开会话，请检查 Mac 上的 Codex 桌面版。" }
+            session.openingThread = false
+            guard self.authorizedSessionID == session.id, self.sessions[session.id] === session else { return }
+            self.send(.codexOpened(request: request, error: message), to: session)
+        }
+    }
+
     private var setupRoute: (any MicrophoneRoute)?
     @ObservationIgnored private var setupTimer: Task<Void, Never>?
     public var configuringMicrophone: Bool { setupRoute != nil }
@@ -858,11 +964,55 @@ public final class PadLANServer {
         case let .motionSync(sample):
             guard session.supportsMotion, sample.epoch > 0 else { return }
             applyMotion(sample, on: session)
-        case .motionOffer, .hello, .helloAck, .hostState, .pasteResult,
+        case .motionOffer, .hello, .helloAck, .hostState, .pasteResult, .composerFocusFailed, .focusNavState,
+             .runningAppsResponse, .codexSelection, .codexPage, .codexOpened,
              .approvalRequest, .approvalCancelled,
              .screenCaptureFrame, .screenCaptureError, .screenCaptureCommitResult,
              .liveViewTargetsResponse, .liveViewOffer, .liveViewState, .liveViewError:
             break
+        case .focusNavStart:
+            startFocusNavigation(for: session)
+        case .focusNavStop:
+            if focusNavSessionID == session.id {
+                stopFocusNavigation(notifyClient: false)
+            }
+        case .focusNavRefresh:
+            if focusNavSessionID == session.id {
+                focusNavProvider.refresh()
+            }
+        case let .focusNavMove(direction):
+            if focusNavSessionID == session.id {
+                focusNavProvider.move(direction)
+            }
+        case .focusNavJumpToInput:
+            if focusNavSessionID == session.id {
+                focusNavProvider.jumpToInput()
+            }
+        case .focusNavActivate:
+            if focusNavSessionID == session.id {
+                focusNavProvider.activate()
+            }
+        case let .codexSelectionRequest(request):
+            readSelection(request, session: session)
+        case let .codexList(request, more, project):
+            listThreads(request: request, more: more, project: project, session: session)
+        case let .codexOpen(request, thread):
+            openThread(request: request, thread: thread, session: session)
+        case let .runningAppsRequest(requestID):
+            let rawApps = runningAppsProvider?() ?? collectWorkspaceRunningApps()
+            let apps = Self.prepareRunningApps(
+                rawApps,
+                frontmostBundleID: frontmostBundleID,
+                recentBundleIDs: recentAppBundleIDs
+            )
+            send(.runningAppsResponse(requestID: requestID, apps: apps), to: session)
+        case let .activateApp(bundleIdentifier):
+            let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let executor = self.executor
+            commandScheduler {
+                _ = executor.activateApplication(bundleID: trimmed)
+            }
         case let .liveViewTargetsRequest(requestID):
             handleLiveViewTargetsRequest(requestID: requestID, session: session)
         case let .liveViewStart(requestID, config, requestPermissionPrompt):
@@ -956,6 +1106,17 @@ public final class PadLANServer {
                 renewHeldButtonLease(for: session.id)
             }
             enqueue(command)
+        case .focusCodexComposer:
+            let executor = executor
+            let sessionID = session.id
+            commandScheduler { [weak self] in
+                guard !executor.execute(command).ok else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, let target = self.sessions[sessionID],
+                          case .authorized = target.authState else { return }
+                    self.send(.composerFocusFailed, to: target)
+                }
+            }
         case let .pasteText(requestID, _, _), let .pasteImage(requestID, _, _):
             let executor = executor
             let sessionID = session.id
@@ -1135,16 +1296,170 @@ public final class PadLANServer {
 
     @ObservationIgnored private var frontmostIcon: NSImage?
 
+    static func prepareRunningApps(
+        _ raw: [PadRunningApp],
+        frontmostBundleID: String?,
+        recentBundleIDs: [String],
+        maxApps: Int = 64,
+        maxIconBytesPerApp: Int = 16_384,
+        maxTotalIconBytes: Int = 384 * 1024
+    ) -> [PadRunningApp] {
+        let normalizedFrontmost = frontmostBundleID.flatMap { id -> String? in
+            let key = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return key.isEmpty ? nil : key
+        }
+
+        var recentRank: [String: Int] = [:]
+        for (index, id) in recentBundleIDs.enumerated() {
+            let key = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty, recentRank[key] == nil else { continue }
+            recentRank[key] = index
+        }
+
+        var deduplicated: [String: PadRunningApp] = [:]
+        for entry in raw {
+            let bundleID = entry.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty else { continue }
+            let key = bundleID.lowercased()
+            let trimmedName = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = trimmedName.isEmpty ? bundleID : trimmedName
+            let isFrontmost: Bool
+            if let normalizedFrontmost {
+                isFrontmost = (key == normalizedFrontmost)
+            } else {
+                isFrontmost = entry.isFrontmost
+            }
+            let normalized = PadRunningApp(
+                bundleIdentifier: bundleID,
+                name: name,
+                isFrontmost: isFrontmost,
+                isHidden: entry.isHidden,
+                iconPNG: entry.iconPNG
+            )
+            if let existing = deduplicated[key] {
+                let preferNew = (!existing.isFrontmost && normalized.isFrontmost)
+                    || (existing.isFrontmost == normalized.isFrontmost && existing.isHidden && !normalized.isHidden)
+                if preferNew {
+                    deduplicated[key] = normalized
+                }
+            } else {
+                deduplicated[key] = normalized
+            }
+        }
+
+        let sorted = deduplicated.values.sorted { lhs, rhs in
+            if lhs.isFrontmost != rhs.isFrontmost {
+                return lhs.isFrontmost
+            }
+            let lhsRank = recentRank[lhs.bundleIdentifier.lowercased()]
+            let rhsRank = recentRank[rhs.bundleIdentifier.lowercased()]
+            switch (lhsRank, rhsRank) {
+            case let (l?, r?) where l != r:
+                return l < r
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+                if nameOrder != .orderedSame {
+                    return nameOrder == .orderedAscending
+                }
+                return lhs.bundleIdentifier.localizedCaseInsensitiveCompare(rhs.bundleIdentifier) == .orderedAscending
+            }
+        }
+
+        var totalIconBytes = 0
+        var result: [PadRunningApp] = []
+        result.reserveCapacity(min(sorted.count, maxApps))
+        for item in sorted.prefix(max(0, maxApps)) {
+            let icon: Data?
+            if let data = item.iconPNG,
+               !data.isEmpty,
+               data.count <= maxIconBytesPerApp,
+               totalIconBytes + data.count <= maxTotalIconBytes {
+                icon = data
+                totalIconBytes += data.count
+            } else {
+                icon = nil
+            }
+            result.append(
+                PadRunningApp(
+                    bundleIdentifier: item.bundleIdentifier,
+                    name: item.name,
+                    isFrontmost: item.isFrontmost,
+                    isHidden: item.isHidden,
+                    iconPNG: icon
+                )
+            )
+        }
+        return result
+    }
+
+    private func collectWorkspaceRunningApps() -> [PadRunningApp] {
+        let ownBundleID = Bundle.main.bundleIdentifier?.lowercased()
+        let activeApps = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && !$0.isTerminated
+        }
+        var activeKeys = Set<String>()
+        var raw: [PadRunningApp] = []
+        raw.reserveCapacity(activeApps.count)
+
+        for app in activeApps {
+            guard let bundleID = app.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !bundleID.isEmpty else { continue }
+            let key = bundleID.lowercased()
+            if let ownBundleID, key == ownBundleID { continue }
+            activeKeys.insert(key)
+
+            let cachedIcon: Data?
+            if let existing = appIconCache[key] {
+                cachedIcon = existing
+            } else if let icon = app.icon, let png = Self.thumbnail(icon) {
+                appIconCache[key] = png
+                cachedIcon = png
+            } else {
+                cachedIcon = nil
+            }
+
+            raw.append(
+                PadRunningApp(
+                    bundleIdentifier: bundleID,
+                    name: app.localizedName ?? bundleID,
+                    isFrontmost: app.isActive,
+                    isHidden: app.isHidden,
+                    iconPNG: cachedIcon
+                )
+            )
+        }
+
+        if appIconCache.count > 64 {
+            appIconCache = appIconCache.filter { activeKeys.contains($0.key) }
+        }
+        return raw
+    }
+
     private func updateFrontmostApp() {
         let app = NSWorkspace.shared.frontmostApplication
         frontmostAppName = app?.localizedName ?? "桌面"
         frontmostBundleID = app?.bundleIdentifier
         frontmostIcon = app?.icon
+        if let bundleID = frontmostBundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !bundleID.isEmpty {
+            let key = bundleID.lowercased()
+            recentAppBundleIDs.removeAll { $0.lowercased() == key }
+            recentAppBundleIDs.insert(bundleID, at: 0)
+            if recentAppBundleIDs.count > 64 {
+                recentAppBundleIDs.removeLast(recentAppBundleIDs.count - 64)
+            }
+        }
         if let active = activeLiveView {
             let liveSession = active.session
             Task {
                 await liveSession.notifyFrontmostAppChanged()
             }
+        }
+        if focusNavSessionID != nil {
+            focusNavProvider.notifyFrontmostAppChanged()
         }
     }
 
@@ -1182,10 +1497,46 @@ public final class PadLANServer {
             imagePaste: true,
             screenCapture: true,
             liveView: true,
+            bracketKeys: true,
+            composerFocus: true,
             voiceInputActive: voiceInputActive,
-            phoneMicrophone: true
+            appSwitcher: true, codexThreads: true, phoneMicrophone: true, codexSelection: true,
+            focusNavigation: true
         )
         send(command, to: session)
+    }
+
+    // MARK: - On-Demand Focus Navigation
+
+    private func startFocusNavigation(for session: ClientSession) {
+        let sessionID = session.id
+        focusNavSessionID = sessionID
+        isFocusNavActive = true
+        focusNavProvider.start { [weak self] state in
+            guard let self,
+                  self.focusNavSessionID == sessionID,
+                  self.authorizedSessionID == sessionID,
+                  let target = self.sessions[sessionID],
+                  case .authorized = target.authState else {
+                return
+            }
+            self.send(.focusNavState(state), to: target)
+        }
+    }
+
+    private func stopFocusNavigation(notifyClient: Bool) {
+        let previousSessionID = focusNavSessionID
+        focusNavSessionID = nil
+        if isFocusNavActive || previousSessionID != nil {
+            isFocusNavActive = false
+            focusNavProvider.stop()
+        }
+        if notifyClient,
+           let previousSessionID,
+           let target = sessions[previousSessionID],
+           case .authorized = target.authState {
+            send(.focusNavState(.inactive), to: target)
+        }
     }
 
     // MARK: - On-Demand Live View

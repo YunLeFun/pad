@@ -467,6 +467,10 @@ struct YunPadMacApp: App {
                     Button("语音 F6") {
                         server.triggerLocal(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false))
                     }
+                    Button("Fn") {
+                        server.triggerLocal(.modifierTap(keyCode: .secondaryFn))
+                    }
+                    .help("模拟单按 Fn，可能触发系统功能。微信输入法建议使用 F6。")
                     Button("回车 ⏎") {
                         server.triggerLocal(.keyTap(keyCode: .returnKey, modifiers: [], emitModifierFlagsChanged: false))
                     }

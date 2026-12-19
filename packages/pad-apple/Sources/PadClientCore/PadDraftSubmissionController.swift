@@ -9,9 +9,9 @@ public final class PadDraftSubmissionController {
     public struct ActiveSubmission: Equatable, Sendable {
         public let requestID: String
         public let sessionID: UUID
-        public let submittedRevision: UInt64
+        public let submittedRevision: UInt64?
 
-        public init(requestID: String, sessionID: UUID, submittedRevision: UInt64) {
+        public init(requestID: String, sessionID: UUID, submittedRevision: UInt64?) {
             self.requestID = requestID
             self.sessionID = sessionID
             self.submittedRevision = submittedRevision
@@ -47,19 +47,28 @@ public final class PadDraftSubmissionController {
 
     public func beginSubmission(
         sessionID: UUID,
-        requestID: String = UUID().uuidString
+        requestID: String = UUID().uuidString,
+        clipboardText: String? = nil
     ) -> (requestID: String, text: String)? {
-        guard !isSending, hasSendableDraft else { return nil }
+        guard !isSending else { return nil }
+        let text = clipboardText ?? draftText
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            if clipboardText != nil {
+                warningMessage = nil
+                errorMessage = "剪贴板没有可发送的文字"
+            }
+            return nil
+        }
         activeSubmission = ActiveSubmission(
             requestID: requestID,
             sessionID: sessionID,
-            submittedRevision: draftRevision
+            submittedRevision: clipboardText == nil ? draftRevision : nil
         )
         isSending = true
         errorMessage = nil
         warningMessage = nil
         // Preserve leading indentation, trailing spaces, and newlines verbatim.
-        return (requestID: requestID, text: draftText)
+        return (requestID: requestID, text: text)
     }
 
     /// Completes a submission only when both request and session match the active submission.

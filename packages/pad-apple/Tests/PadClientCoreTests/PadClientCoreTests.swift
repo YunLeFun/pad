@@ -533,6 +533,25 @@ struct PadClientCoreTests {
         #expect(transports.get().count == 1)
     }
 
+    @Test("Clipboard submissions never replace or clear an existing draft")
+    @MainActor
+    func clipboardSubmission() throws {
+        let controller = PadDraftSubmissionController(initialDraft: "unsent")
+        let session = UUID()
+        #expect(controller.beginSubmission(sessionID: session, clipboardText: "  ") == nil)
+        let text = "  clipboard\n"
+        let request = try #require(controller.beginSubmission(sessionID: session, clipboardText: text))
+        #expect(request.text == text)
+        #expect(controller.beginSubmission(sessionID: session) == nil)
+        #expect(controller.completeSubmission(requestID: request.requestID, sessionID: session, ok: true, message: nil))
+        #expect(controller.draftText == "unsent")
+        let next = try #require(controller.beginSubmission(sessionID: session, clipboardText: text))
+        controller.draftText = "edited"
+        #expect(controller.completeSubmission(requestID: next.requestID, sessionID: session, ok: false, message: "failed"))
+        #expect(controller.draftText == "edited")
+        #expect(controller.errorMessage == "failed")
+    }
+
     @Test("Preserves meaningful whitespace, handles live transport ACK, and ignores late ACKs")
     @MainActor
     func draftPreservationAndTransportAck() async throws {
@@ -962,6 +981,34 @@ private func motionBackpressure() async throws {
     #expect(!merged.hidden.contains("custom-deleted"))
 }
 
+@Test("Mac voice activity follows host updates and clears on legacy states and disconnect")
+@MainActor
+func hostVoiceActivity() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let transport = FakeClientTransport()
+    let client = PadLANClient(
+        clientName: "Phone", defaults: defaults,
+        transportFactory: { _ in transport }, browserFactory: { FakeDiscoveryBrowser() },
+        autoReconnectInterval: 60, browserRetryInterval: 60
+    )
+    client.connect(to: makeHost("Mac"))
+    try transport.emitIncoming(.helloAck(
+        accepted: true, status: .authorized, hostName: "Mac",
+        protocolVersion: PadServiceConstants.protocolVersion, reason: nil
+    ))
+    try await requireEventually { client.isConnected }
+    #expect(!client.voiceInputActive)
+    for active: Bool? in [true, false, true, nil, true] {
+        try transport.emitIncoming(.hostState(
+            hostName: "Mac", appName: "Finder", bundleIdentifier: nil, voiceInputActive: active
+        ))
+        try await requireEventually { client.voiceInputActive == (active == true) }
+    }
+    client.disconnect()
+    #expect(!client.voiceInputActive)
+}
+
 @Suite("PadClientCore Media Keys & Hardware Volume")
 struct PadClientMediaVolumeTests {
     @Test("tracks host media key capability and resets it on disconnect")
@@ -993,6 +1040,9 @@ struct PadClientMediaVolumeTests {
             hostName: "StudioMac", appName: "Finder", bundleIdentifier: "com.apple.finder"
         ))
         try await requireEventually { client.hostFrontmostApp == "Finder" }
+        let back = PadCommand.keyTap(keyCode: .leftBracket, modifiers: .command, emitModifierFlagsChanged: true)
+        #expect(!client.send(.focusCodexComposer))
+        #expect(!client.send(back))
         #expect(!client.supportsMediaKeys)
         let session = try #require(client.activeSessionID)
         var result: Bool?
@@ -1001,9 +1051,14 @@ struct PadClientMediaVolumeTests {
 
         try transport.emitIncoming(.hostState(
             hostName: "StudioMac", appName: "Music", bundleIdentifier: "com.apple.Music",
-            extendedKeys: true, mediaKeys: true, imagePaste: true
+            extendedKeys: true, mediaKeys: true, imagePaste: true, bracketKeys: true, composerFocus: true
         ))
         try await requireEventually { client.supportsMediaKeys }
+        #expect(client.send(.focusCodexComposer))
+        #expect(transport.sentCommands.last == .focusCodexComposer)
+        try transport.emitIncoming(.composerFocusFailed)
+        try await requireEventually { client.composerFocusFailed }
+        #expect(client.send(back))
         result = nil
         client.sendPasteImage(data: Data([1]), sessionID: session, targetBundleID: "com.apple.Music") { ok, _ in result = ok }
         #expect(result == nil)
@@ -1590,4 +1645,178 @@ struct PadNetworkIssueTests {
         #expect(client.liveViewState == .idle)
         #expect(client.liveViewTargets.isEmpty)
     }
+
+    @Test("App switcher capability, request filtering, oversized icon stripping, and disconnect reset")
+    @MainActor
+    func appSwitcherClientFlow() async throws {
+        let suite = "fun.yunle.pad.tests.appswitcher.client.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transport = FakeClientTransport()
+        let client = PadLANClient(
+            clientName: "iPhone", defaults: defaults,
+            transportFactory: { _ in transport }, browserFactory: { FakeDiscoveryBrowser() },
+            autoReconnectInterval: 60, browserRetryInterval: 60
+        )
+        client.connect(to: makeHost("MacA"))
+        try transport.emitIncoming(.helloAck(accepted: true, status: .authorized, hostName: "MacA", protocolVersion: PadServiceConstants.protocolVersion, reason: nil))
+        try await requireEventually { client.isConnected }
+
+        // Legacy hostState leaves appSwitcher disabled.
+        try transport.emitIncoming(.hostState(hostName: "MacA", appName: "Finder", bundleIdentifier: "com.apple.finder"))
+        try await requireEventually { client.hostFrontmostApp == "Finder" }
+        #expect(!client.supportsAppSwitcher)
+        #expect(!client.requestRunningApps())
+        #expect(!client.activateApp(bundleIdentifier: "sh.paseo.desktop"))
+
+        // Advertise appSwitcher capability.
+        try transport.emitIncoming(.hostState(hostName: "MacA", appName: "Codex", bundleIdentifier: "com.openai.codex", appSwitcher: true))
+        try await requireEventually { client.supportsAppSwitcher }
+
+        #expect(client.requestRunningApps())
+        #expect(client.isLoadingRunningApps)
+        let requestID = try #require(transport.sentCommands.compactMap { cmd -> String? in
+            if case let .runningAppsRequest(reqID) = cmd { return reqID }
+            return nil
+        }.last)
+
+        // Mismatched requestID is ignored.
+        try transport.emitIncoming(.runningAppsResponse(
+            requestID: "stale-id",
+            apps: [PadRunningApp(bundleIdentifier: "com.apple.Safari", name: "Safari")]
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(client.isLoadingRunningApps)
+        #expect(client.runningApps.isEmpty)
+
+        // Matching requestID updates apps and strips oversized icon (> 16_384 bytes).
+        try transport.emitIncoming(.runningAppsResponse(
+            requestID: requestID,
+            apps: [
+                PadRunningApp(bundleIdentifier: "sh.paseo.desktop", name: "Paseo", iconPNG: Data(repeating: 7, count: 20_000)),
+                PadRunningApp(bundleIdentifier: "com.openai.codex", name: "Codex", isFrontmost: true, iconPNG: Data(repeating: 3, count: 128)),
+            ]
+        ))
+        try await requireEventually { !client.isLoadingRunningApps && client.runningApps.count == 2 }
+        #expect(client.runningApps[0].bundleIdentifier == "sh.paseo.desktop")
+        #expect(client.runningApps[0].iconPNG == nil)
+        #expect(client.runningApps[1].iconPNG?.count == 128)
+
+        #expect(client.activateApp(bundleIdentifier: "  sh.paseo.desktop  "))
+        try await requireEventually {
+            transport.sentCommands.contains(.activateApp(bundleIdentifier: "sh.paseo.desktop"))
+        }
+
+        // Disconnect clears all app switcher state.
+        client.disconnect()
+        #expect(!client.supportsAppSwitcher)
+        #expect(client.runningApps.isEmpty)
+        #expect(!client.isLoadingRunningApps)
+    }
+}
+
+@Test @MainActor func backspaceFiresImmediatelyAndNeverAddsAReleaseTap() async throws {
+    let controller = PadRepeatablePressController(initialDelay: .milliseconds(25), repeatInterval: .milliseconds(15))
+    let session = UUID()
+    var events: [UUID?] = []
+    controller.pressBegan(sessionID: session, inBounds: true, firesOnPress: true) { events.append($0) }
+    #expect(events == [session])
+    controller.pressEnded(inBounds: true) { events.append($0) }
+    #expect(events == [session])
+    controller.pressBegan(sessionID: session, inBounds: true, firesOnPress: true) { events.append($0) }
+    #expect(events.count == 2)
+    try await requireEventually { events.count >= 4 }
+    controller.dragChanged(inBounds: false)
+    let stopped = events.count
+    controller.pressEnded(inBounds: true) { events.append($0) }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(events.count == stopped)
+    controller.pressBegan(sessionID: session, inBounds: true) { events.append($0) }
+    #expect(events.count == stopped)
+    controller.pressEnded(inBounds: true) { events.append($0) }
+    #expect(events.count == stopped + 1)
+}
+
+@Test @MainActor func codexNavigationSendsNumberKeysOnlyToOriginalSession() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let transport = FakeClientTransport()
+    let client = PadLANClient(
+        clientName: "Phone", defaults: defaults,
+        transportFactory: { _ in transport }, browserFactory: { FakeDiscoveryBrowser() },
+        autoReconnectInterval: 60, browserRetryInterval: 60
+    )
+    client.connect(to: makeHost("Mac"))
+    try transport.emitIncoming(.helloAck(
+        accepted: true, status: .authorized, hostName: "Mac",
+        protocolVersion: PadServiceConstants.protocolVersion, reason: nil
+    ))
+    try await requireEventually { client.isConnected }
+    let session = try #require(client.activeSessionID)
+    try transport.emitIncoming(.hostState(hostName: "Mac", appName: "Codex",
+                                         bundleIdentifier: "com.openai.codex", extendedKeys: true))
+    try await requireEventually { client.supportsExtendedKeys }
+    let choices = PadAppProfile.codexChatPresets + PadAppProfile.codexRecentPresets
+    for (index, choice) in choices.enumerated() {
+        #expect(client.sendCodexNavigation(choice, sessionID: session))
+        let expected: PadModifierFlags = index < 9 ? .command : [.command, .option]
+        #expect(transport.sentCommands.last == .keyTap(keyCode: choice.key, modifiers: expected,
+                                                       emitModifierFlagsChanged: true))
+    }
+    #expect(!client.sendCodexNavigation(choices[0], sessionID: UUID()))
+    try transport.emitIncoming(.hostState(hostName: "Mac", appName: "Finder",
+                                         bundleIdentifier: "com.apple.finder", extendedKeys: true))
+    try await requireEventually { client.hostFrontmostApp == "Finder" }
+    #expect(!client.sendCodexNavigation(choices[0], sessionID: session))
+    client.disconnect()
+}
+
+@Test @MainActor func focusNavigationCapabilityCommandsAndReset() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let transport = FakeClientTransport()
+    let client = PadLANClient(
+        clientName: "Phone", defaults: defaults,
+        transportFactory: { _ in transport }, browserFactory: { FakeDiscoveryBrowser() },
+        autoReconnectInterval: 60, browserRetryInterval: 60
+    )
+    client.connect(to: makeHost("Mac"))
+    try transport.emitIncoming(.helloAck(
+        accepted: true, status: .authorized, hostName: "Mac",
+        protocolVersion: PadServiceConstants.protocolVersion, reason: nil
+    ))
+    try await requireEventually { client.isConnected }
+
+    try transport.emitIncoming(.hostState(
+        hostName: "Mac", appName: "Finder", bundleIdentifier: "com.apple.finder", focusNavigation: true
+    ))
+    try await requireEventually { client.supportsFocusNavigation }
+
+    client.startFocusNavigation()
+    client.moveFocus(.down)
+    client.jumpFocusToInput()
+    client.activateFocusedElement()
+    client.refreshFocusNavigation()
+    #expect(transport.sentCommands.contains(.focusNavStart))
+    #expect(transport.sentCommands.contains(.focusNavMove(direction: .down)))
+    #expect(transport.sentCommands.contains(.focusNavJumpToInput))
+    #expect(transport.sentCommands.contains(.focusNavActivate))
+    #expect(transport.sentCommands.contains(.focusNavRefresh))
+
+    let active = PadFocusNavState(
+        status: .active,
+        appName: "Finder",
+        current: PadFocusElementSummary(title: "确定", role: .button, index: 0, totalCount: 4)
+    )
+    try transport.emitIncoming(.focusNavState(active))
+    try await requireEventually { client.focusNavState == active }
+
+    client.stopFocusNavigation()
+    #expect(client.focusNavState == .inactive)
+    #expect(transport.sentCommands.contains(.focusNavStop))
+
+    client.disconnect()
+    #expect(!client.supportsFocusNavigation)
+    #expect(client.focusNavState == .inactive)
 }

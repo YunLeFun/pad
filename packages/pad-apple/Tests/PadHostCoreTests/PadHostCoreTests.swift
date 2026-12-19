@@ -10,6 +10,12 @@ import Testing
 @testable import PadHostCore
 @testable import PadProtocol
 
+@Test func identifiesOnlyCodexComposerEditors() {
+    #expect(CodexComposer.isComposer(classes: ["ProseMirror"], parentClasses: ["ComposerLayoutBody-abc"]))
+    #expect(!CodexComposer.isComposer(classes: ["ProseMirror"], parentClasses: ["comment"]))
+    #expect(!CodexComposer.isComposer(classes: ["search"], parentClasses: ["ComposerLayoutBody-abc"]))
+}
+
 private final class LockedCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var _value = 0
@@ -728,6 +734,9 @@ struct PadHostServerTrustTests {
         #expect(server.connectedClientID == "trusted-abc123")
         #expect(server.pendingDevice?.clientID == "rogue-xyz999")
 
+        server.handleIncomingCommand(.focusCodexComposer, from: rogueID)
+        #expect(executor.commands.isEmpty)
+
         // Rogue commands are blocked and pasteText receives explicit rejection ACK.
         server.handleIncomingCommand(.keyTap(keyCode: .returnKey, modifiers: [], emitModifierFlagsChanged: false), from: rogueID)
         server.handleIncomingCommand(.pasteText(requestID: "p-rogue", text: "evil", pressReturnAfter: true), from: rogueID)
@@ -745,13 +754,18 @@ struct PadHostServerTrustTests {
         #expect(server.pendingDevice == nil)
         #expect(server.trustedDevices.count == 1)
 
+        executor.setNextResult(PadCommandExecutionResult(ok: false))
+        server.handleIncomingCommand(.focusCodexComposer, from: trustedID)
+        try await requireEventually { trustedTransport.sentCommands.contains(.composerFocusFailed) }
+
         // Authorized device can paste and receives host execution ACK.
         executor.setNextResult(PadCommandExecutionResult(ok: false, message: "剪贴板保护已中止"))
         server.handleIncomingCommand(.pasteText(requestID: "p-ok", text: "hello", pressReturnAfter: false), from: trustedID)
         try await requireEventually {
             trustedTransport.sentCommands.contains(.pasteResult(requestID: "p-ok", ok: false, message: "剪贴板保护已中止"))
         }
-        #expect(executor.commands.count == 1)
+        #expect(executor.commands.count == 2)
+        #expect(executor.commands.first == .focusCodexComposer)
         executor.setNextResult(.init(ok: true))
         server.handleIncomingCommand(.pasteImage(requestID: "image", data: Data([1]), targetBundleID: "app"), from: trustedID)
         try await requireEventually {
@@ -1226,8 +1240,8 @@ struct PadHostMediaKeyTests {
         server.approvePendingDevice()
 
         let advertisedMediaKeys = trustedTransport.sentCommands.contains { command in
-            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, _, _) = command {
-                return mediaKeys == true && imagePaste == true && screenCapture == true && liveView == true
+            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, _, appSwitcher, _, _, _, _) = command {
+                return mediaKeys == true && imagePaste == true && screenCapture == true && liveView == true && bracketKeys == true && composerFocus == true && appSwitcher == true
             }
             return false
         }
@@ -2209,5 +2223,116 @@ struct PadHostLiveViewTests {
         #expect(gotFirstFrame.value)
         #expect(gotDisconnect.value)
     }
+
+    @Test("PadLANServer gates app switcher by trust, sorts/deduplicates apps, enforces icon budget, and activates target")
+    @MainActor
+    func serverAppSwitcherLifecycle() async throws {
+        let suite = "fun.yunle.pad.tests.appswitcher.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let executor = RecordingLiveViewExecutor()
+        let oversizedIcon = Data(repeating: 1, count: 20_000)
+        let smallIcon = Data(repeating: 2, count: 2_000)
+        let rawApps = [
+            PadRunningApp(bundleIdentifier: "com.apple.Safari", name: "Safari", isFrontmost: false, isHidden: false, iconPNG: smallIcon),
+            PadRunningApp(bundleIdentifier: "sh.paseo.desktop", name: "Paseo", isFrontmost: false, isHidden: true, iconPNG: oversizedIcon),
+            PadRunningApp(bundleIdentifier: "sh.paseo.desktop", name: "Paseo", isFrontmost: false, isHidden: false, iconPNG: smallIcon),
+            PadRunningApp(bundleIdentifier: "com.openai.codex", name: "Codex", isFrontmost: true, isHidden: false, iconPNG: smallIcon),
+            PadRunningApp(bundleIdentifier: "com.google.Chrome", name: "Chrome", isFrontmost: false, isHidden: false, iconPNG: smallIcon),
+            PadRunningApp(bundleIdentifier: "   ", name: "Invalid", isFrontmost: false, isHidden: false, iconPNG: nil),
+        ]
+
+        let sorted = PadLANServer.prepareRunningApps(
+            rawApps,
+            frontmostBundleID: "com.openai.codex",
+            recentBundleIDs: ["com.openai.codex", "sh.paseo.desktop"],
+            maxApps: 64,
+            maxIconBytesPerApp: 16_384,
+            maxTotalIconBytes: 4_500
+        )
+        #expect(sorted.map(\.bundleIdentifier) == [
+            "com.openai.codex",
+            "sh.paseo.desktop",
+            "com.google.Chrome",
+            "com.apple.Safari",
+        ])
+        #expect(sorted[0].isFrontmost)
+        #expect(!sorted[1].isHidden)
+        #expect(sorted[0].iconPNG?.count == 2_000)
+        #expect(sorted[1].iconPNG?.count == 2_000)
+        #expect(sorted[2].iconPNG == nil)
+        #expect(sorted[3].iconPNG == nil)
+
+        let server = PadLANServer(
+            executor: executor,
+            defaults: defaults,
+            hostNameProvider: { "TestMac" },
+            observeWorkspace: false,
+            commandScheduler: { work in work() },
+            runningAppsProvider: { rawApps }
+        )
+
+        let trustedID = UUID()
+        let trustedTransport = FakeHostTransport()
+        server.registerSession(id: trustedID, transport: trustedTransport)
+        server.handleIncomingCommand(
+            .hello(clientID: "apps-owner-123", clientName: "Owner iPhone", protocolVersion: PadServiceConstants.protocolVersion),
+            from: trustedID
+        )
+        server.approvePendingDevice()
+
+        let rogueID = UUID()
+        let rogueTransport = FakeHostTransport()
+        server.registerSession(id: rogueID, transport: rogueTransport)
+        server.handleIncomingCommand(
+            .hello(clientID: "apps-rogue-456", clientName: "Rogue Phone", protocolVersion: PadServiceConstants.protocolVersion),
+            from: rogueID
+        )
+        server.handleIncomingCommand(.runningAppsRequest(requestID: "rogue-req"), from: rogueID)
+        server.handleIncomingCommand(.activateApp(bundleIdentifier: "sh.paseo.desktop"), from: rogueID)
+        #expect(!rogueTransport.sentCommands.contains {
+            if case .runningAppsResponse = $0 { return true }
+            return false
+        })
+        #expect(executor.activatedBundles.isEmpty)
+
+        server.handleIncomingCommand(.runningAppsRequest(requestID: "owner-req"), from: trustedID)
+        let responseApps = try #require(trustedTransport.sentCommands.compactMap { cmd -> [PadRunningApp]? in
+            if case let .runningAppsResponse(reqID, apps) = cmd, reqID == "owner-req" { return apps }
+            return nil
+        }.last)
+        #expect(responseApps.count == 4)
+        #expect(responseApps[0].bundleIdentifier == "com.openai.codex")
+        #expect(responseApps.contains { $0.bundleIdentifier == "sh.paseo.desktop" && !$0.isHidden })
+
+        server.handleIncomingCommand(.activateApp(bundleIdentifier: "  sh.paseo.desktop  "), from: trustedID)
+        #expect(executor.activatedBundles == ["sh.paseo.desktop"])
+    }
+}
+#endif
+
+#if os(macOS)
+@Test @MainActor func codexOpenRequiresPairingAndListedThread() {
+    let (defaults, suite) = makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults,
+                              hostNameProvider: { "Mac" }, observeWorkspace: false)
+    let transport = FakeHostTransport(), session = UUID()
+    server.registerSession(id: session, transport: transport)
+    server.handleIncomingCommand(.hello(clientID: "thread-test", clientName: "Phone",
+                                        protocolVersion: PadServiceConstants.protocolVersion), from: session)
+    server.approvePendingDevice()
+    let request = UUID()
+    server.handleIncomingCommand(.codexOpen(request: request, thread: UUID()), from: session)
+    #expect(transport.sentCommands.contains {
+        if case let .codexOpened(id, message) = $0 { return id == request && message != nil }
+        return false
+    })
+    let stranger = FakeHostTransport(), unpaired = UUID()
+    server.registerSession(id: unpaired, transport: stranger)
+    server.handleIncomingCommand(.codexList(request: UUID(), more: false), from: unpaired)
+    #expect(stranger.isClosed)
+    #expect(!stranger.sentCommands.contains { if case .codexPage = $0 { return true }; return false })
 }
 #endif

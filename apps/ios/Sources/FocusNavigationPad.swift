@@ -1,0 +1,256 @@
+import PadClientCore
+import PadProtocol
+import SwiftUI
+
+/// Compact Apple TV-style spatial D-pad embedded inside the touchpad area during focus navigation.
+struct FocusNavigationPadView: View {
+    let client: PadLANClient
+    let reduceMotion: Bool
+
+    var body: some View {
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            let width = proxy.size.width
+            let compact = height < 190 || width < 270
+            let state = client.focusNavState
+
+            Group {
+                if !client.supportsFocusNavigation {
+                    statusCard(
+                        symbol: "arrow.triangle.2.circlepath",
+                        tint: .orange,
+                        title: "需要更新 Mac 端云板",
+                        message: "更新并重启 Mac 端后即可使用无障碍焦点导航。",
+                        showRefresh: false
+                    )
+                } else {
+                    switch state.status {
+                    case .active:
+                        if let current = state.current {
+                            activePad(current: current, availableWidth: width, availableHeight: height, compact: compact)
+                        } else {
+                            statusCard(
+                                symbol: "viewfinder",
+                                tint: .secondary,
+                                title: "未发现可操作控件",
+                                message: state.message ?? "尝试切换窗口或重新扫描。",
+                                showRefresh: true
+                            )
+                        }
+                    case .inactive:
+                        VStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在扫描窗口控件…")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    case .permissionDenied:
+                        statusCard(
+                            symbol: "lock.shield",
+                            tint: .orange,
+                            title: "需要辅助功能权限",
+                            message: state.message ?? "请在 Mac 菜单栏「云板」中授权辅助功能。",
+                            showRefresh: true
+                        )
+                    case .empty:
+                        statusCard(
+                            symbol: "square.dashed",
+                            tint: .secondary,
+                            title: "未发现可操作控件",
+                            message: state.message ?? "可点「重新扫描」或切回指针模式。",
+                            showRefresh: true
+                        )
+                    case .unavailable:
+                        statusCard(
+                            symbol: "macwindow",
+                            tint: .secondary,
+                            title: "暂无可扫描窗口",
+                            message: state.message ?? "请先切换到需要操作的 Mac 应用窗口。",
+                            showRefresh: true
+                        )
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(swipeGesture)
+        }
+    }
+
+    private func activePad(
+        current: PadFocusElementSummary,
+        availableWidth: CGFloat,
+        availableHeight: CGFloat,
+        compact: Bool
+    ) -> some View {
+        let readoutHeight: CGFloat = compact ? 30 : 34
+        let spacing: CGFloat = compact ? 8 : 10
+        let remainingHeight = max(108, availableHeight - readoutHeight - spacing - 8)
+        let maxPadSpan = min(remainingHeight, min(availableWidth - 24, 240))
+        let cell = max(36, min(compact ? 50 : 62, (maxPadSpan - spacing * 2) / 3))
+        let dpadGap = max(6, min(10, cell * 0.16))
+
+        return VStack(spacing: spacing) {
+            readoutPill(current: current, message: client.focusNavState.message)
+                .frame(maxWidth: min(availableWidth - 16, 360))
+
+            VStack(spacing: dpadGap) {
+                directionButton(.up, symbol: "chevron.up", label: "上一个上方控件", size: cell)
+                HStack(spacing: dpadGap) {
+                    directionButton(.left, symbol: "chevron.left", label: "向左移动焦点", size: cell)
+                    activateButton(for: current, size: cell)
+                    directionButton(.right, symbol: "chevron.right", label: "向右移动焦点", size: cell)
+                }
+                directionButton(.down, symbol: "chevron.down", label: "向下移动焦点", size: cell)
+            }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: current.index)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func readoutPill(current: PadFocusElementSummary, message: String?) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol(for: current.role))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+
+            Text(message ?? "\(current.role.displayName) · \(current.title)")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 4)
+
+            Text("\(current.index + 1)/\(current.totalCount)")
+                .font(.caption2.monospacedDigit().weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .capsuleSurface()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("当前焦点：\(current.role.displayName)，\(current.title)，第 \(current.index + 1) 项，共 \(current.totalCount) 项")
+        .accessibilityIdentifier("yunpad.focus.readout")
+    }
+
+    private func directionButton(_ direction: PadFocusDirection, symbol: String, label: String, size: CGFloat) -> some View {
+        Button {
+            HapticEngine.shared.play(.caretTick)
+            client.moveFocus(direction)
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: max(15, size * 0.34), weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: size, height: size)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: min(18, size * 0.32), style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PadPressStyle())
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("yunpad.focus.\(direction.rawValue)")
+    }
+
+    private func activateButton(for current: PadFocusElementSummary, size: CGFloat) -> some View {
+        let isInput = current.role.isTextInput
+        let title = isInput ? "聚焦" : "点击"
+        let symbolName = isInput ? "text.cursor" : "hand.tap.fill"
+        return Button {
+            HapticEngine.shared.play(.click)
+            client.activateFocusedElement()
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: symbolName)
+                    .font(.system(size: max(14, size * 0.30), weight: .semibold))
+                if size >= 46 {
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: min(20, size * 0.36), style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PadPressStyle())
+        .disabled(!current.isEnabled)
+        .opacity(current.isEnabled ? 1 : 0.45)
+        .accessibilityLabel("\(title)\(current.title)")
+        .accessibilityIdentifier("yunpad.focus.activate")
+    }
+
+    private func statusCard(
+        symbol: String,
+        tint: Color,
+        title: String,
+        message: String,
+        showRefresh: Bool
+    ) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.title2)
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+            if showRefresh {
+                Button {
+                    HapticEngine.shared.play(.caretTick)
+                    client.refreshFocusNavigation()
+                } label: {
+                    Label("重新扫描", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                }
+                .capsuleSurface()
+                .buttonStyle(PadPressStyle())
+                .padding(.top, 2)
+                .accessibilityIdentifier("yunpad.focus.retry")
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private var swipeGesture: some Gesture {
+        DragGesture(minimumDistance: 28)
+            .onEnded { value in
+                guard client.supportsFocusNavigation, client.focusNavState.status == .active else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard max(abs(dx), abs(dy)) >= 28 else { return }
+                let direction: PadFocusDirection
+                if abs(dx) >= abs(dy) {
+                    direction = dx > 0 ? .right : .left
+                } else {
+                    direction = dy > 0 ? .down : .up
+                }
+                HapticEngine.shared.play(.caretTick)
+                client.moveFocus(direction)
+            }
+    }
+
+    private func symbol(for role: PadFocusElementRole) -> String {
+        switch role {
+        case .button: "button.horizontal"
+        case .textInput: "character.cursor.ibeam"
+        case .link: "link"
+        case .checkbox: "checkmark.square"
+        case .radioButton: "smallcircle.filled.circle"
+        case .popUpButton: "chevron.up.chevron.down"
+        case .tab: "rectangle.topthird.inset.filled"
+        case .menuItem: "list.bullet"
+        case .listItem: "list.dash"
+        case .slider: "slider.horizontal.3"
+        case .other: "viewfinder"
+        }
+    }
+}
