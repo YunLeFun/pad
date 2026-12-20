@@ -1035,6 +1035,36 @@ func bufferedMotionPreservesOrderAndAuthorization() throws {
 }
 
 @Test @MainActor
+private func recoversFromBonjourFailureUntilStopped() async throws {
+    let (defaults, suite) = makeIsolatedDefaults()
+    let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults,
+                              hostNameProvider: { "RecoveryTest" }, observeWorkspace: false,
+                              commandScheduler: { $0() })
+    defer {
+        server.stop()
+        defaults.removePersistentDomain(forName: suite)
+    }
+    func waitForListener() async throws {
+        for _ in 0..<300 {
+            if server.listeningPort != nil { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(server.isRunning)
+    }
+    server.start()
+    try await waitForListener()
+    server.handleListenerState(.failed(.dns(Int32(kDNSServiceErr_ServiceNotRunning))))
+    #expect(!server.isRunning)
+    try await waitForListener()
+    #expect(server.lastError == nil)
+    server.handleListenerState(.failed(.dns(Int32(kDNSServiceErr_ServiceNotRunning))))
+    server.stop()
+    try await Task.sleep(for: .milliseconds(1300))
+    #expect(!server.isRunning)
+    #expect(server.listeningPort == nil)
+}
+
+@Test @MainActor
 private func loopbackMotion() async throws {
     let (defaults, suite) = makeIsolatedDefaults()
     let executor = RecordingExecutor()

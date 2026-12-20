@@ -129,6 +129,8 @@ public final class PadLANServer {
     @ObservationIgnored private let executorQueue = DispatchQueue(label: "fun.yunle.pad.injector", qos: .userInteractive)
     @ObservationIgnored private var motionListener: MotionListener?
     @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var listenerRetry: Task<Void, Never>?
+    @ObservationIgnored private var retrySeconds = 1
     private struct PendingApproval {
         let requestID: String
         let sessionID: UUID
@@ -241,6 +243,7 @@ public final class PadLANServer {
         if let appObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(appObserver)
         }
+        listenerRetry?.cancel()
         listener?.cancel()
         for transport in sessionTransports.values {
             transport.close()
@@ -249,6 +252,8 @@ public final class PadLANServer {
 
     public func start() {
         guard listener == nil else { return }
+        listenerRetry?.cancel()
+        listenerRetry = nil
         do {
             let parameters = NWParameters.tcp
             parameters.serviceClass = .responsiveData
@@ -260,13 +265,15 @@ public final class PadLANServer {
             let listener = try NWListener(using: parameters)
             listener.service = NWListener.Service(name: hostNameProvider(), type: PadServiceConstants.bonjourTCPType)
 
-            listener.stateUpdateHandler = { [weak self] state in
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
                 Task { @MainActor [weak self] in
+                    guard let listener, self?.listener === listener else { return }
                     self?.handleListenerState(state)
                 }
             }
-            listener.newConnectionHandler = { [weak self] connection in
+            listener.newConnectionHandler = { [weak self, weak listener] connection in
                 Task { @MainActor [weak self] in
+                    guard let listener, self?.listener === listener else { return connection.cancel() }
                     self?.acceptConnection(connection)
                 }
             }
@@ -274,12 +281,30 @@ public final class PadLANServer {
             self.listener = listener
             listener.start(queue: networkQueue)
         } catch {
-            lastError = error.localizedDescription
-            isRunning = false
+            retryListener(after: error)
+        }
+    }
+
+    // Rebuild only the listener so established sessions survive Bonjour outages.
+    private func retryListener(after error: Error) {
+        listener?.cancel()
+        listener = nil
+        isRunning = false
+        listeningPort = nil
+        lastError = error.localizedDescription
+        let delay = retrySeconds
+        retrySeconds = min(delay * 2, 30)
+        listenerRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.start()
         }
     }
 
     public func stop(completion: (@MainActor () -> Void)? = nil) {
+        listenerRetry?.cancel()
+        listenerRetry = nil
+        retrySeconds = 1
         cancelMicrophoneSetup()
         retiringMic?.route.close()
         retiringMic = nil
@@ -1150,16 +1175,15 @@ public final class PadLANServer {
         }
     }
 
-    private func handleListenerState(_ state: NWListener.State) {
+    func handleListenerState(_ state: NWListener.State) {
         switch state {
         case .ready:
             isRunning = true
+            retrySeconds = 1
             listeningPort = listener?.port?.rawValue
             lastError = nil
         case let .failed(error):
-            isRunning = false
-            listeningPort = nil
-            lastError = error.localizedDescription
+            retryListener(after: error)
         case .cancelled:
             isRunning = false
             listeningPort = nil
