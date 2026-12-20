@@ -8,6 +8,9 @@ public struct PadShortcut: Codable, Identifiable, Equatable, Sendable {
     public var modifiers: PadModifierFlags
     public var appBundleID: String?
     public var appName: String?
+    // Optional local presentation identifiers keep older saved shortcuts decodable.
+    public var iconID: String?
+    public var colorID: String?
 
     public init(
         id: UUID = UUID(),
@@ -15,9 +18,13 @@ public struct PadShortcut: Codable, Identifiable, Equatable, Sendable {
         key: PadKeyCode,
         modifiers: PadModifierFlags,
         appBundleID: String? = nil,
-        appName: String? = nil
+        appName: String? = nil,
+        iconID: String? = nil,
+        colorID: String? = nil
     ) {
         self.id = id
+        self.iconID = iconID
+        self.colorID = colorID
         self.title = title
         self.key = key
         self.modifiers = modifiers

@@ -205,6 +205,7 @@ public final class PadLANClient {
     public private(set) var discoveryIssue: PadNetworkIssue?
     public private(set) var connectionIssue: PadNetworkIssue?
     public private(set) var supportsExtendedKeys = false
+    public private(set) var supportsFilePaste = false
     public private(set) var supportsImagePaste = false
     public private(set) var supportsMediaKeys = false
     public private(set) var supportsScreenCapture = false
@@ -220,10 +221,21 @@ public final class PadLANClient {
 
     #if os(iOS)
     @ObservationIgnored private let capture = PhoneCapture()
+    #endif
+
+    /// Finish the current session before applying the preference for the next one.
+    public func usesPhoneMicrophone(preferred: Bool) -> Bool {
+        phoneMicrophoneActive || (preferred && !voiceInputActive)
+    }
 
     public func togglePhoneMicrophone() {
         if phoneMicrophoneActive { stopPhoneMicrophone(); return }
         guard isConnected, pendingApprovalRequest == nil else { return }
+        if voiceInputActive {
+            _ = send(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false))
+            return
+        }
+        #if os(iOS)
         guard supportsPhoneMicrophone else {
             microphoneError = "请更新 Mac 端云板后再使用 iPhone 麦克风。"
             return
@@ -248,8 +260,8 @@ public final class PadLANClient {
             self?.microphoneError = "麦克风连接超时，请重试。"
             self?.stopPhoneMicrophone()
         }
+        #endif
     }
-    #endif
 
     public func stopPhoneMicrophone(notify: Bool = true) {
         guard let id = microphoneID else { return }
@@ -276,6 +288,7 @@ public final class PadLANClient {
     public private(set) var focusBoundaryTick: UInt64 = 0
     public let codexBrowser = PadCodexBrowser()
     public private(set) var supportsCodexSelection = false
+    public private(set) var supportsCodexArchive = false
     public private(set) var supportsCodexThreads = false
     public private(set) var runningApps: [PadRunningApp] = []
     public private(set) var isLoadingRunningApps = false
@@ -436,6 +449,7 @@ public final class PadLANClient {
     }
 
     deinit {
+        probeTimeout?.cancel()
         reconnectTask?.cancel()
         browserRetryTask?.cancel()
         for pending in pendingPasteRequests.values {
@@ -533,10 +547,49 @@ public final class PadLANClient {
         attemptAutoReconnectIfNeeded()
     }
 
-    /// Ensures discovery is active and reconnects only when the user has not explicitly disconnected.
+    @ObservationIgnored private var sceneActive = true
+    @ObservationIgnored private var probeID: UUID?
+    @ObservationIgnored private var probeTimeout: Task<Void, Never>?
+    @ObservationIgnored private var liveConfig: PadLiveViewConfig?
+    @ObservationIgnored private var pendingLiveResume: (config: PadLiveViewConfig, prompt: Bool)?
+
+    private func cancelProbe() {
+        probeTimeout?.cancel()
+        probeTimeout = nil
+        probeID = nil
+    }
+
+    public func handleScenePhaseInactive() {
+        sceneActive = false
+        cancelProbe()
+        if activeLiveViewStreamID != nil || liveViewState == .connecting {
+            let config = liveConfig
+            stopLiveView()
+            if let config { pendingLiveResume = (config, false) }
+        }
+    }
+
+    private func resumeLiveViewIfReady() {
+        guard sceneActive, probeID == nil, isConnected, supportsLiveView,
+              let resume = pendingLiveResume else { return }
+        requestLiveViewTargets()
+        startLiveView(config: resume.config, requestPermissionPrompt: resume.prompt)
+    }
+
     public func handleScenePhaseActive() {
+        sceneActive = true
         startBrowsing()
         attemptAutoReconnectIfNeeded()
+        guard isConnected, let session = activeSessionID, probeID == nil else { return }
+        let id = UUID()
+        probeID = id
+        _ = sendRaw(.ping(id: id), sessionID: session)
+        probeTimeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard let self, self.probeID == id else { return }
+            self.terminateConnection(reason: .transportLost(errorMessage: "Mac 响应超时", issue: nil),
+                                     expectedSessionID: session)
+        }
     }
 
     public func clearRememberedHost() {
@@ -546,6 +599,11 @@ public final class PadLANClient {
     }
 
     public func connect(to host: PadDiscoveredHost) {
+        pendingLiveResume = nil
+        beginConnection(to: host)
+    }
+
+    private func beginConnection(to host: PadDiscoveredHost) {
         userDisconnected = false
         suppressAutoReconnect = false
         intendedHostName = host.name
@@ -657,6 +715,7 @@ public final class PadLANClient {
 
     public func supportsKeyCode(in command: PadCommand) -> Bool {
         switch command {
+        case .codexArchive: return supportsCodexArchive
         case .focusCodexComposer: return supportsComposerFocus
         case let .keyTap(key, _, _), let .keyState(key, _, _), let .modifierTap(key):
             return supportsBracketKeys || (key != .leftBracket && key != .rightBracket)
@@ -669,6 +728,14 @@ public final class PadLANClient {
         guard supportsKeyCode(in: command) else { return false }
         guard isConnected, let sessionID = activeSessionID else {
             return false
+        }
+        if case let .codexArchive(request, thread) = command {
+            guard pendingApprovalRequest == nil, codexBrowser.beginArchive(request, thread: thread) else { return false }
+            guard sendRaw(command, sessionID: sessionID) else {
+                codexBrowser.archived(request, error: "无法发送归档请求，请检查连接。")
+                return false
+            }
+            return true
         }
         if command == .focusCodexComposer { composerFocusFailed = false }
         if motionSender?.send(command) == true { return true }
@@ -710,6 +777,31 @@ public final class PadLANClient {
     ) {
         sendPaste(.pasteText(requestID: requestID, text: text, pressReturnAfter: pressReturnAfter),
                   requestID: requestID, sessionID: sessionID, completion: completion)
+    }
+
+    public func sendPasteFile(name: String, data: Data, sessionID: UUID, targetBundleID: String,
+                              progress: @escaping @MainActor (Double) -> Void,
+                              completion: @escaping @MainActor (Bool, String?) -> Void) {
+        let transfer = UUID()
+        func sendChunk(at offset: Int) {
+            guard supportsFilePaste, pendingApprovalRequest == nil,
+                  hostFrontmostBundleID == targetBundleID, !targetBundleID.isEmpty,
+                  PadFileChunk.validName(name), (1...PadFileChunk.maxBytes).contains(data.count) else {
+                completion(false, "请检查文件、Mac 连接和当前应用")
+                return
+            }
+            let end = min(data.count, offset + PadFileChunk.chunkBytes)
+            let chunk = PadFileChunk(transferID: transfer, name: name, target: targetBundleID,
+                                     total: data.count, offset: offset, data: data.subdata(in: offset..<end))
+            let id = UUID().uuidString
+            sendPaste(.pasteFile(requestID: id, chunk: chunk), requestID: id, sessionID: sessionID) { ok, message in
+                guard ok else { completion(false, message); return }
+                progress(Double(end) / Double(data.count))
+                if end == data.count { completion(true, message) }
+                else { sendChunk(at: end) }
+            }
+        }
+        sendChunk(at: 0)
     }
 
     public func sendPasteImage(data: Data, sessionID: UUID, targetBundleID: String,
@@ -874,6 +966,12 @@ public final class PadLANClient {
             liveViewState = .error("请先更新 Mac 端云板以支持随身看屏")
             return
         }
+        guard sceneActive, probeID == nil else {
+            pendingLiveResume = (config, requestPermissionPrompt)
+            return
+        }
+        pendingLiveResume = nil
+        liveConfig = config
         liveViewReceiver?.stop()
         liveViewReceiver = nil
         activeLiveViewStreamID = nil
@@ -895,10 +993,13 @@ public final class PadLANClient {
 
     public func updateLiveView(config: PadLiveViewConfig) {
         guard isConnected, let sessionID = activeSessionID, let streamID = activeLiveViewStreamID else { return }
+        liveConfig = config
         _ = sendRaw(.liveViewUpdate(streamID: streamID, config: config.sanitized()), sessionID: sessionID)
     }
 
     public func stopLiveView() {
+        pendingLiveResume = nil
+        liveConfig = nil
         let streamID = activeLiveViewStreamID
         let hadPendingStart = pendingLiveViewStartRequestID != nil
         let sessionID = activeSessionID
@@ -1075,6 +1176,10 @@ public final class PadLANClient {
             return
         }
 
+        cancelProbe()
+        // Never carry a permission prompt across sessions.
+        pendingLiveResume?.prompt = false
+        liveConfig = nil
         let previousConnection = connection
         let previousSessionID = activeSessionID
         connection = nil
@@ -1085,6 +1190,7 @@ public final class PadLANClient {
         activeSessionID = nil
         connectingHostName = nil
         supportsExtendedKeys = false
+        supportsFilePaste = false
         supportsImagePaste = false
         supportsMediaKeys = false
         supportsScreenCapture = false
@@ -1099,6 +1205,7 @@ public final class PadLANClient {
         supportsFocusNavigation = false
         focusNavState = .inactive
         focusBoundaryTick = 0
+        supportsCodexArchive = false
         supportsCodexThreads = false
         supportsCodexSelection = false
         codexBrowser.reset()
@@ -1113,6 +1220,7 @@ public final class PadLANClient {
 
         switch reason {
         case .userInitiated:
+            pendingLiveResume = nil
             cancelScheduledReconnect()
             userDisconnected = true
             suppressAutoReconnect = false
@@ -1139,6 +1247,7 @@ public final class PadLANClient {
                 connectionState = .disconnected
             }
         case let .rejectedOrIncompatible(message):
+            pendingLiveResume = nil
             cancelScheduledReconnect()
             suppressAutoReconnect = true
             connectionIssue = PadNetworkIssue.hostRejected(message: message)
@@ -1266,6 +1375,10 @@ public final class PadLANClient {
                 self.flushPendingMove(sessionID: sessionID)
                 _ = self.sendRaw(control, sessionID: sessionID)
             }
+        case let .pong(id):
+            guard probeID == id else { return }
+            cancelProbe()
+            resumeLiveViewIfReady()
         case let .helloAck(accepted, status, hostName, _, reason):
             let displayHost = connectingHostName ?? hostName
             switch status {
@@ -1282,8 +1395,9 @@ public final class PadLANClient {
                     expectedSessionID: sessionID
                 )
             }
-        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, voiceInputActive, appSwitcher, codexThreads, phoneMicrophone, codexSelection, focusNavigation):
+        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, voiceInputActive, appSwitcher, codexThreads, phoneMicrophone, codexSelection, focusNavigation, filePaste, codexArchive):
             supportsPhoneMicrophone = phoneMicrophone == true
+            supportsFilePaste = filePaste == true
             supportsImagePaste = imagePaste == true
             supportsExtendedKeys = extendedKeys == true
             supportsMediaKeys = mediaKeys == true
@@ -1297,6 +1411,7 @@ public final class PadLANClient {
             if !supportsFocusNavigation {
                 focusNavState = .inactive
             }
+            supportsCodexArchive = codexArchive == true
             supportsCodexThreads = codexThreads == true
             supportsCodexSelection = codexSelection == true
             if bundleIdentifier != PadAppProfile.codexBundleID || !supportsCodexSelection {
@@ -1305,6 +1420,7 @@ public final class PadLANClient {
             hostAppIcon = icon.flatMap { $0.count <= 16_384 ? $0 : nil }
             hostFrontmostApp = appName
             hostFrontmostBundleID = bundleIdentifier
+            resumeLiveViewIfReady()
         case let .codexSelection(request, thread):
             codexBrowser.selected(request, thread: thread)
             if thread != nil { loadCurrentProject(session: sessionID) }
@@ -1315,6 +1431,8 @@ public final class PadLANClient {
             } else {
                 codexBrowser.receive(id, threads: threads, more: more, error: message)
             }
+        case let .codexArchived(id, message):
+            codexBrowser.archived(id, error: message)
         case let .codexOpened(id, message):
             codexBrowser.opened(id, error: message)
             if message == nil { loadCurrentProject(session: sessionID) }
@@ -1669,7 +1787,7 @@ public final class PadLANClient {
         }
         cancelScheduledReconnect()
         lastAutoReconnectAttempt = currentTime
-        connect(to: match)
+        beginConnection(to: match)
     }
 
     // MARK: - On-Demand Focus Navigation
@@ -1729,6 +1847,7 @@ public final class PadLANClient {
         self.supportsExtendedKeys = supportsExtendedKeys
         self.supportsScreenCapture = supportsScreenCapture
         self.supportsLiveView = supportsLiveView
+        self.supportsAppSwitcher = true
         self.supportsMediaKeys = true
         self.supportsImagePaste = true
         pendingApprovalRequest = nil

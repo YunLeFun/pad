@@ -3,7 +3,7 @@ import Foundation
 /// Shared discovery and transport constants for YunPad LAN/AWDL connections.
 public enum PadServiceConstants {
     public static let bonjourTCPType = "_yunpad._tcp"
-    public static let protocolVersion = 1
+    public static let protocolVersion = 2
     public static let maxImageBytes = 700 * 1024
     public static let maxImageSide = 2560
     public static let maxFrameSize = 1_048_576
@@ -153,7 +153,9 @@ public enum PadCommand: Codable, Equatable, Sendable {
     case motionStart(epoch: UInt64)
     case motionSync(PadMotionSnapshot)
     case helloAck(accepted: Bool, status: PadHandshakeStatus, hostName: String, protocolVersion: Int, reason: String?)
-    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, bracketKeys: Bool? = nil, composerFocus: Bool? = nil, voiceInputActive: Bool? = nil, appSwitcher: Bool? = nil, codexThreads: Bool? = nil, phoneMicrophone: Bool? = nil, codexSelection: Bool? = nil, focusNavigation: Bool? = nil)
+    case ping(id: UUID)
+    case pong(id: UUID)
+    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, bracketKeys: Bool? = nil, composerFocus: Bool? = nil, voiceInputActive: Bool? = nil, appSwitcher: Bool? = nil, codexThreads: Bool? = nil, phoneMicrophone: Bool? = nil, codexSelection: Bool? = nil, focusNavigation: Bool? = nil, filePaste: Bool? = nil, codexArchive: Bool? = nil)
     case focusCodexComposer
     case composerFocusFailed
     case focusNavStart
@@ -167,6 +169,8 @@ public enum PadCommand: Codable, Equatable, Sendable {
     case codexSelection(request: UUID, thread: PadCodexThread?)
     case codexList(request: UUID, more: Bool, project: UUID? = nil)
     case codexPage(request: UUID, threads: [PadCodexThread], hasMore: Bool, error: String?)
+    case codexArchive(request: UUID, thread: UUID)
+    case codexArchived(request: UUID, error: String?)
     case codexOpen(request: UUID, thread: UUID)
     case codexOpened(request: UUID, error: String?)
     case runningAppsRequest(requestID: String)
@@ -176,6 +180,7 @@ public enum PadCommand: Codable, Equatable, Sendable {
     case keyState(keyCode: PadKeyCode, modifiers: PadModifierFlags, isDown: Bool)
     case modifierTap(keyCode: PadKeyCode)
     case mediaKey(PadMediaKey)
+    case pasteFile(requestID: String, chunk: PadFileChunk)
     case pasteImage(requestID: String, data: Data, targetBundleID: String)
     case pasteText(requestID: String, text: String, pressReturnAfter: Bool)
     case pasteResult(requestID: String, ok: Bool, message: String?)
@@ -213,9 +218,11 @@ public enum PadCommand: Codable, Equatable, Sendable {
             return "运动通道同步"
         case let .hello(clientID, clientName, version, _):
             return "hello(\(clientName) [\(PadDeviceIdentity.shortCode(for: clientID))], v\(version))"
+        case .ping: return "ping"
+        case .pong: return "pong"
         case let .helloAck(accepted, status, hostName, version, _):
             return "helloAck(\(hostName), \(status.rawValue), accepted=\(accepted), v\(version))"
-        case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
+        case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
             return "hostState(\(hostName): \(appName))"
         case .focusCodexComposer: return "focusCodexComposer"
         case .composerFocusFailed: return "composerFocusFailed"
@@ -230,6 +237,8 @@ public enum PadCommand: Codable, Equatable, Sendable {
         case .codexSelection: return "codexSelection"
         case .codexList: return "codexList"
         case .codexPage: return "codexPage"
+        case .codexArchive: return "codexArchive"
+        case .codexArchived: return "codexArchived"
         case .codexOpen: return "codexOpen"
         case .codexOpened: return "codexOpened"
         case .runningAppsRequest:
@@ -246,6 +255,8 @@ public enum PadCommand: Codable, Equatable, Sendable {
             return "modifierTap(\(keyCode))"
         case let .mediaKey(key):
             return "mediaKey(\(key.rawValue))"
+        case let .pasteFile(_, chunk):
+            return "pasteFile(\(chunk.data.count) bytes)"
         case let .pasteImage(_, data, _):
             return "pasteImage(\(data.count) bytes)"
         case let .pasteText(_, text, pressReturnAfter):
@@ -543,5 +554,31 @@ public enum PadDeckProfile {
     /// Returns a foreground-app-aware deck (`Cmd+Z` undo for GUI apps, `Ctrl+U` clear-line for terminals).
     public static func deck(forFrontmostAppName name: String?, bundleIdentifier: String?) -> [PadDeckButton] {
         PadAppProfile.resolve(frontmostAppName: name, bundleIdentifier: bundleIdentifier).deck
+    }
+}
+
+/// One acknowledged segment of a single attachment. Offsets are measured in bytes.
+public struct PadFileChunk: Codable, Equatable, Sendable {
+    public static let maxBytes = 20 * 1024 * 1024
+    public static let chunkBytes = 512 * 1024
+    public let transferID: UUID
+    public let name: String
+    public let target: String
+    public let total: Int
+    public let offset: Int
+    public var data: Data
+
+    public init(transferID: UUID, name: String, target: String, total: Int, offset: Int, data: Data) {
+        self.transferID = transferID
+        self.name = name
+        self.target = target
+        self.total = total
+        self.offset = offset
+        self.data = data
+    }
+
+    public static func validName(_ name: String) -> Bool {
+        !name.isEmpty && !name.hasPrefix(".") && name.utf8.count <= 255 &&
+            name.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: "/:\\"))) == nil
     }
 }

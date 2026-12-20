@@ -10,10 +10,48 @@ import Testing
 @testable import PadHostCore
 @testable import PadProtocol
 
+@Test func applicationActivationRecoversOnlyMissingOrFullyMinimizedWindows() {
+    func recovery(_ states: [Bool?]?) -> MacCGEventInjector.WindowRecovery {
+        .init(windows: states) { $0 }
+    }
+    #expect(recovery([]) == .reopen)
+    #expect(recovery([true, true]) == .restoreFirst)
+    #expect(recovery([true, false]) == .none)
+    #expect(recovery([false]) == .none)
+    #expect(recovery([true, nil]) == .none)
+    #expect(recovery(nil) == .none)
+}
+
 @Test func identifiesOnlyCodexComposerEditors() {
     #expect(CodexComposer.isComposer(classes: ["ProseMirror"], parentClasses: ["ComposerLayoutBody-abc"]))
     #expect(!CodexComposer.isComposer(classes: ["ProseMirror"], parentClasses: ["comment"]))
     #expect(!CodexComposer.isComposer(classes: ["search"], parentClasses: ["ComposerLayoutBody-abc"]))
+}
+
+@Test func codexArchiveRoutesTheEntireChordToOneProcess() throws {
+    let command = PadCommand.keyTap(keyCode: .a, modifiers: [.command, .shift], emitModifierFlagsChanged: true)
+    for active in [true, false] {
+        let global = LockedCounter()
+        let targeted = LockedCounter()
+        let resolutions = LockedCounter()
+        let injector = MacCGEventInjector(
+            accessibilityProvider: { true },
+            eventBuilder: { _ in CGEvent(source: nil) },
+            eventPoster: { _ in _ = global.next() },
+            activeCodexPoster: {
+                _ = resolutions.next()
+                guard active else { return nil }
+                return { _ in _ = targeted.next() }
+            }
+        )
+        #expect(injector.execute(command).ok)
+        #expect(resolutions.value == 1)
+        #expect(global.value == (active ? 0 : 6))
+        #expect(targeted.value == (active ? 6 : 0))
+        #expect(injector.keyTap(keyCode: .a, modifiers: .command, emitModifierFlagsChanged: true))
+        #expect(resolutions.value == 1)
+        #expect(global.value == (active ? 4 : 10))
+    }
 }
 
 private final class LockedCounter: @unchecked Sendable {
@@ -46,6 +84,8 @@ private final class FakePasteboardAccess: PadPasteboardAccess {
     var restoreOutcome: PadPasteboardRestoreOutcome = .restored
     var clearCalls = 0
     var writtenImage: Data?
+    var writtenFile: URL?
+    func setFileURL(_ url: URL) -> Bool { writtenFile = url; return true }
     func setPNG(_ data: Data) -> Bool { writtenImage = data; return true }
     var writtenStrings: [String] = []
     var restoreCalls: [(snapshot: [PadPasteboardItemSnapshot], expectedChangeCount: Int)] = []
@@ -194,6 +234,40 @@ private final class FakeRestoreOperations: PadPasteboardRestoreOperations {
 
 @Suite("PadHostCore Injector", .serialized)
 struct PadHostInjectorTests {
+    @Test("File relay preserves the name and bytes and rejects paths or changed targets")
+    @MainActor
+    func pasteFile() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        #expect(board.setString("original", forType: .string))
+        let access = SystemPadPasteboardAccess(pasteboard: board)
+        let boardName = board.name
+        nonisolated(unsafe) var received: URL?
+        let injector = MacCGEventInjector(frontmostID: { "app" }, pasteboardFactory: { access },
+                                         accessibilityProvider: { true }, pasteAction: { key in
+            #expect(!key)
+            MainActor.assumeIsolated {
+                received = (NSPasteboard(name: boardName).readObjects(forClasses: [NSURL.self]) as? [URL])?.first
+            }
+            return .init(ok: true)
+        })
+        let bytes = Data("%PDF-1.7".utf8)
+        func command(_ name: String, _ target: String) -> PadCommand {
+            .pasteFile(requestID: "test", chunk: .init(transferID: UUID(), name: name, target: target,
+                       total: bytes.count, offset: 0, data: bytes))
+        }
+        #expect(!injector.execute(command("../bad.pdf", "app")).ok)
+        #expect(!injector.execute(command("bad.pdf", "other")).ok)
+        #expect(received == nil)
+        #expect(injector.execute(command("中文 文件.pdf", "app")).ok)
+        let url = try #require(received)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        #expect(url.lastPathComponent == "中文 文件.pdf")
+        #expect(try Data(contentsOf: url) == bytes)
+        #expect(board.string(forType: .string) == "original")
+    }
+
     @Test("Image relay validates, pastes PNG without Return, and restores the original pasteboard")
     @MainActor
     func pasteImage() throws {
@@ -747,6 +821,15 @@ struct PadHostServerTrustTests {
         #expect(executor.commands.isEmpty)
         #expect(rogueTransport.sentCommands.contains(.pasteResult(requestID: "blocked", ok: false, message: "等待 Mac 端授权后才能发送")))
 
+        let transfer = UUID()
+        let size = PadFileChunk.chunkBytes
+        let first = PadFileChunk(transferID: transfer, name: "sample.docx", target: "app", total: size + 1,
+                                 offset: 0, data: Data(repeating: 255, count: size))
+        let last = PadFileChunk(transferID: transfer, name: first.name, target: first.target, total: first.total,
+                                offset: size, data: Data([42]))
+        server.handleIncomingCommand(.pasteFile(requestID: "blocked-file", chunk: first), from: rogueID)
+        #expect(rogueTransport.sentCommands.contains(.pasteResult(requestID: "blocked-file", ok: false,
+                                                                  message: "等待 Mac 端授权后才能发送")))
         // Rejecting rogue clears pending state and closes only rogue transport.
         server.rejectPendingDevice()
         #expect(rogueTransport.isClosed)
@@ -771,6 +854,20 @@ struct PadHostServerTrustTests {
         try await requireEventually {
             trustedTransport.sentCommands.contains(.pasteResult(requestID: "image", ok: true, message: nil))
         }
+        server.handleIncomingCommand(.pasteFile(requestID: "missing", chunk: last), from: trustedID)
+        #expect(trustedTransport.sentCommands.contains(.pasteResult(requestID: "missing", ok: false,
+                                                                    message: "文件传输无效，请重新选择")))
+        let frame = try PadFrameCodec.encode(.pasteFile(requestID: "first", chunk: first))
+        server.handleIncomingCommand(try PadFrameCodec.decodePayload(Data(frame.dropFirst(4))), from: trustedID)
+        #expect(executor.commands.count == 3)
+        #expect(trustedTransport.sentCommands.contains(.pasteResult(requestID: "first", ok: true, message: nil)))
+        server.handleIncomingCommand(.pasteFile(requestID: "last", chunk: last), from: trustedID)
+        try await requireEventually {
+            trustedTransport.sentCommands.contains(.pasteResult(requestID: "last", ok: true, message: nil))
+        }
+        var assembled = first
+        assembled.data.append(last.data)
+        #expect(executor.commands.last == .pasteFile(requestID: "last", chunk: assembled))
     }
 
     @Test("Supersedes prior pending request and enforces unauthenticated session limit")
@@ -1270,7 +1367,7 @@ struct PadHostMediaKeyTests {
         server.approvePendingDevice()
 
         let advertisedMediaKeys = trustedTransport.sentCommands.contains { command in
-            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, _, appSwitcher, _, _, _, _) = command {
+            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, _, appSwitcher, _, _, _, _, _, _) = command {
                 return mediaKeys == true && imagePaste == true && screenCapture == true && liveView == true && bracketKeys == true && composerFocus == true && appSwitcher == true
             }
             return false
@@ -2319,6 +2416,11 @@ struct PadHostLiveViewTests {
             .hello(clientID: "apps-rogue-456", clientName: "Rogue Phone", protocolVersion: PadServiceConstants.protocolVersion),
             from: rogueID
         )
+        let probe = UUID()
+        server.handleIncomingCommand(.ping(id: probe), from: rogueID)
+        #expect(!rogueTransport.sentCommands.contains(.pong(id: probe)))
+        server.handleIncomingCommand(.ping(id: probe), from: trustedID)
+        #expect(trustedTransport.sentCommands.contains(.pong(id: probe)))
         server.handleIncomingCommand(.runningAppsRequest(requestID: "rogue-req"), from: rogueID)
         server.handleIncomingCommand(.activateApp(bundleIdentifier: "sh.paseo.desktop"), from: rogueID)
         #expect(!rogueTransport.sentCommands.contains {
@@ -2354,6 +2456,11 @@ struct PadHostLiveViewTests {
                                         protocolVersion: PadServiceConstants.protocolVersion), from: session)
     server.approvePendingDevice()
     let request = UUID()
+    server.handleIncomingCommand(.codexArchive(request: request, thread: UUID()), from: session)
+    #expect(transport.sentCommands.contains {
+        if case let .codexArchived(id, message) = $0 { return id == request && message != nil }
+        return false
+    })
     server.handleIncomingCommand(.codexOpen(request: request, thread: UUID()), from: session)
     #expect(transport.sentCommands.contains {
         if case let .codexOpened(id, message) = $0 { return id == request && message != nil }

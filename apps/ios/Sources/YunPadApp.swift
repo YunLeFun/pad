@@ -72,6 +72,8 @@ struct ContentView: View {
     private let actionBridge = YunPadActionBridge.shared
     @State private var showImageRelay = false
     @State private var showMore = false
+    @State private var archiveSucceeded = false
+    @State private var archiveCandidate: PadCodexThread?
     @State private var chatSession: ChatSession?
     @State private var pendingChatView: UUID?
     private struct ChatSession: Identifiable { let id: UUID }
@@ -95,10 +97,12 @@ struct ContentView: View {
     @AppStorage("yunpad.syncCodexSelection") private var syncCodexSelection = true
     @AppStorage("yunpad.autoCodexLayout") private var autoCodexLayout = true
     @State private var editingStrip = false
-    @State private var lastCodexActivation = false
+    @AppStorage("yunpad.autoPaseoLayout") private var autoPaseoLayout = true
+    @AppStorage("yunpad.autoAntigravityLayout") private var autoAntigravityLayout = true
+    @State private var lastLayoutActivation: PadLayouts.Preset?
     @State private var layouts: PadLayouts = {
         var saved = PadLayouts.load(defaultName: "默认")
-        saved.installCodexLayout()
+        saved.installLibrary()
         return saved
     }()
     @AppStorage("yunpad.shortcuts") private var shortcutData = Data()
@@ -128,9 +132,24 @@ struct ContentView: View {
     private var currentReturn: PadQueueShortcut {
         isCodex && overrideCodexReturn ? codexReturn : primaryReturn
     }
-    private var codexActivation: Bool? {
-        guard !editingPanel, !editingStrip, !showMore, !showSettings, !showAppSwitcher else { return nil }
-        return autoCodexLayout && client.isConnected && isCodex
+    private func automaticLayout(_ preset: PadLayouts.Preset) -> Binding<Bool> {
+        switch preset {
+        case .codex: $autoCodexLayout
+        case .paseo: $autoPaseoLayout
+        case .antigravity: $autoAntigravityLayout
+        }
+    }
+
+    private enum LayoutActivation: Equatable {
+        case paused
+        case following(PadLayouts.Preset?)
+    }
+
+    private var layoutActivation: LayoutActivation {
+        guard !editingPanel, !editingStrip, !showMore, !showSettings, !showAppSwitcher else { return .paused }
+        guard client.isConnected else { return .following(nil) }
+        guard let preset = PadLayouts.Preset(kind: appProfile.kind) else { return .following(nil) }
+        return .following(automaticLayout(preset).wrappedValue ? preset : nil)
     }
 
     private var codexSelectionSession: UUID? {
@@ -141,6 +160,7 @@ struct ContentView: View {
     }
 
     private var isCodex: Bool { appProfile.kind == .codex }
+    @AppStorage("yunpad.keysOnly") private var keysOnly = false
     @State private var padMode = PadTouchpadMode.pointer
     @State private var focusNavActiveSessionID: UUID?
     @State private var isCaretSelecting = false
@@ -168,7 +188,7 @@ struct ContentView: View {
             let defaultWidth = min(424, proxy.size.width * 0.49)
             let defaultHeight = min(dockHeight > 0 ? dockHeight : (metrics.compact ? 240 : 300),
                                     max(60, proxy.size.height - (metrics.compact ? 220 : 270)))
-            let travel = max(0, split ? defaultWidth - 288 : defaultHeight - 64)
+            let travel = keysOnly ? 0 : max(0, split ? defaultWidth - 288 : defaultHeight - 64)
             let saved = split ? widthExpansion : heightExpansion
             let expansion = editingPanel ? 0 : min(travel, max(0, saved * travel + resizeOffset))
             let layout = split ? AnyLayout(HStackLayout(spacing: metrics.margin))
@@ -180,7 +200,7 @@ struct ContentView: View {
                             reserveGrip: !split && !isInputFocused && travel > 0,
                             reserveSideGrip: split && !isInputFocused && travel > 0
                         )
-                        .frame(minHeight: padMode == .focus && !split && !isInputFocused ? 210 : (padMode == .caret && !split && !isInputFocused ? 140 : 120), maxHeight: .infinity)
+                        .frame(minHeight: keysOnly ? 120 : padMode == .focus && !split && !isInputFocused ? 210 : (padMode == .caret && !split && !isInputFocused ? 140 : 120), maxHeight: .infinity)
                             .overlay(alignment: split ? .trailing : .bottom) {
                                 if !isInputFocused && travel > 0 {
                                     resizeGrip(split: split, travel: travel, expansion: expansion)
@@ -279,7 +299,7 @@ struct ContentView: View {
                 }
                 ToolbarItem(placement: .principal) { connectionBar }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    LayoutMenu(layouts: $layouts, autoCodex: $autoCodexLayout, editing: $editingStrip, editPanel: beginPanelEditing, chips: stripChips)
+                    LayoutMenu(layouts: $layouts, client: client, automaticLayout: automaticLayout, editing: $editingStrip, editPanel: beginPanelEditing, chips: stripChips)
                     hostMenu
                 }
             }
@@ -288,10 +308,10 @@ struct ContentView: View {
             showReturnChoices = false
             activeSecondaryButtonID = nil
         }
-        .onChange(of: codexActivation, initial: true) { _, active in
-            guard let active, active != lastCodexActivation else { return }
-            lastCodexActivation = active
-            layouts.setCodexActive(active)
+        .onChange(of: layoutActivation, initial: true) { _, activation in
+            guard case .following(let active) = activation, active != lastLayoutActivation else { return }
+            lastLayoutActivation = active
+            layouts.activate(active)
         }
         .onChange(of: layouts) { _, value in value.save() }
         .sheet(item: $chatSession, onDismiss: {
@@ -300,12 +320,22 @@ struct ContentView: View {
                 presentTool(.liveView)
             }
         }) { session in
-            CodexChatSwitcher(client: client, session: session.id) {
+            CodexChatSwitcher(client: client, session: session.id, archive: archiveThread) {
                 pendingChatView = session.id
                 chatSession = nil
             }
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
+        }
+        .archiveConfirmation($archiveCandidate, archive: archiveThread)
+        .onChange(of: client.activeSessionID) { _, _ in archiveCandidate = nil }
+        .task(id: client.codexBrowser.lastArchiveRequest) {
+            archiveSucceeded = false
+            guard client.codexBrowser.lastArchiveRequest != nil else { return }
+            HapticEngine.shared.play(.destructive)
+            archiveSucceeded = true
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { archiveSucceeded = false }
         }
         .task(id: codexSelectionSession) {
             if let session = codexSelectionSession {
@@ -322,7 +352,8 @@ struct ContentView: View {
         .sheet(isPresented: $showImageRelay) { ImageRelay(client: client) }
         .fullScreenCover(isPresented: $showScreenCapture) { ScreenCaptureStudio(client: client, showAirMouse: layouts.current.tools.visible.contains(PadTouchpadTool.airMouse.rawValue)) }
         .fullScreenCover(isPresented: $showLiveView) {
-            LiveScreenView(client: client, naturalScroll: naturalScroll, phoneDictation: phoneDictation)
+            LiveScreenView(client: client, naturalScroll: naturalScroll, phoneDictation: phoneDictation,
+                           showAirMouse: layouts.current.tools.visible.contains(PadTouchpadTool.airMouse.rawValue))
         }
         .sheet(isPresented: $showMore, onDismiss: {
             defer { pendingTool = nil }
@@ -398,7 +429,11 @@ struct ContentView: View {
                 return
             }
             #endif
-            client.handleScenePhaseActive()
+            if scenePhase == .active {
+                client.handleScenePhaseActive()
+            } else {
+                client.handleScenePhaseInactive()
+            }
             updateIdleTimer()
             syncHardwareVolumeMonitoring()
             consumePendingExternalActionIfReady()
@@ -407,6 +442,12 @@ struct ContentView: View {
             consumePendingExternalActionIfReady()
         }
         .onChange(of: scenePhase) { _, newPhase in
+            #if DEBUG
+            // The local screenshot fixture has no transport to answer a foreground ping.
+            if let preview = ProcessInfo.processInfo.environment["YUNPAD_PREVIEW_APP"], !preview.isEmpty {
+                return
+            }
+            #endif
             if newPhase == .background { client.stopPhoneMicrophone() }
             if newPhase != .active {
                 airMouse.stop()
@@ -420,6 +461,7 @@ struct ContentView: View {
                 updateIdleTimer()
                 consumePendingExternalActionIfReady()
             case .inactive, .background:
+                client.handleScenePhaseInactive()
                 UIApplication.shared.isIdleTimerDisabled = false
             @unknown default:
                 UIApplication.shared.isIdleTimerDisabled = false
@@ -480,6 +522,11 @@ struct ContentView: View {
             syncHardwareVolumeMonitoring()
         }
         .onChange(of: client.supportsFocusNavigation) { _, _ in
+            syncFocusNavigation()
+        }
+        .onChange(of: keysOnly) {
+            airMouse.stop()
+            dismissKeyMenus()
             syncFocusNavigation()
         }
         .onChange(of: padMode) { _, _ in
@@ -562,7 +609,7 @@ struct ContentView: View {
 
     @ViewBuilder private var inlineNotice: some View {
         let error = authenticationError ?? draftController.errorMessage
-        if let message = error ?? draftController.warningMessage {
+        if let message = error ?? draftController.warningMessage ?? (archiveSucceeded ? "会话已归档" : nil) {
             HStack(spacing: 6) {
                 Image(systemName: error == nil ? "info.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(error == nil ? Color.accentColor : .orange)
@@ -575,7 +622,70 @@ struct ContentView: View {
 
     private var sideGripWidth: CGFloat { 32 }
 
+    private var shortcutGrid: some View {
+        let actions = QuickAction.catalog(deck: activeDeck, terminal: isTerminal, extended: client.supportsExtendedKeys,
+                                          frontmostBundleID: client.hostFrontmostBundleID, shortcuts: shortcuts)
+        let ids = layouts.current.gridIDs(available: actions.map(\.id))
+        let catalog = Dictionary(actions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let accessible = dynamicTypeSize.isAccessibilitySize
+        return VStack(spacing: 6) {
+            modeSwitcher
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding([.top, .horizontal], 12)
+            if ids.isEmpty {
+                Text("没有更多快捷操作。点「更多功能」里的「编辑」可调整显示。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: accessible ? 150 : 82), spacing: 8)], spacing: 8) {
+                        ForEach(ids, id: \.self) { id in
+                            if let item = catalog[id] {
+                                deckButtonView(item, height: accessible ? 84 : 66, hero: false)
+                                    .disabled(!item.supported || client.pendingApprovalRequest != nil)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .id(layouts.selected)
+            }
+        }
+        .accessibilityIdentifier("yunpad.shortcutGrid")
+    }
+
     private func touchpad(reserveGrip: Bool, reserveSideGrip: Bool) -> some View {
+        Group {
+            if keysOnly && client.isConnected {
+                shortcutGrid
+            } else {
+                touchpadSurface(reserveGrip: reserveGrip, reserveSideGrip: reserveSideGrip)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let volumeToast {
+                HStack(spacing: 6) {
+                    Image(systemName: volumeToastSymbol(for: volumeToast))
+                    Text(volumeToastTitle(for: volumeToast))
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .capsuleSurface()
+                .padding(.top, 62)
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                .accessibilityHidden(true)
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: client.isConnected)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: client.connectionState)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: client.discoveredHosts.map(\.id))
+    }
+
+    private func touchpadSurface(reserveGrip: Bool, reserveSideGrip: Bool) -> some View {
         let session = client.isConnected && scenePhase == .active && client.pendingApprovalRequest == nil
             ? client.activeSessionID : nil
         let dark = colorScheme == .dark
@@ -625,11 +735,8 @@ struct ContentView: View {
         .overlay {
             if client.isConnected {
                 VStack {
-                    HStack {
-                        ViewThatFits(in: .horizontal) {
-                            modeSwitcher(showLabels: true)
-                            modeSwitcher(showLabels: false)
-                        }
+                    HStack(spacing: 0) {
+                        modeSwitcher
                         Spacer(minLength: 4)
                         HStack(spacing: 6) {
                             ForEach(layouts.current.tools.visible, id: \.self) { id in
@@ -698,26 +805,6 @@ struct ContentView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
         }
-        .overlay(alignment: .top) {
-            if let volumeToast {
-                HStack(spacing: 6) {
-                    Image(systemName: volumeToastSymbol(for: volumeToast))
-                    Text(volumeToastTitle(for: volumeToast))
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .capsuleSurface()
-                .padding(.top, 62)
-                .allowsHitTesting(false)
-                .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                .accessibilityHidden(true)
-            }
-        }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: client.isConnected)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: client.connectionState)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: client.discoveredHosts.map(\.id))
     }
 
     private func resizeGrip(split: Bool, travel: CGFloat, expansion: CGFloat) -> some View {
@@ -753,56 +840,63 @@ struct ContentView: View {
             .accessibilityAction(named: "恢复默认大小") { save(0) }
     }
 
-    private func modeSwitcher(showLabels: Bool) -> some View {
-        HStack(spacing: 0) {
-            ForEach(PadTouchpadMode.allCases, id: \.self) { mode in
-                let label: String = switch mode {
-                case .pointer: "指针"
-                case .caret: "光标"
-                case .focus: "焦点"
-                }
-                let identifier: String = switch mode {
-                case .pointer: "yunpad.mode.pointer"
-                case .caret: "yunpad.mode.caret"
-                case .focus: "yunpad.mode.focus"
-                }
-                Button {
-                    HapticEngine.shared.play(.click)
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { padMode = mode }
-                } label: {
-                    HStack(spacing: 4) {
-                        Group {
-                            switch mode {
-                            case .pointer:
-                                Image(systemName: "cursorarrow")
-                                    .font(.system(size: 14, weight: .semibold))
-                            case .caret:
-                                Image(uiImage: PadTouchpadMode.insertionCursor)
-                            case .focus:
-                                Image(systemName: "viewfinder")
-                                    .font(.system(size: 14, weight: .semibold))
-                            }
-                        }
-                        .accessibilityHidden(true)
-                        if showLabels { Text(label) }
-                    }
-                    .foregroundStyle(padMode == mode ? Color.accentColor : Color.secondary)
-                    .frame(width: showLabels ? 62 : 40, height: 44)
-                    .background {
-                        if padMode == mode {
-                            Capsule().fill(Color.accentColor.opacity(0.18)).padding(3)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel(label)
-                .accessibilityIdentifier(identifier)
-                .accessibilityAddTraits(padMode == mode ? .isSelected : [])
-            }
+    private var modeSwitcher: some View {
+        ViewThatFits(in: .horizontal) {
+            modeButtons(showSelectedLabel: true)
+            modeButtons(showSelectedLabel: false)
         }
+        .font(.subheadline.weight(.medium))
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .buttonStyle(.plain)
         .capsuleSurface()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("yunpad.padModeToggle")
+    }
+
+    private func modeButtons(showSelectedLabel: Bool) -> some View {
+        HStack(spacing: 0) {
+            modeButton(.pointer, "指针", Image(systemName: "cursorarrow"), showSelectedLabel)
+            modeButton(.caret, "光标", Image(uiImage: PadTouchpadMode.insertionCursor), showSelectedLabel)
+            modeButton(.focus, "焦点", Image(systemName: "viewfinder"), showSelectedLabel)
+            modeButton(nil, "按键", Image(systemName: "square.grid.3x3.fill"), showSelectedLabel)
+        }
+    }
+
+    // The keys grid replaces the touch surface and has no touch gesture mode.
+    private func modeButton(_ mode: PadTouchpadMode?, _ label: String, _ icon: Image, _ showSelectedLabel: Bool) -> some View {
+        let selected = keysOnly ? mode == nil : mode == padMode
+        let expanded = selected && showSelectedLabel
+        return Button {
+            guard !selected else { return }
+            HapticEngine.shared.play(.click)
+            touchpadHandle.reset()
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                if let mode { padMode = mode }
+                keysOnly = mode == nil
+            }
+        } label: {
+            HStack(spacing: 4) {
+                icon.font(.system(size: 15, weight: .semibold))
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                if expanded {
+                    Text(label).transition(.opacity)
+                }
+            }
+            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+            .frame(width: expanded ? 64 : 44, height: 44)
+            .background {
+                if selected {
+                    Capsule().fill(Color.accentColor.opacity(0.18)).padding(3)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("yunpad.mode.\(mode?.rawValue ?? "keys")")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var caretTools: some View {
@@ -921,6 +1015,14 @@ struct ContentView: View {
         .capsuleSurface()
     }
 
+    private var connectionDot: some View {
+        Circle()
+            .fill(statusColor)
+            .frame(width: 8, height: 8)
+            .background(Circle().fill(statusColor.opacity(0.14)).padding(-3))
+            .accessibilityHidden(true)
+    }
+
     private var connectionBar: some View {
         let hasIssue = !client.isConnected && (client.connectionIssue != nil || client.discoveryIssue != nil)
         let canInspectStatus = !client.isConnected || client.discoveryIssue != nil
@@ -933,10 +1035,7 @@ struct ContentView: View {
             }
         } label: {
             HStack(spacing: 7) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 8, height: 8)
-                    .background(Circle().fill(statusColor.opacity(0.14)).padding(-3))
+                if client.hostFrontmostApp == nil { connectionDot }
 
                 VStack(alignment: .leading, spacing: 2) {
                     if connectedHostName == nil || client.hostFrontmostApp == nil {
@@ -946,13 +1045,17 @@ struct ContentView: View {
                     }
                     if let appName = client.hostFrontmostApp {
                         let modeHint = appProfile.statusHint.map { " · \($0)" } ?? ""
-                        HStack(spacing: 4) {
-                            if let icon = appIcon {
-                                Image(uiImage: icon).renderingMode(.original).resizable()
-                                    .frame(width: 18, height: 18).accessibilityHidden(true)
-                            } else {
-                                Image(systemName: "app.dashed").accessibilityHidden(true)
+                        HStack(spacing: 6) {
+                            connectionDot
+                            Group {
+                                if let icon = appIcon {
+                                    Image(uiImage: icon).renderingMode(.original).resizable()
+                                } else {
+                                    Image(systemName: "app.dashed").resizable().scaledToFit()
+                                }
                             }
+                            .frame(width: 20, height: 20)
+                            .accessibilityHidden(true)
                             Text("\(appName)\(modeHint)")
                             if canOpenAppSwitcher {
                                 Image(systemName: "chevron.up.chevron.down")
@@ -961,11 +1064,11 @@ struct ContentView: View {
                                     .accessibilityHidden(true)
                             }
                         }
-                            .lineLimit(1)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 1)
-                            .background(.quaternary, in: Capsule())
-                            .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.quaternary, in: Capsule())
+                        .font(.subheadline.weight(.medium))
                     } else if case .awaitingApproval = client.connectionState {
                         Text("设备码：\(client.deviceShortCode)")
                             .font(.caption2.monospaced())
@@ -1014,16 +1117,28 @@ struct ContentView: View {
 
     private var hostMenu: some View {
         Menu {
-            if let connectedHostName, !client.discoveredHosts.contains(where: { $0.name == connectedHostName }) {
-                Label(connectedHostName, systemImage: "checkmark")
+            if let connectedHostName {
+                Section("已连接") {
+                    Label("✓ " + connectedHostName, systemImage: hostSymbol(connectedHostName))
+                        .accessibilityLabel("已连接，" + connectedHostName)
+                    if let appName = client.hostFrontmostApp, !appName.isEmpty {
+                        Label {
+                            Text("前台应用 · " + appName)
+                        } icon: {
+                            if let appIcon {
+                                Image(uiImage: appIcon).renderingMode(.original)
+                            } else {
+                                Image(systemName: "app.dashed")
+                            }
+                        }
+                        .accessibilityIdentifier("yunpad.hostMenu.frontmostApp")
+                    }
+                }
             }
-            if client.discoveredHosts.isEmpty && connectedHostName == nil {
-                Text(client.discoveryIssue?.title ?? "局域网暂未发现云板 Mac")
-            } else {
-                ForEach(client.discoveredHosts) { host in
-                    if host.name == connectedHostName {
-                        Label(host.name, systemImage: "checkmark")
-                    } else {
+            let otherHosts = client.discoveredHosts.filter { $0.name != connectedHostName }
+            if !otherHosts.isEmpty {
+                Section("可用设备") {
+                    ForEach(otherHosts) { host in
                         Button {
                             touchpadHandle.reset()
                             client.connect(to: host)
@@ -1032,19 +1147,21 @@ struct ContentView: View {
                         }
                     }
                 }
+            } else if connectedHostName == nil {
+                Label(client.discoveryIssue?.title ?? "局域网暂未发现云板 Mac", systemImage: "desktopcomputer")
             }
             Divider()
-            Button("重新搜索 Mac") {
+            Button("重新搜索 Mac", systemImage: "arrow.clockwise") {
                 client.retryDiscovery()
             }
             if client.lastConnectedHostName != nil {
-                Button("清除记住的主机") {
+                Button("清除记住的主机", systemImage: "eraser") {
                     client.clearRememberedHost()
                 }
             }
             if client.activeSessionID != nil {
                 Divider()
-                Button("断开连接", role: .destructive) {
+                Button("断开连接", systemImage: "xmark.circle", role: .destructive) {
                     touchpadHandle.reset()
                     client.disconnect()
                 }
@@ -1090,12 +1207,12 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 20, weight: .medium))
-                    .frame(width: 44, height: 44)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Circle())
             }
             .relayButton()
-            .accessibilityLabel("粘贴图片到 Mac")
-            .accessibilityHint("从相册或手机剪贴板选择图片")
+            .accessibilityLabel("粘贴图片或文件到 Mac")
+            .accessibilityHint("拍照、选照片、粘贴图片或选择文件")
             .accessibilityIdentifier("yunpad.image")
             .disabled(draftController.isSending)
 
@@ -1126,7 +1243,6 @@ struct ContentView: View {
             }
             .padding(.leading, 12)
             .padding(.trailing, hasDraft ? 0 : 12)
-            .frame(minHeight: 44, maxHeight: .infinity)
             .relayField()
 
             DraftSendButton(client: client, controller: draftController, autoReturn: pressReturnAfterPaste)
@@ -1174,7 +1290,7 @@ struct ContentView: View {
                                 moreKey(height: height)
                             } else if let item = catalog[id] {
                                 let hero = PadMainPanel.span(id) == 2
-                                deckButtonView(item.button, height: hero ? height - 10 : height, hero: hero)
+                                deckButtonView(item, height: hero ? height - 10 : height, hero: hero)
                                     .disabled(!item.supported)
                                     .opacity(item.supported ? 1 : 0.45)
                             }
@@ -1204,19 +1320,25 @@ struct ContentView: View {
     @ViewBuilder private func shortcutStrip(spacing: CGFloat) -> some View {
         let chips = stripChips
         let visible = layouts.current.strip.resolved(available: chips.filter(\.active).map(\.id)).visible
-        if !visible.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: spacing) {
-                    ForEach(visible, id: \.self) { id in
-                        if let item = chips.first(where: { $0.id == id }) {
-                            shortcutChip(item)
-                                .accessibilityIdentifier("yunpad.strip.\(id)")
-                        }
+        let arrowsFirst = appProfile.kind == .standard
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: spacing) {
+                if arrowsFirst { HorizontalArrowKeys(client: client).shortcutSurface(interactive: false) }
+                ForEach(visible, id: \.self) { id in
+                    if let item = chips.first(where: { $0.id == id }) {
+                        shortcutChip(item)
+                            .accessibilityIdentifier("yunpad.strip.\(id)")
                     }
                 }
+                if !arrowsFirst { HorizontalArrowKeys(client: client).shortcutSurface(interactive: false) }
             }
-            .id(layouts.selected)
+            .glassGroup()
+            .padding(.horizontal, 3)
+            .padding(.vertical, 4)
         }
+        .padding(.vertical, -4)
+        .id(layouts.selected)
+        .id(arrowsFirst)
     }
 
     private func openAppSwitcher() {
@@ -1262,7 +1384,14 @@ struct ContentView: View {
                         client.openCodexThread(destination, session: session)
                     }
                 } else {
-                    Button("切换会话", systemImage: "rectangle.stack", action: open)
+                    Button(action: open) {
+                        Label("切换会话", systemImage: "rectangle.stack")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 44)
+                            .shortcutSurface()
+                    }
+                    .buttonStyle(.plain)
                     shortcutButton(item)
                 }
             }
@@ -1279,6 +1408,19 @@ struct ContentView: View {
     }
 
     private func runShortcut(_ item: PadStripItem) {
+        if item.action == .archiveThread {
+            authenticationError = nil
+            guard client.supportsCodexArchive else {
+                authenticationError = "请更新 Mac 端云板以归档会话。"
+                return
+            }
+            guard let current = client.codexBrowser.current else {
+                authenticationError = "未识别当前会话，请在会话列表中左滑归档。"
+                return
+            }
+            archiveCandidate = current
+            return
+        }
         guard let command = item.command(extendedKeys: client.supportsExtendedKeys) else {
             authenticationError = "请更新 Mac 端云板以使用此快捷键。"
             return
@@ -1288,44 +1430,86 @@ struct ContentView: View {
                               style: item.sensitive ? .destructive : .standard))
     }
 
+    private func shortcutIcon(_ item: PadStripItem) -> String {
+        switch item.id {
+        case "prev-chat", "paseo-prev": "arrow.left"
+        case "next-chat", "paseo-next": "arrow.right"
+        case "prev-tab": "chevron.left"
+        case "next-tab": "chevron.right"
+        case "recent-chat", "paseo-recent": "clock.arrow.circlepath"
+        case "new-chat": "square.and.pencil"
+        case "search-chat": "magnifyingglass"
+        case "archive-chat": "archivebox"
+        case "attention-chat": "bell"
+        case "history-back": "arrow.uturn.left"
+        case "history-forward": "arrow.uturn.right"
+        case PadAppProfile.appSwitch.id: "rectangle.on.rectangle"
+        case PadStripItem.focusButton.id: PadStripItem.focusButton.systemImage
+        default: "command"
+        }
+    }
+
+    @ScaledMetric(relativeTo: .caption) private var shortcutTitleWidth: CGFloat = 68
+
     private func shortcutLabel(_ item: PadStripItem) -> some View {
-        VStack(spacing: 1) {
+        let showsChevron = item.id == "recent-chat" || item.id == PadAppProfile.appSwitch.id
+        let width = min(164, shortcutTitleWidth + (showsChevron ? 16 : 0))
+        return VStack(spacing: 1) {
             HStack(spacing: 3) {
+                if item.id.hasPrefix("custom-"), case .shortcut(let shortcut) = item.action {
+                    Image(systemName: shortcut.displayIcon)
+                        .font(.caption).actionTint(shortcut.displayColor)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: shortcutIcon(item))
+                        .font(.caption.weight(.semibold))
+                        .actionTint(item.id == "archive-chat" ? .orange : .accentColor)
+                        .accessibilityHidden(true)
+                }
                 Text(item.title).font(.caption.weight(.medium))
-                if item.id == "recent-chat" || item.id == PadAppProfile.appSwitch.id {
+                if showsChevron {
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
                 }
             }
             Text(item.legend).font(.caption2).foregroundStyle(.secondary)
         }
         .lineLimit(1)
-        .frame(minWidth: 68, maxWidth: 144, minHeight: 44)
+        .frame(minWidth: width, maxWidth: 164, minHeight: 44)
+        .padding(.vertical, 2)
         .padding(.horizontal, 6)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .shortcutSurface()
     }
 
     private func heroTitle(_ button: PadDeckButton) -> String {
         if button.id == "voice-f6" {
             if client.phoneMicrophoneActive { return client.phoneMicrophoneRecording ? "停止录音" : "取消连接" }
-            if phoneDictation { return "手机麦克风" }
-            return client.voiceInputActive ? "听写中" : "微信输入法"
+            if client.voiceInputActive { return "停止 Mac 听写" }
+            return phoneDictation ? "手机麦克风" : "微信输入法"
         }
         return currentReturn.displayName
     }
 
-    private func deckButtonView(_ button: PadDeckButton, height: CGFloat, hero: Bool) -> some View {
-        let listening = button.id == "voice-f6" && (client.voiceInputActive || client.phoneMicrophoneRecording)
+    private func deckButtonView(_ item: QuickAction, height: CGFloat, hero: Bool) -> some View {
+        let button = item.button
+        let phone = button.id == "voice-f6" && client.usesPhoneMicrophone(preferred: phoneDictation)
+        let listening = button.id == "voice-f6" && (phone ? client.phoneMicrophoneRecording : client.voiceInputActive)
         let label = Group {
             if hero {
                 HStack(spacing: 7) {
-                    Image(systemName: button.id == "voice-f6" ? (phoneDictation ? "iphone" : listening ? "waveform" : "mic.fill") : (currentReturn == .tab ? "arrow.right.to.line" : "return"))
-                        .font(.title3.weight(.semibold))
-                        .contentTransition(.symbolEffect(.replace))
+                    Group {
+                        if phone {
+                            PhoneMicrophoneIcon(recording: listening)
+                        } else {
+                            Image(systemName: button.id == "voice-f6" ? (listening ? "waveform" : "mic.fill") : (currentReturn == .tab ? "arrow.right.to.line" : "return"))
+                                .contentTransition(.symbolEffect(.replace))
+                        }
+                    }
+                    .font(.title3.weight(.semibold))
                     VStack(spacing: 1) {
                         Text(heroTitle(button)).font(.headline)
                             .contentTransition(.opacity)
                         if button.id == "voice-f6", !listening, !dynamicTypeSize.isAccessibilitySize {
-                            Text("F6 · 长按设置").font(.caption2.weight(.medium))
+                            Text(phone ? "长按设置" : "F6 · 长按设置").font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     Image(systemName: "chevron.down").font(.caption2.bold()).opacity(0.8)
@@ -1333,9 +1517,10 @@ struct ContentView: View {
             } else {
                 VStack(spacing: 3) {
                     if ["tab", "shift-tab"].contains(button.id) {
-                        Text(keyLegend(button)).font(.subheadline.weight(.semibold))
+                        Text(keyLegend(button)).font(.subheadline.weight(.semibold)).actionTint(item.tint)
                     } else {
                         Image(systemName: button.id == "select-all" ? "selection.pin.in.out" : button.systemImage)
+                            .actionTint(item.tint)
                             .font(.system(size: 17, weight: .medium))
                             .frame(height: 20)
                     }
@@ -1343,7 +1528,7 @@ struct ContentView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
-                .foregroundStyle(button.style == .destructive ? deckTint(for: button) ?? .primary : .primary)
+                .foregroundStyle(.primary)
             }
         }
         .lineLimit(1)
@@ -1367,6 +1552,8 @@ struct ContentView: View {
                 }
             } else if hero {
                 let voice = button.id == "voice-f6"
+                let secondaryVoice = voice && !listening
+                let fill = secondaryVoice ? Color.accentColor.opacity(0.14) : (listening ? Color.red : Color.accentColor)
                 let open = {
                     if voice {
                         HapticEngine.shared.play(.caretTick)
@@ -1376,10 +1563,9 @@ struct ContentView: View {
                     }
                 }
                 label
-                    .foregroundStyle(.white)
+                    .foregroundStyle(secondaryVoice ? Color.primary : Color.white)
                     .padding(.vertical, 5)
-                    .background((voice ? (listening ? Color.red : phoneDictation ? Color.teal : Color.green) : Color.accentColor).gradient,
-                                in: RoundedRectangle(cornerRadius: 18))
+                    .primaryKeySurface(tint: phone ? PhoneMicrophoneIcon.tint(recording: listening) : fill)
                     .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: heroTitle(button))
                     .contentShape(Rectangle())
                     .gesture(
@@ -1718,7 +1904,8 @@ struct ContentView: View {
     private var settings: some View {
         NavigationStack {
             Form {
-                Section {
+                ActionPaletteSettings()
+                Section("输入与操控") {
                     NavigationLink {
                         inputSettings
                     } label: { Label("语音、回车与文字", systemImage: "mic") }
@@ -1735,6 +1922,8 @@ struct ContentView: View {
                             gestureSettings
                         }.navigationTitle("触控与手势")
                     } label: { Label("触控与手势", systemImage: "hand.tap") }
+                }
+                Section("设备") {
                     NavigationLink {
                         Form {
                             LinkDiagnostics(client: client)
@@ -1752,8 +1941,6 @@ struct ContentView: View {
                         Text("触发语音输入").tag(PadHardwareVolumeAction.voiceInput)
                     }
                     .accessibilityIdentifier("yunpad.settings.hardwareVolume")
-                } header: {
-                    Text("侧边音量键")
                 } footer: {
                     Text(hardwareVolumeFooter)
                 }
@@ -1768,7 +1955,7 @@ struct ContentView: View {
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { showSettings = false } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showSettings = false } } }
         }
     }
 
@@ -1808,24 +1995,21 @@ struct ContentView: View {
 
     private var volumeSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Mac 音量")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
+            Text("Mac 音量").font(.subheadline.weight(.semibold))
 
             HStack(spacing: 10) {
                 Button {
                     sendMediaKey(.mute)
                 } label: {
-                    volumeButtonLabel(title: "静音", systemImage: "speaker.slash.fill", tint: .orange)
+                    volumeButtonLabel(title: "静音", systemImage: "speaker.slash.fill")
                 }
                 .buttonStyle(PadPressStyle())
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 19))
+                .panelCard()
                 .accessibilityLabel("静音")
                 .accessibilityIdentifier("yunpad.volume.mute")
 
                 RepeatableDeckButton(
-                    label: volumeButtonLabel(title: "音量 -", systemImage: "speaker.wave.1.fill", tint: .blue),
+                    label: volumeButtonLabel(title: "音量 -", systemImage: "speaker.wave.1.fill"),
                     sessionID: client.activeSessionID,
                     sceneIsActive: scenePhase == .active,
                     useCardSurface: true
@@ -1836,7 +2020,7 @@ struct ContentView: View {
                 .accessibilityIdentifier("yunpad.volume.down")
 
                 RepeatableDeckButton(
-                    label: volumeButtonLabel(title: "音量 +", systemImage: "speaker.wave.3.fill", tint: .blue),
+                    label: volumeButtonLabel(title: "音量 +", systemImage: "speaker.wave.3.fill"),
                     sessionID: client.activeSessionID,
                     sceneIsActive: scenePhase == .active,
                     useCardSurface: true
@@ -1852,7 +2036,7 @@ struct ContentView: View {
             Toggle("使用手机音量键控制", isOn: macVolumeButtonBinding)
                 .padding(.horizontal, 16)
                 .frame(minHeight: 50)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                .panelCard()
                 .accessibilityIdentifier("yunpad.more.hardwareVolume")
 
             if client.isConnected && !client.supportsMediaKeys {
@@ -1889,6 +2073,13 @@ struct ContentView: View {
                               systemImage: button.systemImage, command: currentReturn.command, style: button.style))
     }
 
+    private func archiveThread(_ thread: PadCodexThread) {
+        guard isCodex else { return }
+        perform(PadDeckButton(id: "archive-chat", title: "归档会话", subtitle: thread.title,
+                              systemImage: "archivebox", command: .codexArchive(request: UUID(), thread: thread.id),
+                              style: .destructive))
+    }
+
     private func perform(_ button: PadDeckButton) {
         if button.id == "voice-f6", phoneDictation || client.phoneMicrophoneActive {
             client.togglePhoneMicrophone()
@@ -1903,7 +2094,7 @@ struct ContentView: View {
             return
         }
         guard requireBiometricForSensitiveKeys, button.style == .destructive else {
-            if client.send(button.command) { HapticEngine.shared.play(hapticPattern(for: button.style)) }
+            if client.send(button.command), button.id != "archive-chat" { HapticEngine.shared.play(hapticPattern(for: button.style)) }
             return
         }
         let app = client.hostFrontmostBundleID
@@ -1925,7 +2116,7 @@ struct ContentView: View {
                 authenticationError = "操作环境已变化，请重新确认按键。"
                 return
             }
-            if client.send(button.command) { HapticEngine.shared.play(.destructive) }
+            if client.send(button.command), button.id != "archive-chat" { HapticEngine.shared.play(.destructive) }
         }
     }
 
@@ -1935,15 +2126,6 @@ struct ContentView: View {
         case .primary: return .click
         case .destructive: return .destructive
         case .standard: return .keyTap
-        }
-    }
-
-    private func deckTint(for button: PadDeckButton) -> Color? {
-        switch button.style {
-        case .accent: .green
-        case .primary: .accentColor
-        case .destructive: button.id == "interrupt" ? .red : .orange
-        case .standard: nil
         }
     }
 
@@ -1973,21 +2155,16 @@ struct ContentView: View {
         }
     }
 
-    private func volumeButtonLabel(title: String, systemImage: String, tint: Color) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: systemImage)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 34, height: 34)
-                .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
-                .accessibilityHidden(true)
+    private func volumeButtonLabel(title: String, systemImage: String) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: systemImage).actionIcon()
             Text(title)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity, minHeight: 82)
+        .frame(maxWidth: .infinity, minHeight: 68)
         .padding(.vertical, 4)
         .padding(.horizontal, 3)
         .contentShape(Rectangle())
@@ -2185,7 +2362,7 @@ struct ContentView: View {
     }
 
     private func syncFocusNavigation() {
-        let shouldRun = padMode == .focus
+        let shouldRun = !keysOnly && padMode == .focus
             && scenePhase == .active
             && client.isConnected
             && client.supportsFocusNavigation
@@ -2237,7 +2414,7 @@ struct ContentView: View {
                 }
             case .voiceInput:
                 guard volumeVoiceGate.shouldTrigger(now: ProcessInfo.processInfo.systemUptime) else { return }
-                if phoneDictation || client.phoneMicrophoneActive {
+                if client.usesPhoneMicrophone(preferred: phoneDictation) {
                     let stopping = client.phoneMicrophoneActive
                     dismissKeyMenus()
                     HapticEngine.shared.play(.voiceTrigger)
@@ -2318,7 +2495,7 @@ struct ClipboardRelayButton: View {
         } label: {
             Image(systemName: "doc.on.clipboard")
                 .font(.system(size: 18, weight: .medium))
-                .frame(width: 44, height: 44)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Circle())
         }
         .relayButton()
@@ -2353,7 +2530,7 @@ struct DraftSendButton: View {
                         }
                 }
             }
-            .frame(width: 44, height: 44)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .relayButton(prominent: true)
         .tint(Color.accentColor)
@@ -2451,7 +2628,7 @@ private struct RepeatableSurfaceModifier: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if useCardSurface {
-            content.background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 19))
+            content.panelCard()
         } else {
             content.keySurface()
         }
@@ -2575,9 +2752,11 @@ private struct AboutYunPad: View {
             Section("手势演示") { GestureGuide() }
             Section("使用指南") {
                 topic("切换与自定义快捷键", "command", [
-                    "横滑快捷栏，轻点「切换应用」返回上一个应用；轻点顶部应用名或长按「切换应用」可打开运行中的应用列表并直接切换。「上一标签」和「下一标签」发送 ⌃⇧Tab 和 ⌃Tab，Codex 可能切换标签或会话。",
+                    "轻点 ← 或 → 向 Mac 前台应用发送方向键。在支持方向键翻页的图片预览中，可切换上一张或下一张。",
+                    "横滑快捷栏，轻点「切换应用」返回上一个应用；轻点顶部应用名或长按「切换应用」可打开运行中的应用列表并直接切换。「上一标签」和「下一标签」默认发送 ⌃⇧Tab 和 ⌃Tab，Codex 可能切换标签或会话。",
+                    "在 Paseo 中，「上一会话」和「下一会话」按左侧工作区顺序切换。「上一标签」和「下一标签」只切换当前窗格内的标签，只有一个标签时画面不变。「最近会话」切回上次使用的工作区。",
                     "在 Codex 中，点「聚焦输入」将光标移回当前会话输入框，保留草稿。点会话标题选择项目和会话。「上一个」「下一个」按项目列表顺序切换，到首尾停止。「切回」在最近两个会话间切换。「待处理会话」跳到下一个需要关注的会话。在「设置 → 自定义快捷键 → 添加 Codex 会话快捷键」可添加会话 1 至 9。",
-                    "点右上角主机按钮旁的布局图标，可关闭「自动切换 Codex 布局」、另存或编辑布局。Codex 前台时，点「新建会话」发送 ⌘N，工作目录由 Codex 决定。",
+                    "点右上角主机按钮旁的布局图标，进入「布局库」可分别设置 Codex、Paseo 和 Antigravity 的自动切换。离开这些应用后恢复手选布局。Codex 前台时，点「新建会话」发送 ⌘N，工作目录由 Codex 决定。",
                     "在布局菜单中点「编辑主面板」，直接按住主面板按键拖动排序，点减号移除，点末尾的「添加」补回，最后点「完成」保存。长按「更多功能」中的快捷操作可以直接固定到主面板。",
                     "打开「更多功能」点「编辑」，拖动右侧手柄排序，点眼睛隐藏或显示，点「完成」保存。这里的排列独立于主面板。",
                     "在设置的自定义快捷键中添加、修改、排序或删除按钮。Skydive 预设只发送 ⌘D，需要先在 Mac 上配置对应快捷键。"
@@ -2586,7 +2765,7 @@ private struct AboutYunPad: View {
                     "在「更多功能 → 编辑」点图钉选择右上角显示的工具，拖动手柄排序。所有工具都可以收起。",
                     "拖动触控板下边缘的短条放大或缩小，分栏时拖动右边缘。双击短条恢复默认大小。",
                     "指针模式下，单指滑动移动，轻点左键。快速点两次，第二次按住滑动即可拖拽，抬手释放。",
-                    "双指同时轻点或静止按住约 0.18 秒触发右键。双指直接滑动可滚动页面，也可在触控板右侧上下箭头附近用单指滑动。三指轻点默认发送中键。",
+                    "双指同时轻点或静止按住约 0.18 秒触发右键。双指直接滑动可滚动页面，也可从触控板左右两侧的箭头处单指上下滑动。落指时滚动区会高亮，开始滚动时会轻震一次。三指轻点默认发送中键。",
                     "编辑文字时切换到光标模式。单指移动插入点，双指按词跳转。"
                 ])
                 topic("无障碍焦点切换", "viewfinder", [
@@ -2596,8 +2775,14 @@ private struct AboutYunPad: View {
                     "切回指针/光标、在 Mac 菜单栏点「停止焦点」、退到后台或断开连接后，高亮框与窗口监听会立即关闭，不留后台开销。"
                 ])
                 topic("粘贴手机图片", "photo", [
-                    "先在 Mac 上点入支持图片的输入框。点手机输入栏左侧的「＋」按钮，从相册选一张照片，或点「粘贴」读取手机剪贴板里的图片。",
+                    "先在 Mac 上点入支持图片的输入框。点手机输入栏左侧的「＋」按钮，点「拍照」拍摄并使用照片，无需保存到相册。也可以从相册选一张照片，或点「粘贴」读取手机剪贴板里的图片。",
+                    "要发送 PDF、Word 等附件，点「选文件」，一次可选择一个不超过 20 MiB 的文件。",
                     "核对预览和目标应用后点「粘贴到…」。图片可能会压缩，始终不会自动回车。请在 Mac 上确认附件后再发送。"
+                ])
+                topic("看屏时操作弹窗", "return", [
+                    "蓝色回车键确认默认选项。点 Tab 切换焦点，再点「空格」按下聚焦的按钮。焦点在输入框时会输入空格。",
+                    "全屏时点蓝色回车箭头确认，手指图标发送空格。「…」里可切换焦点、旋转或铺满画面。",
+                    "点相机框图标截取 Mac 屏幕，关闭截屏后回到看屏。窄屏全屏时可在「…」中找到截屏。"
                 ])
                 topic("远程截屏与标注", "camera.viewfinder", [
                     "轻点「更多功能」里的「截屏」即可把 Mac 当前屏幕定格到手机上。轻点任意窗口自动套框，拖动四角精裁，双指放大看清小字。",
@@ -2607,7 +2792,7 @@ private struct AboutYunPad: View {
                 topic("语音输入和文字直传", "mic", [
                     "先在 Mac 点入目标输入框。想先检查文字，点云板「输入文字」，再点 iPhone 系统键盘上的麦克风。结束听写后核对草稿，点纸飞机传送。手机键盘回车只换行。此方式无需微信输入法。",
                     "用 Mac 系统听写时，可在 Mac「系统设置 → 键盘 → 听写」设置组合键，再到云板「设置 → 自定义快捷键」添加相同组合键。点新建的快捷键，等 Mac 提示后再说，再点一次结束。",
-                    "语音按钮默认发送 F6，长按可切换麦克风。使用 Mac 微信输入法时，将「启动语音输入」设为单按 F6 并开启全局快捷键。等 Mac 出现听写提示再说，说完再点一次，确认文字上屏后再回车。「听写中」仅检测微信输入法。",
+                    "语音按钮默认发送 F6，长按可切换麦克风。使用 Mac 微信输入法时，将「启动语音输入」设为单按 F6 并开启全局快捷键。等 Mac 出现听写提示再说，说完再点一次，确认文字上屏后再回车。检测到微信输入法正在听写时，即使选了手机麦克风，也可点「停止 Mac 听写」。结束后再点即可用手机收音。",
                     fnConflictHint,
                     "复制手机文字后，点输入框左侧剪贴板图标直接粘贴，不自动回车，也不影响草稿。沉浸式看屏时点悬浮键盘即可打开输入栏。",
                     "手机收音需 macOS 14.2 或更高版本。在 Mac「隐私与安全性 → 录屏与系统录音 → 仅系统录音」添加微信输入法并重启输入法。此权限也允许它录制其他应用的声音。在 Mac 云板菜单点「配置 iPhone 麦克风」，再到微信输入法「语音输入」选择「云板 iPhone 麦克风」。声音加密传给 Mac，单次最长 5 分钟。「停止录音」表示手机已开始收音，请等 Mac 听写就绪再说。",
@@ -2653,7 +2838,7 @@ private struct AboutYunPad: View {
 // Bonjour advertises the display name, which may omit the Mac model.
 func hostSymbol(_ name: String) -> String {
     let model = name.lowercased().filter { $0.isLetter }
-    if model.contains("macbook") { return "laptopcomputer" }
+    if model.contains("macbook") { return "macbook" }
     if model.contains("macmini") { return "macmini" }
     if model.contains("macstudio") { return "macstudio" }
     if model.contains("macpro") { return "macpro.gen3" }
@@ -2666,9 +2851,52 @@ extension View {
             get: { enabled && client.microphoneError != nil },
             set: { if !$0 { client.microphoneError = nil } }
         )) {
-            Button("好") { client.microphoneError = nil }
+            if client.voiceInputActive && !client.phoneMicrophoneActive {
+                Button("停止 Mac 听写") {
+                    client.microphoneError = nil
+                    guard client.voiceInputActive, !client.phoneMicrophoneActive else { return }
+                    client.togglePhoneMicrophone()
+                }
+                Button("取消", role: .cancel) { client.microphoneError = nil }
+            } else {
+                Button("好") { client.microphoneError = nil }
+            }
         } message: {
             Text(client.microphoneError ?? "")
         }
+    }
+}
+
+struct HorizontalArrowKeys: View {
+    let client: PadLANClient
+
+    var body: some View {
+        HStack(spacing: 0) {
+            arrow(.leftArrow)
+            arrow(.rightArrow)
+        }
+        .overlay { Rectangle().fill(.separator).frame(width: 0.5, height: 18).allowsHitTesting(false) }
+        .buttonStyle(.plain)
+        .disabled(!client.isConnected || client.pendingApprovalRequest != nil)
+    }
+
+    private func arrow(_ key: PadKeyCode) -> some View {
+        let left = key == .leftArrow
+        let session = client.activeSessionID
+        return Button {
+            guard let session, session == client.activeSessionID, client.isConnected,
+                  client.pendingApprovalRequest == nil else { return }
+            if client.send(.keyTap(keyCode: key, modifiers: [], emitModifierFlagsChanged: false)) {
+                HapticEngine.shared.play(.keyTap)
+            }
+        } label: {
+            Image(systemName: left ? "arrow.left" : "arrow.right")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(left ? "向左键" : "向右键")
+        .accessibilityHint("发送到 Mac 前台应用，可用于切换图片")
+        .accessibilityIdentifier(left ? "yunpad.arrow.left" : "yunpad.arrow.right")
     }
 }

@@ -7,52 +7,65 @@ struct QuickAction: Identifiable {
     let id: String
     let button: PadDeckButton
     let tint: Color
+
+    private static func categoryColor(_ id: String) -> Color {
+        switch id {
+        case "interrupt", "close-tab": .red
+        case "paste", "copy", "cut", "redo", "undo-voice": .teal
+        case "bare-shift", "shift-return", "spotlight", "tab", "shift-tab": .indigo
+        case "find", "save": .orange
+        default: .blue
+        }
+    }
     let supported: Bool
 
-    init(_ button: PadDeckButton, tint: Color, slot: String? = nil, supported: Bool = true) {
+    init(_ button: PadDeckButton, tint: Color? = nil, slot: String? = nil, supported: Bool = true) {
         self.id = slot ?? button.id
         self.button = button
-        self.tint = tint
+        self.tint = tint ?? Self.categoryColor(button.id)
         self.supported = supported
     }
 
     static func catalog(deck: [PadDeckButton], terminal: Bool, extended: Bool,
                         frontmostBundleID: String?, shortcuts: [PadShortcut]) -> [Self] {
-        func chord(_ id: String, _ title: String, _ symbol: String, _ tint: Color,
+        func chord(_ id: String, _ title: String, _ symbol: String,
                    _ key: PadKeyCode, _ modifiers: PadModifierFlags = .command,
                    sensitive: Bool = false) -> Self {
             let shortcut = PadShortcut(title: title, key: key, modifiers: modifiers)
-            return Self(shortcut: shortcut, id: id, symbol: symbol, tint: tint,
+            return Self(shortcut: shortcut, id: id, symbol: symbol,
                         sensitive: sensitive, extended: extended)
         }
 
-        var items = [Self(PadDeckProfile.paste, tint: .teal)]
+        var items = [Self(PadDeckProfile.paste)]
+        if let shiftTab = deck.first(where: { $0.id == "shift-tab" }) {
+            items.append(Self(shiftTab))
+        }
         if let shift = deck.first(where: { $0.id == "bare-shift" }) {
-            items.append(Self(shift, tint: .indigo))
+            items.append(Self(shift))
         }
         if let line = deck.first(where: { $0.id == "shift-return" }) {
-            items.append(Self(line, tint: .purple))
+            items.append(Self(line))
         }
         items += [
-            Self(PadDeckProfile.cut, tint: .orange, supported: PadDeckProfile.isSupported(PadDeckProfile.cut, extendedKeys: extended)),
-            Self(PadDeckProfile.redo, tint: .mint, supported: PadDeckProfile.isSupported(PadDeckProfile.redo, extendedKeys: extended)),
-            chord("find", "查找", "magnifyingglass", .blue, .f),
-            chord("save", "保存", "square.and.arrow.down", .green, .s),
-            chord("new-chat", "新建会话", "square.and.pencil", .blue, .n),
-            chord("new-tab", "新建标签", "plus.square.on.square", .cyan, .t),
-            chord("restore-tab", "恢复标签", "clock.arrow.circlepath", .indigo, .t, [.command, .shift]),
-            Self(PadDeckProfile.closeTab, tint: .red, supported: PadDeckProfile.isSupported(PadDeckProfile.closeTab, extendedKeys: extended)),
-            chord("spotlight", "聚焦搜索", "sparkle.magnifyingglass", .pink, .space)
+            Self(PadDeckProfile.cut, supported: PadDeckProfile.isSupported(PadDeckProfile.cut, extendedKeys: extended)),
+            Self(PadDeckProfile.redo, supported: PadDeckProfile.isSupported(PadDeckProfile.redo, extendedKeys: extended)),
+            chord("find", "查找", "magnifyingglass", .f),
+            chord("save", "保存", "square.and.arrow.down", .s),
+            chord("new-chat", "新建会话", "square.and.pencil", .n),
+            chord("new-tab", "新建标签", "plus.square.on.square", .t),
+            chord("restore-tab", "恢复标签", "clock.arrow.circlepath", .t, [.command, .shift]),
+            Self(PadDeckProfile.closeTab, supported: PadDeckProfile.isSupported(PadDeckProfile.closeTab, extendedKeys: extended)),
+            chord("spotlight", "聚焦搜索", "sparkle.magnifyingglass", .space)
         ]
         if frontmostBundleID?.lowercased() == PadAppProfile.codexBundleID {
-            items.append(Self(PadStripItem.focusButton, tint: .blue))
+            items.append(Self(PadStripItem.focusButton))
         }
         if let alternate = deck.first(where: { $0.id == (terminal ? "escape" : "interrupt") }) {
-            items.append(Self(alternate, tint: terminal ? .gray : .red, slot: "context-key"))
+            items.append(Self(alternate, slot: "context-key"))
         }
         items += PadAppProfile.matchingShortcuts(shortcuts, frontmostBundleID: frontmostBundleID).map {
-            Self(shortcut: $0, id: "custom-\($0.id.uuidString)", symbol: "command",
-                 tint: .purple, sensitive: true, extended: extended)
+            Self(shortcut: $0, id: "custom-\($0.id.uuidString)", symbol: $0.displayIcon,
+                 sensitive: true, extended: extended)
         }
         return items
     }
@@ -66,24 +79,26 @@ struct QuickAction: Identifiable {
             default: slot
             }
             guard let button = deck.first(where: { $0.id == id }) else { return nil }
-            return Self(button, tint: slot == "voice-f6" ? .green : .blue, slot: slot)
+            return Self(button, slot: slot)
         }
         return primary + catalog(deck: deck, terminal: terminal, extended: extended,
                                  frontmostBundleID: bundle, shortcuts: shortcuts)
     }
 
-    private init(shortcut: PadShortcut, id: String, symbol: String, tint: Color,
+    private init(shortcut: PadShortcut, id: String, symbol: String,
                  sensitive: Bool, extended: Bool) {
         let key = PadDeckButton(id: id, title: shortcut.title, subtitle: shortcut.legend,
                                 systemImage: symbol,
                                 command: .keyTap(keyCode: shortcut.key, modifiers: shortcut.modifiers,
                                                  emitModifierFlagsChanged: true),
                                 style: sensitive ? .destructive : .standard)
-        self.init(key, tint: tint, supported: shortcut.command(extendedKeys: extended) != nil)
+        self.init(key, tint: id.hasPrefix("custom-") ? shortcut.displayColor : nil, supported: shortcut.command(extendedKeys: extended) != nil)
     }
 }
 
 extension PadTouchpadTool {
+    var iconColor: Color { self == .airMouse ? .orange : .purple }
+
     var title: String {
         switch self {
         case .liveView: "看屏"
@@ -97,14 +112,6 @@ extension PadTouchpadTool {
         case .liveView: "play.display"
         case .capture: "camera.viewfinder"
         case .airMouse: "gyroscope"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .liveView: .indigo
-        case .capture: .teal
-        case .airMouse: .orange
         }
     }
 }
@@ -129,7 +136,7 @@ struct ToolPlacementSection: View {
                     .accessibilityLabel(tool.title)
                     .accessibilityValue(pinned ? "已固定到触控板" : "仅在更多功能显示")
                     .accessibilityIdentifier("yunpad.tools.pin.\(id)")
-                    Image(systemName: tool.symbol).foregroundStyle(tool.tint).frame(width: 24)
+                    Image(systemName: tool.symbol).actionTint(tool.iconColor).frame(width: 24)
                     Text(tool.title)
                     Spacer()
                     Text(pinned ? "已固定" : "仅更多").font(.footnote).foregroundStyle(.secondary)
@@ -220,6 +227,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
     private func panel(_ actions: [QuickAction]) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                Text("触控板工具").font(.subheadline.weight(.semibold))
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 180 : 86), spacing: 10)], spacing: 10) {
                     ForEach(tools.order, id: \.self) { id in
                         if let tool = PadTouchpadTool(rawValue: id) {
@@ -238,13 +246,15 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                         }
                     }
                 }
-                volume()
                 if actions.isEmpty {
                     ContentUnavailableView("快捷操作已隐藏", systemImage: "eye.slash",
                                            description: Text("点左上角「编辑」重新显示。"))
                 } else {
-                    Text("长按快捷操作可固定到主面板")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    HStack {
+                        Text("快捷操作").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text("长按固定到主面板").font(.caption).foregroundStyle(.secondary)
+                    }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 200 : 100),
                                                 spacing: 10)], spacing: 10) {
                         ForEach(actions) { item in
@@ -273,6 +283,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                         Text("部分按键需要更新 Mac 端云板。").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                volume()
                 VStack(spacing: 0) {
                     NavigationLink {
                         ShortcutSettings(
@@ -281,26 +292,26 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                             frontmostBundleID: frontmostBundleID
                         )
                     } label: {
-                        link("自定义快捷键", symbol: "command", tint: .purple)
+                        link("自定义快捷键", symbol: "command")
                     }
-                    Divider().padding(.leading, 54)
+                    Divider().padding(.leading, 60)
                     NavigationLink {
                         Form { gestures() }.navigationTitle("触控与手势")
                     } label: {
-                        link("触控与手势", symbol: "hand.tap", tint: .teal)
+                        link("触控与手势", symbol: "hand.tap")
                     }
                 }
                 .buttonStyle(.plain)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+                .panelCard()
             }
             .padding(16)
         }
         .background(Color(.systemGroupedBackground))
     }
 
-    private func link(_ title: String, symbol: String, tint: Color) -> some View {
+    private func link(_ title: String, symbol: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).foregroundStyle(tint).frame(width: 26)
+            Image(systemName: symbol).actionIcon(symbol == "command" ? .indigo : .orange)
             Text(title)
             Spacer()
             Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
@@ -324,10 +335,10 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             .foregroundStyle(.primary)
-            .frame(maxWidth: .infinity, minHeight: 96)
+            .frame(maxWidth: .infinity, minHeight: 86)
             .padding(.vertical, 4)
             .padding(.horizontal, 3)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 19))
+            .panelCard()
             .contentShape(Rectangle())
         }
         .buttonStyle(PadPressStyle())
@@ -339,11 +350,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
 
     private func glyph(_ item: QuickAction) -> some View {
         Image(systemName: item.button.systemImage)
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(item.tint)
-            .frame(width: 34, height: 34)
-            .background(item.tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
-            .accessibilityHidden(true)
+            .actionIcon(item.tint)
     }
 
     private func editor(ids: [String], catalog: [String: QuickAction]) -> some View {
@@ -394,14 +401,13 @@ struct ToolTile: View {
     var body: some View {
         VStack(spacing: 6) {
             Image(systemName: tool.symbol)
-                .foregroundStyle(tool.tint)
-                .font(.system(size: 20, weight: .medium))
+                .actionIcon(tool.iconColor)
             Text(tool == .airMouse ? (active ? "移动中" : "按住飞鼠") : tool.title)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary)
         }
         .frame(maxWidth: .infinity, minHeight: 72)
-        .background(active ? tool.tint.opacity(0.18) : Color(.secondarySystemGroupedBackground),
+        .background(active ? Color.accentColor.opacity(0.18) : Color(.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 18))
         .contentShape(Rectangle())
     }

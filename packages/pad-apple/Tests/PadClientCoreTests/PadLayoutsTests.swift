@@ -29,6 +29,21 @@ import PadClientCore
     #expect(restored.items == [layouts.current])
 }
 
+@Test func paseoUsesOrderedTabsAndSeparateRecentSwitcher() {
+    let profile = PadAppProfile.resolve(frontmostAppName: nil, bundleIdentifier: "sh.paseo.desktop")
+    #expect(profile.kind == .paseo)
+    #expect(PadAppProfile.resolve(frontmostAppName: "Paseo", bundleIdentifier: nil).kind == .paseo)
+    #expect(PadAppProfile.resolve(frontmostAppName: "Paseo", bundleIdentifier: "other.app").kind == .standard)
+
+    let items = PadStripItem.catalog(profile: profile, shortcuts: [], bundle: "sh.paseo.desktop").filter(\.active)
+    #expect(items.map(\.title) == ["切换应用", "上一会话", "下一会话", "上一标签", "下一标签", "最近会话"])
+    #expect(items.map(\.legend) == ["⌘Tab", "⌘[", "⌘]", "⇧⌘[", "⇧⌘]", "⌃Tab"])
+    #expect(items.allSatisfy { $0.command(extendedKeys: true) != nil })
+    #expect(items.filter { $0.command(extendedKeys: false) != nil }.map(\.id) == ["app-switch", "paseo-recent"])
+    let catalog = PadStripItem.catalog(profile: .standard, shortcuts: [], bundle: nil)
+    #expect(catalog.first { $0.id == "paseo-recent" }?.active == false)
+}
+
 @Test func stripResolvesCommandsAndScopeAcrossApps() throws {
     let scoped = PadShortcut(title: "Scoped", key: .k, modifiers: .command, appBundleID: "com.openai.codex")
     let standard = PadStripItem.catalog(profile: .standard, shortcuts: [scoped], bundle: nil)
@@ -38,6 +53,13 @@ import PadClientCore
     let ids = saved.resolved(available: codex.map(\.id)).visible
     #expect(ids.prefix(2) == ["app-switch", "new-chat"])
     #expect(codex.first { $0.id == "new-chat" }?.legend == "⌘N")
+    #expect(PadLayouts.codexStrip.visible.contains("archive-chat"))
+    #expect(ids.filter { $0 == "archive-chat" }.count == 1)
+    let archive = try #require(codex.first { $0.id == "archive-chat" })
+    #expect(archive.sensitive)
+    #expect(archive.action == .archiveThread)
+    #expect(archive.command(extendedKeys: true) == nil)
+    #expect(archive.legend == "当前会话")
     #expect(codex.last?.action == .shortcut(scoped))
     #expect(codex.last?.sensitive == true)
     let other = PadStripItem.catalog(profile: .antigravity, shortcuts: [], bundle: nil)
@@ -81,12 +103,12 @@ import PadClientCore
     let available = Set(PadMainPanel.defaults)
     var panel = PadMainPanel()
     #expect(panel.rows(available: available, accessible: false) == [
-        ["voice-f6", "return"], ["escape", "tab", "shift-tab", "backspace"],
-        ["undo-voice", "copy", "select-all", "more"]
+        ["voice-f6", "return"], ["escape", "tab", "undo-voice", "backspace"],
+        ["select-all", "copy", "find", "more"]
     ])
-    panel.order = ["copy", "return", "paste", "copy", "custom-a", "removed", "more"]
-    let active = available.union(["paste", "custom-a"])
-    #expect(panel.rows(available: active, accessible: false) == [["copy", "return", "paste"], ["custom-a", "more"]])
+    panel.order = ["copy", "return", "shift-tab", "copy", "custom-a", "removed", "more"]
+    let active = available.union(["shift-tab", "custom-a"])
+    #expect(panel.rows(available: active, accessible: false) == [["copy", "return", "shift-tab"], ["custom-a", "more"]])
     #expect(panel.rows(available: available, accessible: true) == [["copy"], ["return"], ["more"]])
     #expect(panel.order.contains("custom-a"))
     #expect(PadMainPanel(order: []).rows(available: active, accessible: false) == [["more"]])
@@ -101,7 +123,7 @@ import PadClientCore
     var layouts = PadLayouts.load(from: defaults, defaultName: "Default")
     #expect(layouts.current.panel.order == PadMainPanel.defaults)
     layouts.current.panel.toggle("voice-f6")
-    layouts.current.panel.toggle("paste")
+    layouts.current.panel.toggle("shift-tab")
     let original = layouts.current
     layouts.duplicate(name: "Copy")
     #expect(layouts.current.panel == original.panel)
@@ -112,17 +134,17 @@ import PadClientCore
     loaded.select(original.id)
     #expect(loaded.current == original)
     #expect(!loaded.current.panel.order.contains("voice-f6"))
-    #expect(loaded.current.panel.order.last == "paste")
+    #expect(loaded.current.panel.order.last == "shift-tab")
 }
 
 @Test func mainPanelAvoidsAnOrphanedMoreKey() {
-    let panel = PadMainPanel(order: PadMainPanel.defaults + ["paste"])
+    let panel = PadMainPanel(order: PadMainPanel.defaults + ["shift-tab"])
     let available = Set(panel.order)
     let wide = panel.rows(available: available, accessible: false, fitsFive: true)
     #expect(wide.count == 3)
-    #expect(wide.last == ["undo-voice", "copy", "select-all", "paste", "more"])
+    #expect(wide.last == ["select-all", "copy", "find", "shift-tab", "more"])
     let narrow = panel.rows(available: available, accessible: false)
-    #expect(narrow.last == ["paste", "more"])
+    #expect(narrow.last == ["shift-tab", "more"])
     #expect(narrow.flatMap { $0 } == panel.order + ["more"])
 }
 
@@ -133,8 +155,8 @@ import PadClientCore
     var layouts = PadLayouts(name: "Default")
     layouts.duplicate(name: "Codex")
     let manual = layouts.current
-    layouts.setCodexActive(true)
-    layouts.setCodexActive(true)
+    layouts.activate(.codex)
+    layouts.activate(.codex)
     #expect(layouts.items.count == 3)
     #expect(layouts.current.name == "Codex 2")
     #expect(layouts.current.strip.visible.prefix(5) == ["new-chat", "recent-chat", "focus-composer", "history-back", "history-forward"])
@@ -143,24 +165,24 @@ import PadClientCore
     layouts.save(to: defaults)
     var restored = PadLayouts.load(from: defaults, defaultName: "Default")
     #expect(restored.current == manual)
-    restored.setCodexActive(true)
+    restored.activate(.codex)
     #expect(restored.current == layouts.current)
-    restored.setCodexActive(false)
+    restored.activate(nil)
     #expect(restored.current == manual)
     layouts.duplicate(name: "Copy")
-    layouts.setCodexActive(false)
+    layouts.activate(nil)
     #expect(layouts.current.name == "Copy")
 }
 
 @Test func migratesComposerActionWithoutReorderingExistingShortcuts() {
     var layouts = PadLayouts(name: "Default")
-    layouts.setCodexActive(true)
+    layouts.activate(.codex)
     layouts.current.strip = PadActionLayout(order: ["recent-chat", "new-chat", "next-chat"], hidden: ["next-chat"])
-    layouts.installCodexLayout()
-    layouts.installCodexLayout()
+    layouts.installLibrary()
+    layouts.installLibrary()
     #expect(layouts.current.strip.visible == ["recent-chat", "new-chat", "focus-composer"])
     layouts.current.strip.hidden.insert("focus-composer")
-    layouts.installCodexLayout()
+    layouts.installLibrary()
     #expect(layouts.current.strip.visible == ["recent-chat", "new-chat"])
 }
 
@@ -177,4 +199,74 @@ import PadClientCore
         draft.move("tab", to: id, available: available)
     }
     #expect(draft == initial)
+}
+
+@Test func libraryRestoresManualLayoutAcrossConsecutiveApps() throws {
+    var layouts = PadLayouts(name: "Default")
+    let original = layouts.current
+    layouts.installLibrary()
+    layouts.installLibrary()
+    #expect(layouts.items.count == 4)
+    #expect(!layouts.canDeleteCurrent)
+    layouts.activate(.codex)
+    layouts.activate(.paseo)
+    #expect(layouts.current.strip.visible == ["paseo-prev", "paseo-next", "paseo-recent", "prev-tab", "next-tab", "app-switch"])
+    layouts.current.strip.hidden.insert("next-tab")
+    layouts.current.panel = PadMainPanel(order: ["tab", "return"])
+    let paseo = layouts.current
+    layouts.activate(.antigravity)
+    #expect(layouts.current.strip.visible == ["new-chat", "prev-chat", "next-chat", "search-chat", "archive-chat", "app-switch"])
+    #expect(layouts.current.panel == original.panel)
+    #expect(!layouts.canDeleteCurrent)
+    layouts.current.name = "AG"
+    layouts.installLibrary()
+    layouts.activate(.paseo)
+    #expect(layouts.current == paseo)
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    layouts.save(to: defaults)
+    var restored = PadLayouts.load(from: defaults, defaultName: "Default")
+    #expect(restored.current == original)
+    restored.activate(.paseo)
+    #expect(restored.current == paseo)
+    restored.activate(.antigravity)
+    #expect(restored.current.name == "AG")
+    restored.activate(nil)
+    #expect(restored.current == original)
+    restored.duplicate(name: "Manual")
+    restored.activate(.paseo)
+    restored.activate(.antigravity)
+    restored.activate(nil)
+    #expect(restored.current.name == "Manual")
+    restored.deleteCurrent()
+    #expect(restored.current == original)
+}
+
+@Test func paseoMigratesWorkspaceNavigationWithoutLosingCustomizations() throws {
+    var layouts = PadLayouts(name: "Default")
+    layouts.activate(.paseo)
+    layouts.current.strip = .init(order: ["prev-tab", "next-tab", "paseo-recent", "app-switch"], hidden: ["prev-tab"])
+    layouts.installLibrary()
+    #expect(layouts.current.strip.order == PadLayouts.Preset.paseo.strip.order)
+    #expect(layouts.current.strip.hidden == ["prev-tab"])
+    layouts.current.strip.order = ["next-tab", "app-switch", "prev-tab"]
+    layouts.installLibrary()
+    layouts.installLibrary()
+    #expect(layouts.current.strip.order == ["paseo-prev", "paseo-next", "next-tab", "app-switch", "prev-tab"])
+    layouts.duplicate(name: "Copy")
+    let copy = try JSONDecoder().decode(PadLayouts.self, from: JSONEncoder().encode(layouts))
+    #expect(copy.current.iconPreset == .paseo)
+    #expect(copy.canDeleteCurrent)
+    #expect(PadLayouts.Preset(kind: .standard) == nil)
+}
+
+@Test func shortcutGridRespectsPinsVisibilityAndActiveApp() {
+    var layout = PadLayouts(name: "Grid").current
+    layout.more = .init(order: ["save", "custom-a", "paste", "find"], hidden: ["paste"])
+    let ids = ["find", "paste", "save", "cut"]
+    #expect(layout.gridIDs(available: ids) == ["save", "cut"])
+    layout.panel.toggle("save")
+    #expect(layout.gridIDs(available: ids + ["custom-a"]) == ["custom-a", "cut"])
+    #expect(layout.gridIDs(available: ["save", "paste"]) == [])
 }

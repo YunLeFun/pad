@@ -113,3 +113,27 @@ import PadProtocol
     browser.reset()
     #expect(browser.projectThreads.isEmpty)
 }
+
+@Test @MainActor func archiveWaitsForMatchingSuccessAndClearsNavigation() throws {
+    let browser = PadCodexBrowser()
+    let row = PadCodexThread(id: UUID(), projectID: UUID(), project: "Pad", title: "Test", updatedAt: .now)
+    let page = try #require(browser.begin())
+    browser.receive(page, threads: [row], more: false, error: nil)
+    let selection = try #require(browser.beginSelection())
+    browser.selected(selection, thread: row)
+    let failed = UUID()
+    #expect(browser.beginArchive(failed, thread: row.id))
+    browser.archived(UUID(), error: nil)
+    browser.opened(failed, error: nil)
+    #expect(browser.opening == row.id)
+    browser.archived(failed, error: "failed")
+    #expect(browser.current == row)
+    #expect(browser.error == "failed")
+    let success = UUID()
+    #expect(browser.beginArchive(success, thread: row.id))
+    browser.archived(success, error: nil)
+    #expect(browser.lastArchiveRequest == success)
+    #expect(browser.position == nil)
+    #expect(browser.displayedThreads.isEmpty)
+    #expect(!browser.beginArchive(UUID(), thread: row.id))
+}

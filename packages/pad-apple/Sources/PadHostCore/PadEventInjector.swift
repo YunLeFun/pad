@@ -101,6 +101,7 @@ public protocol PadPasteboardAccess: AnyObject {
     func clearContents() -> Int
     func setString(_ string: String) -> Bool
     func setPNG(_ data: Data) -> Bool
+    func setFileURL(_ url: URL) -> Bool
     func restoreSnapshot(
         _ snapshot: [PadPasteboardItemSnapshot],
         expectedChangeCount: Int
@@ -198,6 +199,10 @@ public final class SystemPadPasteboardAccess: PadPasteboardAccess {
         restoreOps.clearContents()
     }
 
+    public func setFileURL(_ url: URL) -> Bool {
+        pasteboard.setString(url.absoluteString, forType: .fileURL)
+    }
+
     public func setPNG(_ data: Data) -> Bool {
         pasteboard.setData(data, forType: .png)
     }
@@ -251,6 +256,7 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
     private let pasteAction: (@Sendable (_ pressReturnAfter: Bool) -> PadCommandExecutionResult)?
     private let eventBuilder: KeyboardEventBuilder
     private let eventPoster: KeyboardEventPoster
+    private let activeCodexPoster: @Sendable () -> KeyboardEventPoster?
     private let heldButtonsLock = NSLock()
     private var heldButtons: Set<PadMouseButton> = []
 
@@ -266,6 +272,13 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
         self.pasteAction = pasteAction
         self.eventBuilder = Self.defaultBuildEvent
         self.eventPoster = { $0.post(tap: .cghidEventTap) }
+        self.activeCodexPoster = {
+            guard let app = NSRunningApplication.runningApplications(
+                withBundleIdentifier: PadAppProfile.codexBundleID
+            ).first(where: \.isActive) else { return nil }
+            let pid = app.processIdentifier
+            return { $0.postToPid(pid) }
+        }
     }
 
     init(
@@ -274,7 +287,8 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
         accessibilityProvider: @escaping @Sendable () -> Bool = { MacCGEventInjector.hasAccessibilityPermission },
         pasteAction: (@Sendable (_ pressReturnAfter: Bool) -> PadCommandExecutionResult)? = nil,
         eventBuilder: @escaping KeyboardEventBuilder,
-        eventPoster: @escaping KeyboardEventPoster
+        eventPoster: @escaping KeyboardEventPoster,
+        activeCodexPoster: @escaping @Sendable () -> KeyboardEventPoster? = { nil }
     ) {
         self.frontmostID = frontmostID
         self.pasteboardFactory = pasteboardFactory
@@ -282,6 +296,7 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
         self.pasteAction = pasteAction
         self.eventBuilder = eventBuilder
         self.eventPoster = eventPoster
+        self.activeCodexPoster = activeCodexPoster
     }
 
     public static var hasAccessibilityPermission: Bool {
@@ -296,9 +311,9 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
     @discardableResult
     public func execute(_ command: PadCommand) -> PadCommandExecutionResult {
         switch command {
-        case .microphoneStart, .microphoneReady, .microphoneAudio, .microphoneStop, .motionOffer, .motionStart, .motionSync, .hello, .helloAck, .hostState, .pasteResult, .composerFocusFailed,
+        case .ping, .pong, .microphoneStart, .microphoneReady, .microphoneAudio, .microphoneStop, .motionOffer, .motionStart, .motionSync, .hello, .helloAck, .hostState, .pasteResult, .composerFocusFailed,
              .focusNavStart, .focusNavStop, .focusNavRefresh, .focusNavMove, .focusNavJumpToInput, .focusNavActivate, .focusNavState,
-             .codexSelectionRequest, .codexSelection, .codexList, .codexPage, .codexOpen, .codexOpened,
+             .codexSelectionRequest, .codexSelection, .codexList, .codexPage, .codexOpen, .codexOpened, .codexArchive, .codexArchived,
              .runningAppsRequest, .runningAppsResponse, .activateApp,
              .approvalRequest, .approvalResponse, .approvalCancelled,
              .screenCaptureRequest, .screenCaptureFrame, .screenCaptureError,
@@ -328,6 +343,29 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
         case let .pasteText(_, text, pressReturnAfter):
             guard !text.isEmpty else { return .init(ok: false, message: "文本为空") }
             return pasteSerialized(.text(text), pressReturnAfter: pressReturnAfter)
+        case let .pasteFile(_, file):
+            guard file.offset == 0, file.data.count == file.total, !file.target.isEmpty,
+                  (1...PadFileChunk.maxBytes).contains(file.total), PadFileChunk.validName(file.name) else {
+                return .init(ok: false, message: "文件无效或过大")
+            }
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let url = directory.appendingPathComponent(file.name)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+            } catch { return .init(ok: false, message: "Mac 无法创建临时目录") }
+            do {
+                try file.data.write(to: url, options: .withoutOverwriting)
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                return .init(ok: false, message: "Mac 无法写入临时文件")
+            }
+            let result = pasteSerialized(.file(url, file.target), pressReturnAfter: false)
+            // Some apps defer opening the URL until the user sends their message.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + (result.ok ? 3600 : 0)) {
+                try? FileManager.default.removeItem(at: directory)
+            }
+            return result
         case let .pasteImage(_, data, target):
             guard !target.isEmpty, let png = Self.normalizedPNG(data) else {
                 return .init(ok: false, message: "图片无效或尺寸过大")
@@ -387,6 +425,13 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
             modifiers: modifiers,
             emitModifierFlagsChanged: emitModifierFlagsChanged
         )
+        // Pin the full archive chord to the active Codex process so global
+        // screenshot hotkeys cannot consume it. Never retry it globally.
+        if keyCode == .a, modifiers == [.command, .shift], let poster = activeCodexPoster() {
+            guard let prepared = buildPreparedEvents(from: specs) else { return false }
+            postPreparedEvents(prepared, using: poster)
+            return true
+        }
         return buildAndPost(specs)
     }
 
@@ -449,9 +494,9 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
         return prepared
     }
 
-    private func postPreparedEvents(_ events: [(CGEvent, useconds_t)]) {
+    private func postPreparedEvents(_ events: [(CGEvent, useconds_t)], using poster: KeyboardEventPoster? = nil) {
         for (event, delayUs) in events {
-            eventPoster(event)
+            (poster ?? eventPoster)(event)
             if delayUs > 0 {
                 usleep(delayUs)
             }
@@ -540,6 +585,17 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
     private enum Content: Sendable {
         case text(String)
         case image(Data, String?)
+        case file(URL, String)
+
+        var isText: Bool { if case .text = self { true } else { false } }
+
+        var target: String? {
+            switch self {
+            case .text: nil
+            case .image(_, let target): target
+            case .file(_, let target): target
+            }
+        }
     }
 
     // Bound decoded dimensions before allocating pixels. Publish only a fresh PNG.
@@ -600,7 +656,7 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
                 )
             }
 
-            if case let .image(_, target) = content, let target, self.frontmostID() != target {
+            if let target = content.target, self.frontmostID() != target {
                 return .failed(.init(ok: false, message: "Mac 前台应用已切换，已取消粘贴"))
             }
             let afterClearCount = pasteboard.clearContents()
@@ -617,6 +673,7 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
             let written = switch content {
             case .text(let text): pasteboard.setString(text)
             case .image(let png, _): pasteboard.setPNG(png)
+            case .file(let url, _): pasteboard.setFileURL(url)
             }
             guard written else {
                 let restore = pasteboard.restoreSnapshot(captured, expectedChangeCount: afterClearCount)
@@ -653,8 +710,8 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
         }
 
         let injectionResult: PadCommandExecutionResult
-        if case let .image(_, target) = content,
-           !runOnMainSync({ (target == nil || self.frontmostID() == target) && factory().changeCount == injectedCount }) {
+        if !content.isText,
+           !runOnMainSync({ (content.target == nil || self.frontmostID() == content.target) && factory().changeCount == injectedCount }) {
             injectionResult = .init(ok: false, message: "应用或剪贴板已改变，已取消粘贴")
         } else if let pasteAction {
             injectionResult = pasteAction(pressReturnAfter)
@@ -842,54 +899,68 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
     public func activateApplication(bundleID: String) -> Bool {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let outcome = runOnMainSync { () -> (ok: Bool, pid: pid_t?) in
+        let outcome = runOnMainSync { () -> (activated: Bool, pid: pid_t)? in
             let candidates = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed)
             guard let app = candidates.first(where: { $0.activationPolicy == .regular && !$0.isTerminated })
-                ?? candidates.first(where: { !$0.isTerminated }) else {
-                return (false, nil)
-            }
+                ?? candidates.first(where: { !$0.isTerminated }) else { return nil }
             if app.isHidden {
                 app.unhide()
             }
             let activated = app.activate(options: [])
-            let isFront = activated || NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
-            if !isFront, let url = app.bundleURL {
-                let config = NSWorkspace.OpenConfiguration()
-                config.activates = true
-                config.createsNewApplicationInstance = false
-                NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
-                return (true, app.processIdentifier)
-            }
-            return (isFront, app.processIdentifier)
+                || NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+            return (activated, app.processIdentifier)
         }
-        if outcome.ok, let pid = outcome.pid, accessibilityProvider() {
-            unminimizeWindowIfAllMinimized(for: pid)
+        guard let outcome else { return false }
+        let pid = outcome.pid
+        let recovery = accessibilityProvider() ? recoverWindows(for: pid) : WindowRecovery.none
+        guard !outcome.activated || recovery == .reopen else { return true }
+
+        // Activation alone does not send a reopen event to a resident app.
+        return runOnMainSync {
+            guard let app = NSRunningApplication(processIdentifier: pid),
+                  app.bundleIdentifier == trimmed, !app.isTerminated,
+                  let url = app.bundleURL else { return false }
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            config.createsNewApplicationInstance = false
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
+            return true
         }
-        return outcome.ok
     }
 
-    private func unminimizeWindowIfAllMinimized(for pid: pid_t) {
-        let appElement = AXUIElementCreateApplication(pid)
-        var windowsValue: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue) == .success,
-              let windows = windowsValue as? [AXUIElement],
-              !windows.isEmpty else {
-            return
-        }
-        var firstMinimized: AXUIElement?
-        for window in windows {
-            var minimizedValue: CFTypeRef?
-            let status = AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimizedValue)
-            guard status == .success, (minimizedValue as? Bool) == true else {
+    enum WindowRecovery {
+        case none, restoreFirst, reopen
+
+        init<Window>(windows: [Window]?, isMinimized: (Window) -> Bool?) {
+            // An unavailable window list is not evidence that the app has no windows.
+            guard let windows else {
+                self = .none
                 return
             }
-            if firstMinimized == nil {
-                firstMinimized = window
+            if windows.isEmpty {
+                self = .reopen
+            } else {
+                self = windows.allSatisfy { isMinimized($0) == true } ? .restoreFirst : .none
             }
         }
-        guard let target = firstMinimized else { return }
-        AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-        AXUIElementPerformAction(target, kAXRaiseAction as CFString)
+    }
+
+    private func recoverWindows(for pid: pid_t) -> WindowRecovery {
+        let appElement = AXUIElementCreateApplication(pid)
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value)
+        let windows = status == .success ? value as? [AXUIElement] : nil
+        let recovery = WindowRecovery(windows: windows) { window in
+            var minimized: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimized) == .success
+            else { return nil }
+            return minimized as? Bool
+        }
+        if recovery == .restoreFirst, let target = windows?.first {
+            AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            AXUIElementPerformAction(target, kAXRaiseAction as CFString)
+        }
+        return recovery
     }
 
     private func windowMetadata(for windowID: UInt32) -> (frame: CGRect, title: String?)? {

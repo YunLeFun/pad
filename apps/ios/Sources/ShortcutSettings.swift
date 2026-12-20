@@ -1,6 +1,7 @@
 import PadClientCore
 import PadProtocol
 import SwiftUI
+import UIKit
 
 struct ShortcutSettings: View {
     @Binding var shortcuts: [PadShortcut]
@@ -13,7 +14,8 @@ struct ShortcutSettings: View {
             Section {
                 ForEach(shortcuts) { shortcut in
                     Button { editing = shortcut } label: {
-                        HStack {
+                        HStack(spacing: 12) {
+                            Image(systemName: shortcut.displayIcon).actionIcon(shortcut.displayColor)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(shortcut.title)
                                 Text(shortcut.isGlobal ? "全部应用" : "仅 \(shortcut.scopeLabel)")
@@ -22,9 +24,13 @@ struct ShortcutSettings: View {
                             }
                             Spacer()
                             Text(shortcut.legend)
+                                .font(.subheadline.monospaced())
                                 .foregroundStyle(.secondary)
                         }
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
                 .onDelete { shortcuts.remove(atOffsets: $0) }
                 .onMove { shortcuts.move(fromOffsets: $0, toOffset: $1) }
@@ -127,7 +133,17 @@ private struct ShortcutEditor: View {
                             Text(PadShortcut.legends[key] ?? "").tag(key)
                         }
                     }
-                    LabeledContent("预览", value: draft.legend)
+                    NavigationLink {
+                        ShortcutAppearancePicker(draft: $draft)
+                    } label: {
+                        HStack {
+                            Image(systemName: draft.displayIcon).actionIcon(draft.displayColor)
+                            Text("图标与颜色")
+                            Spacer()
+                            Text(draft.legend).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("yunpad.shortcuts.appearance")
                 }
                 Section {
                     modifier("⌘ Command", .command)
@@ -190,7 +206,9 @@ private struct ShortcutEditor: View {
                             key: draft.key,
                             modifiers: draft.modifiers,
                             appBundleID: isAppScoped ? draft.appBundleID : nil,
-                            appName: isAppScoped ? draft.appName : nil
+                            appName: isAppScoped ? draft.appName : nil,
+                            iconID: draft.iconID,
+                            colorID: draft.colorID
                         )
                         save(normalized)
                         dismiss()
@@ -209,7 +227,7 @@ struct GestureGuide: View {
     private let titles = ["移动", "右键", "滚动", "补全", "回车"]
     private let instructions = [
         "单指滑动，移动指针。", "双指同时轻点一次，触发右键。",
-        "指针模式下，在右侧上下箭头附近用单指滑动，或双指落下后直接滑动。", "开启编程手势后，按住一指，再用另一指轻点右侧发送 Tab。",
+        "指针模式下，从左侧或右侧箭头处单指上下滑动，或双指落下后直接滑动。", "开启编程手势后，按住一指，再用另一指轻点右侧发送 Tab。",
         "开启编程手势后，三指按住约 0.36 秒再松开，发送回车。"
     ]
 
@@ -253,9 +271,44 @@ struct GestureGuide: View {
     }
 }
 
+private struct LayoutIcons {
+    private var images: [PadLayouts.Preset: UIImage] = [:]
+
+    init() {
+        for preset in PadLayouts.Preset.allCases {
+            if let data = UserDefaults.standard.data(forKey: key(preset)) {
+                images[preset] = UIImage(data: data)
+            }
+        }
+    }
+
+    private func key(_ preset: PadLayouts.Preset) -> String { "yunpad.layoutIcon." + preset.rawValue }
+
+    mutating func remember(_ data: Data?, for preset: PadLayouts.Preset?) {
+        guard let preset, let data, data.count <= 16_384,
+              UserDefaults.standard.data(forKey: key(preset)) != data,
+              let image = UIImage(data: data) else { return }
+        images[preset] = image
+        UserDefaults.standard.set(data, forKey: key(preset))
+    }
+
+    func image(_ layout: PadLayouts.Layout) -> Image {
+        guard let preset = layout.iconPreset else { return Image(systemName: "rectangle.3.group") }
+        if let logo = images[preset] { return Image(uiImage: logo).renderingMode(.original) }
+        switch preset {
+        case .codex: return Image(systemName: "c.square")
+        case .paseo: return Image(systemName: "p.square")
+        case .antigravity: return Image(systemName: "a.square")
+        }
+    }
+}
+
 struct LayoutMenu: View {
     @Binding var layouts: PadLayouts
-    @Binding var autoCodex: Bool
+    let client: PadLANClient
+    @State private var icons = LayoutIcons()
+    let automaticLayout: (PadLayouts.Preset) -> Binding<Bool>
+    @State private var showingLibrary = false
     @Binding var editing: Bool
     let editPanel: () -> Void
     let chips: [PadStripItem]
@@ -267,10 +320,12 @@ struct LayoutMenu: View {
     var body: some View {
         Menu {
             Picker("切换布局", selection: Binding(get: { layouts.selected }, set: { layouts.select($0) })) {
-                ForEach(layouts.items) { Text($0.name).tag($0.id) }
+                ForEach(layouts.items) { layout in
+                    Label { Text(layout.name) } icon: { icons.image(layout) }.tag(layout.id)
+                }
             }.pickerStyle(.inline)
-            Toggle("自动切换 Codex 布局", isOn: $autoCodex)
-                .accessibilityIdentifier("yunpad.layouts.autoCodex")
+            Button("布局库", systemImage: "square.grid.2x2") { showingLibrary = true }
+                .accessibilityIdentifier("yunpad.layouts.library")
             Divider()
             Button("编辑主面板", systemImage: "square.grid.2x2", action: editPanel)
                 .accessibilityIdentifier("yunpad.editPanel")
@@ -289,11 +344,29 @@ struct LayoutMenu: View {
                 Button("删除当前布局", systemImage: "trash", role: .destructive) { deleting = true }
             }
         } label: {
-            Image(systemName: "rectangle.3.group")
+            icons.image(layouts.current).resizable().scaledToFit()
+                .frame(width: 26, height: 26)
                 .frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityLabel("切换布局，当前为" + layouts.current.name)
         .accessibilityIdentifier("yunpad.layouts")
+        .onChange(of: client.isConnected && client.supportsAppSwitcher, initial: true) { _, available in
+            if available && !client.isLoadingRunningApps { client.requestRunningApps() }
+        }
+        .onChange(of: client.runningApps, initial: true) { _, apps in
+            for app in apps {
+                let profile = PadAppProfile.resolve(frontmostAppName: app.name, bundleIdentifier: app.bundleIdentifier)
+                icons.remember(app.iconPNG, for: .init(kind: profile.kind))
+            }
+        }
+        .onChange(of: client.hostAppIcon, initial: true) { _, data in
+            let profile = PadAppProfile.resolve(frontmostAppName: client.hostFrontmostApp,
+                                                bundleIdentifier: client.hostFrontmostBundleID)
+            icons.remember(data, for: .init(kind: profile.kind))
+        }
+        .sheet(isPresented: $showingLibrary) {
+            LayoutLibrary(layouts: $layouts, icons: icons, automaticLayout: automaticLayout)
+        }
         .sheet(isPresented: $editing) {
             StripEditor(chips: chips, layout: $layouts.current)
         }
@@ -314,6 +387,68 @@ struct LayoutMenu: View {
     private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var duplicate: Bool {
         layouts.items.contains { $0.name == trimmed && (copying || $0.id != layouts.selected) }
+    }
+}
+
+private struct LayoutLibrary: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var layouts: PadLayouts
+    let icons: LayoutIcons
+    let automaticLayout: (PadLayouts.Preset) -> Binding<Bool>
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("Mac 切到已开启的应用时，云板会自动切换布局。离开后恢复手选布局。每套布局的面板、快捷栏和工具可单独编辑。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                ForEach(PadLayouts.Preset.allCases) { preset in
+                    if let layout = layouts.items.first(where: { $0.id == preset.id }) {
+                        Section {
+                            Button {
+                                layouts.select(preset.id)
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    icons.image(layout).resizable().scaledToFit()
+                                        .frame(width: 38, height: 38).accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(layout.name).font(.headline).foregroundStyle(.primary)
+                                        Text(summary(preset)).font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if layouts.selected == preset.id {
+                                        Image(systemName: "checkmark").accessibilityLabel("当前布局")
+                                    } else {
+                                        Text("使用")
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("yunpad.layouts.use" + preset.rawValue)
+                            Toggle("自动切换", isOn: automaticLayout(preset))
+                                .accessibilityLabel("自动切换 " + preset.rawValue + " 布局")
+                                .accessibilityIdentifier("yunpad.layouts.auto" + preset.rawValue)
+                        } header: {
+                            Text(preset.rawValue).textCase(nil)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("布局库")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
+    }
+
+    private func summary(_ preset: PadLayouts.Preset) -> String {
+        switch preset {
+        case .codex: "新建会话、项目会话导航、聚焦输入"
+        case .paseo: "按左侧顺序切换会话、切换窗格内标签"
+        case .antigravity: "新建、切换、搜索和归档会话"
+        }
     }
 }
 
@@ -357,7 +492,7 @@ private struct StripEditor: View {
                     Text("拖动手柄排序，点眼睛显示或隐藏。应用专属按钮仅在对应应用位于前台时显示。")
                 }
                 Button("恢复默认排列") {
-                    let base = layout.id == PadLayouts.codexID ? PadLayouts.codexStrip : PadActionLayout()
+                    let base = PadLayouts.Preset.matching(layout.id)?.strip ?? PadActionLayout()
                     draft = base.resolved(available: chips.map(\.id))
                 }
             }
@@ -445,20 +580,39 @@ struct CodexShortcutFallback: View {
                 Text(choice.legend).font(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, minHeight: 46)
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .shortcutSurface()
             .contentShape(Rectangle())
         }
         .buttonStyle(PadPressStyle())
     }
 }
 
+extension View {
+    func archiveConfirmation(_ candidate: Binding<PadCodexThread?>,
+                             archive: @escaping (PadCodexThread) -> Void) -> some View {
+        alert("归档会话？", isPresented: Binding(
+            get: { candidate.wrappedValue != nil },
+            set: { if !$0 { candidate.wrappedValue = nil } }
+        ), presenting: candidate.wrappedValue) { thread in
+            Button("归档", role: .destructive) { archive(thread) }
+            Button("取消", role: .cancel) {}
+        } message: { thread in
+            Text("「\(thread.project)」中的「\(thread.title)」")
+        }
+    }
+}
+
 struct CodexChatSwitcher: View {
+    @State private var archiveCandidate: PadCodexThread?
     let client: PadLANClient
     let session: UUID
+    let archive: (PadCodexThread) -> Void
     let openLiveView: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var byProject = false
+    private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     @State private var expanded: Set<UUID> = []
     @State private var collapsed: Set<UUID> = []
     private var browser: PadCodexBrowser { client.codexBrowser }
@@ -473,15 +627,18 @@ struct CodexChatSwitcher: View {
                     .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                                 prompt: "搜索已加载的项目或会话")
                     .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { dismiss() }
-                        }
-                        ToolbarItem(placement: .primaryAction) {
-                            Button("刷新", systemImage: "arrow.clockwise") {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("刷新会话列表", systemImage: "arrow.clockwise") {
                                 client.requestCodexThreads(session: session)
                             }.disabled(busy)
                         }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { dismiss() }
+                        }
                     }
+            }
+            .archiveConfirmation($archiveCandidate) { thread in
+                if session == client.activeSessionID { archive(thread) }
             }
             .onAppear {
                 if browser.threads.isEmpty { client.requestCodexThreads(session: session) }
@@ -498,90 +655,137 @@ struct CodexChatSwitcher: View {
     }
 
     private var threadList: some View {
-        let groups = PadCodexProject.groups(browser.displayedThreads, matching: query,
+        let groups = PadCodexProject.groups(browser.displayedThreads, matching: searchText,
                                             currentID: browser.position?.id)
         return List {
+            Picker("浏览方式", selection: $byProject) {
+                Text("最近更新").tag(false)
+                Text("按项目").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+
             if let message = browser.error {
                 Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
-            if query.isEmpty && browser.current == nil {
-                Text(browser.position == nil ? "选择一条会话作为项目内切换的起点。" : "未识别到 Mac 当前会话，按上次打开的位置切换。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            ForEach(groups) { group in
-                let currentProject = browser.position?.projectID == group.id
-                let isOpen = !query.isEmpty || (!collapsed.contains(group.id)
-                    && (browser.position == nil || currentProject || expanded.contains(group.id)))
-                Section {
-                    if isOpen {
-                        ForEach(group.threads) { thread in row(thread) }
+            if byProject {
+                ForEach(groups) { group in
+                    projectSection(group)
+                }
+            } else {
+                let matches = groups.flatMap(\.threads)
+                if let current = browser.current, matches.contains(where: { $0.id == current.id }) {
+                    Section("当前会话") { row(current) }
+                }
+                let others = matches.filter { $0.id != browser.current?.id }
+                    .sorted { $0.updatedAt > $1.updatedAt }
+                if !others.isEmpty {
+                    Section {
+                        ForEach(others) { thread in row(thread) }
+                    } header: {
+                        if !searchText.isEmpty { Text("搜索结果") }
                     }
-                } header: {
-                    Button {
-                        if isOpen {
-                            expanded.remove(group.id)
-                            collapsed.insert(group.id)
-                        } else {
-                            collapsed.remove(group.id)
-                            expanded.insert(group.id)
-                        }
-                    } label: {
-                        HStack {
-                            Label(group.name, systemImage: currentProject ? "folder.fill" : "folder")
-                            Spacer()
-                            Text(group.threads.count, format: .number)
-                            if query.isEmpty {
-                                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .disabled(!query.isEmpty)
-                    .textCase(nil)
                 }
             }
             if groups.isEmpty && !browser.loading && browser.error == nil {
-                ContentUnavailableView(query.isEmpty ? "没有本地会话" : "未找到匹配的会话",
+                ContentUnavailableView(searchText.isEmpty ? "没有本地会话" : "未找到匹配的会话",
                                        systemImage: "bubble.left.and.bubble.right")
             }
             if browser.loading {
                 ProgressView("正在读取 Mac 上的会话").frame(maxWidth: .infinity)
             } else if browser.hasMore {
-                Button(query.isEmpty ? "加载更早的会话" : "加载更多并继续搜索") {
+                Button(searchText.isEmpty ? "加载更早的会话" : "加载更多并继续搜索") {
                     client.requestCodexThreads(session: session, more: true)
                 }.disabled(busy)
             }
         }
         .listStyle(.insetGrouped)
+        .listSectionSpacing(12)
+    }
+
+    private func projectSection(_ group: PadCodexProject) -> some View {
+        let current = browser.position?.projectID == group.id
+        let isOpen = !searchText.isEmpty || (!collapsed.contains(group.id)
+            && (browser.position == nil || current || expanded.contains(group.id)))
+        return Section {
+            Button {
+                if isOpen {
+                    expanded.remove(group.id)
+                    collapsed.insert(group.id)
+                } else {
+                    collapsed.remove(group.id)
+                    expanded.insert(group.id)
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "folder").foregroundStyle(.secondary)
+                    Text(group.name).font(.headline).lineLimit(2)
+                    Spacer()
+                    Text(group.threads.count, format: .number)
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    if searchText.isEmpty {
+                        Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                            .font(.caption.bold()).foregroundStyle(.tertiary)
+                    }
+                }
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!searchText.isEmpty)
+            .accessibilityValue(isOpen ? "已展开" : "已折叠")
+            if isOpen {
+                ForEach(group.threads) { thread in row(thread) }
+            }
+        }
     }
 
     private func row(_ thread: PadCodexThread) -> some View {
         let selected = browser.current?.id == thread.id
-        return Button {
-            client.openCodexThread(thread, session: session)
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(thread.title).fontWeight(selected ? .semibold : .regular)
-                        .foregroundStyle(selected ? Color.accentColor : .primary).lineLimit(2)
-                    HStack {
-                        if !selected && thread.id == browser.position?.id { Text("上次打开").foregroundStyle(.tint) }
-                        Text(thread.updatedAt, format: .dateTime.year().month().day().hour().minute())
+        let label = HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(thread.title).fontWeight(selected ? .semibold : .regular)
+                    .foregroundStyle(.primary).lineLimit(2)
+                HStack(spacing: 6) {
+                    if !selected && thread.id == browser.position?.id {
+                        Text("上次打开").foregroundStyle(.tint)
                     }
-                    .font(.caption).foregroundStyle(.secondary)
+                    if !byProject { Text(thread.project).lineLimit(1) }
+                    Text(thread.updatedAt, format: .relative(presentation: .named, unitsStyle: .abbreviated))
+                        .lineLimit(1).layoutPriority(1)
                 }
-                Spacer()
-                if browser.opening == thread.id { ProgressView() }
-                else if selected { Label("当前", systemImage: "checkmark.circle.fill").font(.caption.bold()).foregroundStyle(.tint) }
-                else { Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.tertiary) }
+                .font(.caption).foregroundStyle(.secondary)
             }
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
+            Spacer(minLength: 4)
+            if browser.opening == thread.id { ProgressView() }
+            else if selected {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.tint).accessibilityLabel("当前会话")
+            }
         }
-        .buttonStyle(.plain)
-        .listRowBackground(selected ? Color.accentColor.opacity(0.11) : Color(.secondarySystemGroupedBackground))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(busy || selected)
+        .padding(.vertical, 4)
+        .padding(.leading, byProject ? 30 : 0)
+        .contentShape(Rectangle())
+        return Group {
+            if selected {
+                label.accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isSelected)
+            } else {
+                Button {
+                    client.openCodexThread(thread, session: session)
+                } label: { label }
+                .buttonStyle(.plain)
+                .disabled(busy)
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if client.supportsCodexArchive {
+                Button("归档", systemImage: "archivebox") { archiveCandidate = thread }
+                    .tint(.orange)
+                    .disabled(busy)
+            }
+        }
     }
 }
 
@@ -601,7 +805,7 @@ struct CodexNavigationStrip: View {
                         Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
                     }
                     HStack(spacing: 4) {
-                        Text(anchor?.project ?? "选择项目")
+                        Text(anchor?.project ?? "最近更新")
                         if browser.loadingProject {
                             ProgressView().controlSize(.mini)
                         } else if let index = rows.firstIndex(where: { $0.id == anchor?.id }) {
@@ -610,13 +814,18 @@ struct CodexNavigationStrip: View {
                     }.font(.caption2).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
-                .frame(width: 104, height: 44)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .frame(width: 116, height: 44)
+                .shortcutSurface()
             }
             .accessibilityIdentifier("yunpad.chat.switch")
-            destination("上一个", "arrow.up", "up", browser.neighbor(.up))
-            destination("下一个", "arrow.down", "down", browser.neighbor(.down))
-            destination("切回", "arrow.left.arrow.right", "previous", browser.previous)
+            HStack(spacing: 0) {
+                destination("上一个", "arrow.up", "up", browser.neighbor(.up))
+                Divider().frame(height: 18)
+                destination("下一个", "arrow.down", "down", browser.neighbor(.down))
+                Divider().frame(height: 18)
+                destination("切回", "arrow.left.arrow.right", "previous", browser.previous)
+            }
+            .shortcutSurface(interactive: false)
         }
         .buttonStyle(PadPressStyle())
     }
@@ -629,13 +838,153 @@ struct CodexNavigationStrip: View {
                 Image(systemName: icon).font(.subheadline.weight(.semibold))
                 Text(label).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
             }
-            .frame(width: 46, height: 44)
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .frame(width: 48, height: 44)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel(label)
         .accessibilityValue(target?.title ?? "无可用会话")
         .accessibilityIdentifier("yunpad.chat." + id)
         .opacity(target == nil ? 0.38 : 1)
         .disabled(target == nil || browser.opening != nil || browser.loading)
+    }
+}
+
+private enum ShortcutAppearance {
+    static let icons = [
+        ("command", "命令"), ("star.fill", "星标"), ("bolt.fill", "闪电"),
+        ("heart.fill", "爱心"), ("bookmark.fill", "书签"), ("flag.fill", "旗帜"),
+        ("keyboard", "键盘"), ("terminal", "终端"), ("chevron.left.forwardslash.chevron.right", "代码"),
+        ("bubble.left.fill", "会话"), ("square.and.pencil", "编辑"), ("doc.on.doc", "复制"),
+        ("folder.fill", "文件夹"), ("photo", "图片"), ("camera.fill", "相机"),
+        ("play.fill", "播放"), ("music.note", "音乐"), ("mic.fill", "麦克风"),
+        ("globe", "网络"), ("magnifyingglass", "搜索"), ("paperplane.fill", "发送"),
+        ("arrow.clockwise", "刷新"), ("gearshape.fill", "设置"), ("moon.fill", "月亮")
+    ]
+    static let colors: [(String, String, Color)] = [
+        ("indigo", "靛蓝", .indigo), ("blue", "蓝色", .blue), ("teal", "青色", .teal),
+        ("green", "绿色", .green), ("orange", "橙色", .orange), ("red", "红色", .red),
+        ("pink", "粉色", .pink), ("purple", "紫色", .purple), ("gray", "灰色", .gray)
+    ]
+}
+
+extension PadShortcut {
+    var displayIcon: String {
+        guard let iconID, UIImage(systemName: iconID) != nil else { return "command" }
+        return iconID
+    }
+
+    var displayColor: Color {
+        if let colorID, colorID.hasPrefix("#"), colorID.count == 7,
+           let rgb = UInt32(colorID.dropFirst(), radix: 16) {
+            return Color(.sRGB, red: Double(rgb >> 16) / 255,
+                         green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+        }
+        return ShortcutAppearance.colors.first { $0.0 == colorID }?.2 ?? .indigo
+    }
+}
+
+private struct ShortcutAppearancePicker: View {
+    @Binding var draft: PadShortcut
+    @AppStorage(ActionPalette.storageKey) private var palette = ActionPalette.colorful
+    @Environment(\.self) private var environment
+
+    private var customColor: Binding<Color> {
+        Binding(get: { draft.displayColor }, set: { color in
+            let value = color.resolve(in: environment)
+            let channels = [value.red, value.green, value.blue].map {
+                Int((max(0, min(1, $0)) * 255).rounded())
+            }
+            draft.colorID = String(format: "#%02X%02X%02X", channels[0], channels[1], channels[2])
+        })
+    }
+
+    private let columns = [GridItem(.adaptive(minimum: 44), spacing: 6)]
+
+    var body: some View {
+        Form {
+            Section {
+                HStack {
+                    Image(systemName: draft.displayIcon).actionIcon(draft.displayColor)
+                    Text(draft.title.isEmpty ? "快捷键" : draft.title)
+                    Spacer()
+                    Text(draft.legend).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("按钮预览")
+            } footer: {
+                if palette != .colorful {
+                    Text("当前使用「\(palette.title)」。所选颜色会保留，切回「多彩」后显示。")
+                }
+            }
+            Section("颜色") {
+                LazyVGrid(columns: columns, spacing: 6) {
+                    ForEach(ShortcutAppearance.colors, id: \.0) { choice in
+                        let selected = (draft.colorID ?? "indigo") == choice.0
+                        Button { draft.colorID = choice.0 } label: {
+                            Circle().fill(choice.2)
+                                .frame(width: 30, height: 30)
+                                .overlay {
+                                    if selected {
+                                        Image(systemName: "checkmark").font(.caption.bold())
+                                            .foregroundStyle(.white).shadow(radius: 1)
+                                    }
+                                }
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(choice.1)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                HStack {
+                    Text("自定义颜色")
+                    if let code = draft.colorID, code.hasPrefix("#") {
+                        Text(code).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    ColorPicker("自定义颜色", selection: customColor, supportsOpacity: false)
+                        .labelsHidden()
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("yunpad.shortcuts.color")
+                }
+            }
+            Section("图标") {
+                NavigationLink {
+                    ShortcutSymbolPicker(selection: $draft.iconID, color: draft.displayColor)
+                } label: {
+                    HStack {
+                        Label("搜索全部 SF Symbols", systemImage: "magnifyingglass")
+                        Spacer()
+                        Text(draft.displayIcon).lineLimit(1).truncationMode(.middle)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("yunpad.shortcuts.symbols")
+                LazyVGrid(columns: columns, spacing: 6) {
+                    ForEach(ShortcutAppearance.icons, id: \.0) { choice in
+                        let selected = draft.displayIcon == choice.0
+                        Button { draft.iconID = choice.0 } label: {
+                            Image(systemName: choice.0)
+                                .font(.system(size: 19, weight: .medium))
+                                .foregroundStyle(selected ? draft.displayColor : Color.primary)
+                                .frame(width: 44, height: 44)
+                                .background(selected ? draft.displayColor.opacity(0.13) : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 12))
+                                .overlay {
+                                    if selected {
+                                        RoundedRectangle(cornerRadius: 12).stroke(draft.displayColor, lineWidth: 1.5)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(choice.1)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .navigationTitle("图标与颜色")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

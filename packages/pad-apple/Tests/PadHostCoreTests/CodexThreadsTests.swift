@@ -28,6 +28,11 @@ import Testing
     #expect(scoped.map(\.id) == [a])
     #expect(catalog.nextCursor(for: project) == "project-more")
     #expect(catalog.cursor == "more")
+    catalog.markArchived(a)
+    catalog.indexSelection(.init(data: [first], nextCursor: nil))
+    #expect(catalog.resolve(.id(a)) == nil)
+    #expect(catalog.link(for: a) == nil)
+    #expect(catalog.link(for: b) != nil)
     #expect(!String(decoding: try JSONEncoder().encode(rows), as: UTF8.self).contains("/private"))
 }
 

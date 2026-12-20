@@ -159,7 +159,7 @@ struct MainPanelEditor: View {
         let id = item.id
         let label = title(item)
         return VStack(spacing: 3) {
-            Image(systemName: item.button.systemImage).foregroundStyle(item.tint)
+            Image(systemName: item.button.systemImage).actionTint(item.tint)
             Text(label).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.65)
         }
         .frame(maxWidth: .infinity, minHeight: height)

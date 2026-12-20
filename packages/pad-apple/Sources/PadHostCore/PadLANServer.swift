@@ -98,6 +98,7 @@ public final class PadLANServer {
     private final class ClientSession {
         let id: UUID
         let transport: any PadHostSessionTransport
+        var incomingFile: PadFileChunk?
         var frameBuffer = PadFrameBuffer()
         var supportsMotion = false
         var motion = PadMotionSnapshot(epoch: 0)
@@ -110,7 +111,7 @@ public final class PadLANServer {
         var nextLookup = ContinuousClock.now
         var listingThreads = false
         var listingProject = false
-        var openingThread = false
+        var changingThread = false
 
         init(id: UUID, transport: any PadHostSessionTransport) {
             self.id = id
@@ -557,7 +558,7 @@ public final class PadLANServer {
             removeAndCloseSession(sessionID)
         case .pendingApproval:
             switch command {
-            case let .pasteText(requestID, _, _), let .pasteImage(requestID, _, _):
+            case let .pasteText(requestID, _, _), let .pasteImage(requestID, _, _), let .pasteFile(requestID, _):
                 send(
                     .pasteResult(
                         requestID: requestID,
@@ -770,7 +771,7 @@ public final class PadLANServer {
     }
 
     private func readSelection(_ request: UUID, session: ClientSession) {
-        guard !session.readingSelection, !session.openingThread,
+        guard !session.readingSelection, !session.changingThread,
               frontmostBundleID == PadAppProfile.codexBundleID,
               ContinuousClock.now >= session.nextSelectionRead else { return }
         session.nextSelectionRead = .now + .milliseconds(650)
@@ -834,19 +835,46 @@ public final class PadLANServer {
         }
     }
 
+    private func archiveThread(request: UUID, thread: UUID, session: ClientSession) {
+        guard !session.changingThread, session.codexCatalog.resolve(.id(thread)) != nil else {
+            send(.codexArchived(request: request, error: CodexThreads.Failure.invalid.localizedDescription), to: session)
+            return
+        }
+        session.changingThread = true
+        Task { [weak self, weak session] in
+            guard let self, let session, self.authorizedSessionID == session.id,
+                  self.sessions[session.id] === session, case .authorized = session.authState else { return }
+            let result = await Task.detached(priority: .userInitiated) {
+                try CodexThreads.archive(thread)
+            }.result
+            guard self.authorizedSessionID == session.id, self.sessions[session.id] === session,
+                  case .authorized = session.authState else { return }
+            session.changingThread = false
+            let message: String?
+            switch result {
+            case .success:
+                session.codexCatalog.markArchived(thread)
+                message = nil
+            case .failure:
+                message = "无法确认归档结果，请刷新会话列表并检查 Mac 上的 Codex CLI。"
+            }
+            self.send(.codexArchived(request: request, error: message), to: session)
+        }
+    }
+
     private func openThread(request: UUID, thread: UUID, session: ClientSession) {
-        guard !session.openingThread, let link = session.codexCatalog.link(for: thread) else {
+        guard !session.changingThread, let link = session.codexCatalog.link(for: thread) else {
             send(.codexOpened(request: request, error: CodexThreads.Failure.invalid.localizedDescription), to: session)
             return
         }
-        session.openingThread = true
+        session.changingThread = true
         Task { [weak self, weak session] in
             guard let self, let session, self.authorizedSessionID == session.id,
                   self.sessions[session.id] === session, case .authorized = session.authState else { return }
             var message: String?
             do { try await CodexThreads.open(link) }
             catch { message = "无法打开会话，请检查 Mac 上的 Codex 桌面版。" }
-            session.openingThread = false
+            session.changingThread = false
             guard self.authorizedSessionID == session.id, self.sessions[session.id] === session else { return }
             self.send(.codexOpened(request: request, error: message), to: session)
         }
@@ -964,6 +992,10 @@ public final class PadLANServer {
             retiringMic = nil
         }
         switch command {
+        case let .ping(id):
+            send(.pong(id: id), to: session)
+        case .pong:
+            break
         case let .microphoneStart(id, peer):
             beginMicrophone(id: id, peer: peer, on: session)
         case let .microphoneAudio(id, packet):
@@ -991,7 +1023,7 @@ public final class PadLANServer {
             guard session.supportsMotion, sample.epoch > 0 else { return }
             applyMotion(sample, on: session)
         case .motionOffer, .hello, .helloAck, .hostState, .pasteResult, .composerFocusFailed, .focusNavState,
-             .runningAppsResponse, .codexSelection, .codexPage, .codexOpened,
+             .runningAppsResponse, .codexSelection, .codexPage, .codexOpened, .codexArchived,
              .approvalRequest, .approvalCancelled,
              .screenCaptureFrame, .screenCaptureError, .screenCaptureCommitResult,
              .liveViewTargetsResponse, .liveViewOffer, .liveViewState, .liveViewError:
@@ -1022,6 +1054,8 @@ public final class PadLANServer {
             readSelection(request, session: session)
         case let .codexList(request, more, project):
             listThreads(request: request, more: more, project: project, session: session)
+        case let .codexArchive(request, thread):
+            archiveThread(request: request, thread: thread, session: session)
         case let .codexOpen(request, thread):
             openThread(request: request, thread: thread, session: session)
         case let .runningAppsRequest(requestID):
@@ -1143,28 +1177,55 @@ public final class PadLANServer {
                     self.send(.composerFocusFailed, to: target)
                 }
             }
-        case let .pasteText(requestID, _, _), let .pasteImage(requestID, _, _):
-            let executor = executor
-            let sessionID = session.id
-            commandScheduler { [weak self] in
-                let result = executor.execute(command)
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if !result.ok || !result.restoredClipboard {
-                        self.lastError = result.message
-                    }
-                    guard let target = self.sessions[sessionID],
-                          case .authorized = target.authState else {
-                        return
-                    }
-                    self.send(
-                        .pasteResult(requestID: requestID, ok: result.ok, message: result.message),
-                        to: target
-                    )
-                }
+        case let .pasteFile(requestID, chunk):
+            if chunk.offset == 0 { session.incomingFile = nil }
+            guard PadFileChunk.validName(chunk.name), !chunk.target.isEmpty,
+                  (1...PadFileChunk.maxBytes).contains(chunk.total),
+                  (0..<chunk.total).contains(chunk.offset),
+                  chunk.data.count == min(PadFileChunk.chunkBytes, chunk.total - chunk.offset),
+                  chunk.offset == 0 || (session.incomingFile?.transferID == chunk.transferID &&
+                      session.incomingFile?.data.count == chunk.offset &&
+                      session.incomingFile?.total == chunk.total &&
+                      session.incomingFile?.name == chunk.name &&
+                      session.incomingFile?.target == chunk.target) else {
+                session.incomingFile = nil
+                send(.pasteResult(requestID: requestID, ok: false, message: "文件传输无效，请重新选择"), to: session)
+                return
             }
+            if chunk.offset == 0 { session.incomingFile = chunk }
+            else { session.incomingFile?.data.append(chunk.data) }
+            guard let file = session.incomingFile, file.data.count == file.total else {
+                send(.pasteResult(requestID: requestID, ok: true, message: nil), to: session)
+                return
+            }
+            session.incomingFile = nil
+            executePaste(.pasteFile(requestID: requestID, chunk: file), requestID: requestID, on: session)
+        case let .pasteText(requestID, _, _), let .pasteImage(requestID, _, _):
+            executePaste(command, requestID: requestID, on: session)
         default:
             enqueue(command)
+        }
+    }
+
+    private func executePaste(_ command: PadCommand, requestID: String, on session: ClientSession) {
+        let executor = executor
+        let sessionID = session.id
+        commandScheduler { [weak self] in
+            let result = executor.execute(command)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !result.ok || !result.restoredClipboard {
+                    self.lastError = result.message
+                }
+                guard let target = self.sessions[sessionID],
+                      case .authorized = target.authState else {
+                    return
+                }
+                self.send(
+                    .pasteResult(requestID: requestID, ok: result.ok, message: result.message),
+                    to: target
+                )
+            }
         }
     }
 
@@ -1526,7 +1587,7 @@ public final class PadLANServer {
             composerFocus: true,
             voiceInputActive: voiceInputActive,
             appSwitcher: true, codexThreads: true, phoneMicrophone: true, codexSelection: true,
-            focusNavigation: true
+            focusNavigation: true, filePaste: true, codexArchive: true
         )
         send(command, to: session)
     }

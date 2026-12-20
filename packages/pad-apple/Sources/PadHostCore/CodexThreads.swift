@@ -28,6 +28,30 @@ enum CodexThreads {
 
     /// Run one local stdio request off the main actor. Do not use a shell or expose a listener.
     static func list(cursor: String?, threadID: UUID? = nil, directory: String? = nil) throws -> Page {
+        if let threadID {
+            struct Metadata: Decodable { let thread: Page.Entry }
+            let result: Metadata = try request("thread/read", params: [
+                "threadId": threadID.uuidString.lowercased(), "includeTurns": false
+            ])
+            guard result.thread.id == threadID else { throw Failure.invalid }
+            return Page(data: [result.thread], nextCursor: nil)
+        }
+        var params: [String: Any] = ["limit": 100, "archived": false, "sortKey": "updated_at"]
+        params["cursor"] = cursor
+        params["cwd"] = directory
+        return try request("thread/list", params: params)
+    }
+
+    private struct Archived: Decodable {}
+    static func archive(_ id: UUID) throws {
+        let _: Archived = try request("thread/archive", params: ["threadId": id.uuidString.lowercased()])
+    }
+
+    private struct Reply: Decodable { let id: Int?; let error: RPCError? }
+    private struct RPCError: Decodable {}
+    private struct Response<Result: Decodable>: Decodable { let result: Result }
+
+    private static func request<Result: Decodable>(_ method: String, params: [String: Any]) throws -> Result {
         let paths = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex",
                      "/Applications/ChatGPT.app/Contents/Resources/codex",
                      "/Applications/Codex.app/Contents/Resources/codex"]
@@ -56,13 +80,6 @@ enum CodexThreads {
         try write(["method": "initialize", "id": 1, "params": [
             "clientInfo": ["name": "yunpad", "title": "YunPad", "version": "1.0"]
         ]])
-        struct Reply: Decodable { let id: Int?; let error: RPCError? }
-        struct RPCError: Decodable {}
-        struct Response: Decodable { let result: Page }
-        struct Metadata: Decodable {
-            struct Result: Decodable { let thread: Page.Entry }
-            let result: Result
-        }
         let decoder = JSONDecoder()
         var buffer = Data()
         while process.isRunning {
@@ -76,23 +93,9 @@ enum CodexThreads {
                 guard reply.error == nil else { throw Failure.unavailable }
                 if id == 1 {
                     try write(["method": "initialized", "params": [String: String]()])
-                    if let threadID {
-                        try write(["method": "thread/read", "id": 2, "params": [
-                            "threadId": threadID.uuidString.lowercased(), "includeTurns": false
-                        ]])
-                        continue
-                    }
-                    var params: [String: Any] = ["limit": 100, "archived": false, "sortKey": "updated_at"]
-                    params["cursor"] = cursor
-                    params["cwd"] = directory
-                    try write(["method": "thread/list", "id": 2, "params": params])
+                    try write(["method": method, "id": 2, "params": params])
                 } else if id == 2 {
-                    if let threadID {
-                        let entry = try decoder.decode(Metadata.self, from: line).result.thread
-                        guard entry.id == threadID else { throw Failure.invalid }
-                        return Page(data: [entry], nextCursor: nil)
-                    }
-                    return try decoder.decode(Response.self, from: line).result
+                    return try decoder.decode(Response<Result>.self, from: line).result
                 }
             }
         }
@@ -101,6 +104,13 @@ enum CodexThreads {
 
     struct Catalog {
         private var projects: [String: UUID] = [:]
+        private var archived: Set<UUID> = []
+
+        mutating func markArchived(_ id: UUID) {
+            archived.insert(id)
+            indexed[id] = nil
+        }
+
         private var indexed: [UUID: PadCodexThread] = [:]
         private var labels: [String: String] = [:]
         private var usedLabels: Set<String> = []
@@ -151,7 +161,7 @@ enum CodexThreads {
             cursor = page.nextCursor == cursor ? nil : page.nextCursor
             var seen = Set<UUID>()
             return page.data.compactMap { entry in
-                guard seen.insert(entry.id).inserted else { return nil }
+                guard !archived.contains(entry.id), seen.insert(entry.id).inserted else { return nil }
                 let directory = URL(fileURLWithPath: entry.cwd).standardizedFileURL
                 let projectID = projects[directory.path] ?? UUID()
                 projects[directory.path] = projectID

@@ -26,6 +26,8 @@ public final class PadCodexBrowser {
     private var selectionDeadline = ContinuousClock.now
     private var suppressOldSelectionUntil = ContinuousClock.now
     private var request: UUID?
+    private var archiveTarget: UUID?
+    public private(set) var lastArchiveRequest: UUID?
     private var target: PadCodexThread?
     private var appending = false
     @ObservationIgnored private var timeout: Task<Void, Never>?
@@ -137,9 +139,9 @@ public final class PadCodexBrowser {
         projectRows = []
     }
 
-    func begin(more: Bool = false, target: PadCodexThread? = nil) -> UUID? {
+    func begin(more: Bool = false, target: PadCodexThread? = nil, token: UUID = UUID()) -> UUID? {
         guard request == nil, !more || hasMore else { return nil }
-        let id = UUID()
+        let id = token
         request = id
         if target != nil { selectionRequest = nil }
         self.target = target
@@ -169,8 +171,33 @@ public final class PadCodexBrowser {
         finish(error)
     }
 
+    func beginArchive(_ token: UUID, thread: UUID) -> Bool {
+        guard let row = displayedThreads.first(where: { $0.id == thread }),
+              begin(target: row, token: token) != nil else {
+            error = "会话列表正在更新或已过期，请稍后重试。"
+            return false
+        }
+        archiveTarget = thread
+        return true
+    }
+
+    func archived(_ id: UUID, error: String?) {
+        guard id == request, let thread = archiveTarget else { return }
+        if error == nil {
+            if current?.id == thread { clearSelection() }
+            threads.removeAll { $0.id == thread }
+            recent.removeAll { $0.id == thread }
+            projectRows.removeAll { $0.id == thread }
+            if let project = target?.projectID {
+                snapshots[project]?.removeAll { $0.id == thread }
+            }
+            lastArchiveRequest = id
+        }
+        finish(error)
+    }
+
     func opened(_ id: UUID, error: String?) {
-        guard id == request, let target else { return }
+        guard id == request, archiveTarget == nil, let target else { return }
         if error == nil {
             // Launch Services acknowledges dispatch before the desktop finishes navigating.
             current = nil
@@ -185,6 +212,7 @@ public final class PadCodexBrowser {
         timeout?.cancel()
         timeout = nil
         request = nil
+        archiveTarget = nil
         target = nil
         opening = nil
         loading = false
@@ -201,6 +229,7 @@ public final class PadCodexBrowser {
         threads = []
         recent = []
         hasMore = false
+        lastArchiveRequest = nil
         lastOpenRequest = nil
     }
 }

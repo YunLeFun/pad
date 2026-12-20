@@ -4,6 +4,23 @@ import Testing
 
 @Suite("PadProtocol")
 struct PadProtocolTests {
+    @Test("Shortcut appearance preserves legacy data, scope and key commands")
+    func shortcutAppearance() throws {
+        let original = PadShortcut(title: "Test", key: .d, modifiers: .command, appBundleID: "test.app")
+        let encoder = JSONEncoder()
+        let legacy = try encoder.encode(original)
+        #expect(!String(decoding: legacy, as: UTF8.self).contains("iconID"))
+        var styled = try JSONDecoder().decode(PadShortcut.self, from: legacy)
+        #expect(styled.iconID == nil && styled.colorID == nil)
+        styled.iconID = "star.fill"
+        styled.colorID = "orange"
+        let restored = try JSONDecoder().decode(PadShortcut.self, from: encoder.encode(styled))
+        #expect(restored == styled)
+        #expect(restored.command(extendedKeys: true) == original.command(extendedKeys: true))
+        #expect(restored.applies(toFrontmostBundleID: "test.app"))
+        #expect(!restored.applies(toFrontmostBundleID: "other.app"))
+    }
+
     @Test("Round-trips all command cases through length-prefixed JSON framing")
     func commandRoundTrip() throws {
         let samples: [PadCommand] = [
@@ -172,7 +189,7 @@ struct PadProtocolTests {
     let withMedia = PadCommand.hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: nil, extendedKeys: true, mediaKeys: true)
     let mediaDecoded = try buffer.append(PadFrameCodec.encode(withMedia))
     #expect(mediaDecoded == [withMedia])
-    if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, _, _, _, appSwitcher, _, _, _, _) = try PadFrameCodec.decodePayload(legacy) {
+    if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, _, _, _, appSwitcher, _, _, _, _, _, _) = try PadFrameCodec.decodePayload(legacy) {
         #expect(mediaKeys == nil)
         #expect(imagePaste == nil)
         #expect(screenCapture == nil)
@@ -490,7 +507,7 @@ func liveViewProtocolRoundTrip() throws {
     {"hostState":{"hostName":"OldMac","appName":"Finder","bundleIdentifier":"com.apple.finder"}}
     """
     let legacyCommand = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
-    if case let .hostState(hostName, appName, bundleID, _, _, _, _, _, liveView, _, _, _, appSwitcher, _, _, _, _) = legacyCommand {
+    if case let .hostState(hostName, appName, bundleID, _, _, _, _, _, liveView, _, _, _, appSwitcher, _, _, _, _, _, _) = legacyCommand {
         #expect(hostName == "OldMac")
         #expect(appName == "Finder")
         #expect(bundleID == "com.apple.finder")
@@ -561,7 +578,7 @@ func appSwitcherProtocolRoundTrip() throws {
 
     let legacyJSON = #"{"hostState":{"hostName":"OldMac","appName":"Finder"}}"#
     let legacy = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
-    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, appSwitcher, _, _, _, _) = legacy {
+    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, appSwitcher, _, _, _, _, _, _) = legacy {
         #expect(appSwitcher == nil)
     } else {
         Issue.record("Expected legacy hostState")
@@ -577,6 +594,8 @@ func appSwitcherProtocolRoundTrip() throws {
         .codexList(request: UUID(), more: true),
         .codexList(request: UUID(), more: false, project: UUID()),
         .codexPage(request: UUID(), threads: [row], hasMore: false, error: nil),
+        .codexArchive(request: UUID(), thread: row.id),
+        .codexArchived(request: UUID(), error: nil),
         .codexOpen(request: UUID(), thread: row.id),
         .codexOpened(request: UUID(), error: "failed")
     ]
@@ -624,7 +643,7 @@ func focusNavigationProtocolRoundTrip() throws {
 
     let legacyJSON = #"{"hostState":{"hostName":"OldMac","appName":"Finder"}}"#
     let legacy = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
-    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, focusNavigation) = legacy {
+    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, focusNavigation, _, _) = legacy {
         #expect(focusNavigation == nil)
     } else {
         Issue.record("Expected legacy hostState")

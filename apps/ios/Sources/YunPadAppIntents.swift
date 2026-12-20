@@ -63,7 +63,7 @@ enum YunPadVoiceTriggerMode: String, AppEnum, Sendable {
 
 struct TriggerYunPadVoiceInputIntent: AppIntent {
     static let title: LocalizedStringResource = "触发云板语音输入"
-    static let description = IntentDescription("使用 Mac 或 iPhone 麦克风，在 Mac 上触发语音输入（F6）。")
+    static let description = IntentDescription("使用电脑或手机麦克风，在电脑上触发语音输入（F6）。")
     static let openAppWhenRun: Bool = true
 
     @Parameter(title: "语音方式", default: .current)

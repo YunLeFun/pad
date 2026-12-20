@@ -32,6 +32,7 @@ public struct PadAppProfile: Identifiable, Equatable, Sendable {
         case standard
         case terminal
         case codex
+        case paseo
         case antigravity
     }
 
@@ -79,6 +80,17 @@ public struct PadAppProfile: Identifiable, Equatable, Sendable {
         kind: .terminal,
         statusHint: "终端模式",
         stripShortcuts: [prevTab, nextTab]
+    )
+
+    public static let paseo = PadAppProfile(
+        kind: .paseo,
+        stripShortcuts: [
+            PadStripShortcut(id: "paseo-prev", title: "上一会话", key: .leftBracket, modifiers: .command),
+            PadStripShortcut(id: "paseo-next", title: "下一会话", key: .rightBracket, modifiers: .command),
+            PadStripShortcut(id: "prev-tab", title: "上一标签", key: .leftBracket, modifiers: [.command, .shift]),
+            PadStripShortcut(id: "next-tab", title: "下一标签", key: .rightBracket, modifiers: [.command, .shift]),
+            PadStripShortcut(id: "paseo-recent", title: "最近会话", key: .tab, modifiers: .control),
+        ]
     )
 
     public static let codexBundleID = "com.openai.codex"
@@ -133,6 +145,9 @@ public struct PadAppProfile: Identifiable, Equatable, Sendable {
 
         if normalizedBundleID == "com.google.antigravity" || normalizedBundleID.hasPrefix("com.google.antigravity.") {
             return .antigravity
+        }
+        if normalizedBundleID == "sh.paseo.desktop" || (normalizedBundleID.isEmpty && normalizedName == "paseo") {
+            return .paseo
         }
         if normalizedBundleID == codexBundleID {
             return .codex

@@ -377,10 +377,30 @@ private struct TapRipple: Identifiable {
 }
 
 /// On-demand app-scoped live screen view sub-mode optimized for one-handed use away from the desk.
+private extension View {
+    // Compact controls share the floating toolbar's single glass capsule.
+    @ViewBuilder
+    func liveKeyStyle(compact: Bool = false, prominent: Bool = false) -> some View {
+        if compact {
+            if prominent {
+                relayButton(prominent: true)
+            } else {
+                buttonStyle(.plain).frame(width: 44, height: 44)
+            }
+        } else {
+            controlSize(.mini)
+                .padButtonStyle(prominent: prominent)
+                .buttonBorderShape(.capsule)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+    }
+}
+
 struct LiveScreenView: View {
     let client: PadLANClient
     let naturalScroll: Bool
     let phoneDictation: Bool
+    let showAirMouse: Bool
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -404,8 +424,9 @@ struct LiveScreenView: View {
     @State private var showTargetPicker = false
     @State private var activeRipple: TapRipple?
     @State private var rippleTask: Task<Void, Never>?
+    @State private var showingCapture = false
+    @State private var captureSession: UUID?
     @State private var didStartInitialStream = false
-    @State private var wasStreamingBeforeBackground = false
 
     private var selectedQuality: PadLiveViewQuality {
         PadLiveViewQuality(rawValue: storedQualityRaw) ?? .balanced
@@ -480,16 +501,95 @@ struct LiveScreenView: View {
     }
 
 
+    private var controlsReady: Bool {
+        client.isConnected && client.pendingApprovalRequest == nil && scenePhase == .active && !showingCapture
+    }
+
+    private func sendKey(_ key: PadKeyCode) {
+        guard controlsReady else { return }
+        if client.send(.keyTap(keyCode: key, modifiers: [], emitModifierFlagsChanged: false)) {
+            HapticEngine.shared.play(.keyTap)
+        }
+    }
+
+    private func openCapture() {
+        guard controlsReady, let session = client.activeSessionID else { return }
+        isInputFocused = false
+        showImmersiveInput = false
+        touchpadHandle.reset()
+        if client.activeLiveViewStreamID != nil || client.liveViewState == .connecting {
+            captureSession = session
+            client.stopLiveView()
+        }
+        showingCapture = true
+    }
+
+    private func resumeAfterCapture() {
+        defer { captureSession = nil }
+        guard let captureSession, captureSession == client.activeSessionID, client.isConnected else { return }
+        client.startLiveView(config: currentConfig)
+    }
+
+    private func returnButton(compact: Bool) -> some View {
+        Button { sendKey(.returnKey) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "return")
+                if !compact { Text("回车") }
+            }
+            .font(.system(size: compact ? 19 : 15, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: compact ? 36 : 68, height: 38)
+        }
+        .liveKeyStyle(compact: compact, prominent: true)
+        .tint(.blue)
+        .disabled(!controlsReady)
+        .accessibilityLabel("回车，确认 Mac 默认选项")
+        .accessibilityIdentifier("yunpad.liveView.return")
+    }
+
+    private func focusButton(compact: Bool) -> some View {
+        Button { sendKey(.space) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "hand.tap.fill")
+                if !compact { Text("空格").font(.caption.weight(.semibold)) }
+            }
+            .foregroundStyle(.white)
+            .frame(width: compact ? 44 : 52, height: compact ? 44 : 38)
+        }
+        .liveKeyStyle(compact: compact)
+        .disabled(!controlsReady)
+        .accessibilityLabel("空格，按下聚焦的按钮")
+        .accessibilityHint("焦点在输入框时会输入空格")
+        .accessibilityIdentifier("yunpad.liveView.space")
+    }
+
+    private func captureButton(compact: Bool) -> some View {
+        Button(action: openCapture) {
+            HStack(spacing: 4) {
+                Image(systemName: "camera.viewfinder")
+                if !compact { Text("截屏").font(.caption.weight(.semibold)) }
+            }
+            .foregroundStyle(.white)
+            .frame(width: compact ? 44 : 52, height: compact ? 44 : 38)
+        }
+        .liveKeyStyle(compact: compact)
+        .disabled(!controlsReady)
+        .accessibilityLabel("截取 Mac 屏幕并标注")
+        .accessibilityIdentifier("yunpad.liveView.capture")
+    }
+
     private func immersiveControls(size: CGSize, landscape: Bool, available: CGSize) -> some View {
-        // Five 44-point cells, with a ten-point margin on each edge.
-        let travelX = max(0, available.width - 220 - 20)
+        let showCapture = available.width >= 7 * 44 + 20
+        let showArrows = available.width >= 9 * 44 + 20
+        let toolbarWidth: CGFloat = showArrows ? 9 * 44 : (showCapture ? 7 * 44 : 6 * 44)
+        let travelX = max(0, available.width - toolbarWidth - 20)
         let travelY = max(0, available.height - 44 - 20)
         let originX = (available.width - travelX) / 2
         let originY = (available.height - travelY) / 2
         let x = toolbarAnchor.x * travelX
         let y = toolbarAnchor.y * travelY
         return HStack(spacing: 0) {
-            Image(systemName: "circle.grid.2x3.fill")
+            Image(systemName: "circle.grid.3x3.fill")
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
                 .frame(width: 44, height: 44)
@@ -513,6 +613,11 @@ struct LiveScreenView: View {
                 .accessibilityAction(named: "移到左侧") { toolbarAnchor.x = 0 }
                 .accessibilityAction(named: "移到右侧") { toolbarAnchor.x = 1 }
 
+            if showCapture { captureButton(compact: true) }
+            if showArrows { HorizontalArrowKeys(client: client) }
+            focusButton(compact: true)
+            returnButton(compact: true)
+
             Button {
                 showImmersiveInput = true
             } label: {
@@ -521,29 +626,31 @@ struct LiveScreenView: View {
             .accessibilityLabel("打开键盘向 Mac 输入文字")
             .accessibilityIdentifier("yunpad.liveView.keyboard")
 
-            Button {
-                preferredLandscape = !landscape
-                resetViewport()
-            } label: {
-                Image(systemName: "rotate.right").frame(width: 44, height: 44)
-            }
-            .accessibilityLabel(landscape ? "切换到竖屏" : "切换到横屏")
-            .accessibilityIdentifier("yunpad.liveView.rotate")
-
-            Button {
-                if zoomScale > 1 {
-                    resetViewport()
-                } else {
-                    let x = size.width / videoSize.width
-                    let y = size.height / videoSize.height
-                    zoomScale = min(4, max(x, y) / max(0.001, min(x, y)))
+            Menu {
+                if !showCapture {
+                    Button("截屏", systemImage: "camera.viewfinder", action: openCapture)
                 }
+                Button("Tab 切换焦点", systemImage: "arrow.right.to.line") { sendKey(.tab) }
+                Button(landscape ? "切换到竖屏" : "切换到横屏", systemImage: "rotate.right") {
+                    preferredLandscape = !landscape
+                    resetViewport()
+                }
+                .accessibilityIdentifier("yunpad.liveView.rotate")
+                Button(zoomScale > 1 ? "还原完整画面" : "铺满屏幕",
+                       systemImage: zoomScale > 1 ? "arrow.uturn.backward" : "crop") {
+                    if zoomScale > 1 {
+                        resetViewport()
+                    } else {
+                        let x = size.width / videoSize.width
+                        let y = size.height / videoSize.height
+                        zoomScale = min(4, max(x, y) / max(0.001, min(x, y)))
+                    }
+                }
+                .accessibilityIdentifier("yunpad.liveView.fill")
             } label: {
-                Image(systemName: zoomScale > 1 ? "arrow.uturn.backward" : "crop")
-                    .frame(width: 44, height: 44)
+                Image(systemName: "ellipsis").frame(width: 44, height: 44)
             }
-            .accessibilityLabel(zoomScale > 1 ? "还原完整画面" : "铺满屏幕")
-            .accessibilityIdentifier("yunpad.liveView.fill")
+            .accessibilityLabel("全屏操作")
 
             Button(action: toggleImmersion) {
                 Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44)
@@ -603,6 +710,9 @@ struct LiveScreenView: View {
         .persistentSystemOverlays(isImmersive ? .hidden : .automatic)
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .fullScreenCover(isPresented: $showingCapture, onDismiss: resumeAfterCapture) {
+            ScreenCaptureStudio(client: client, showAirMouse: showAirMouse)
+        }
         .sheet(isPresented: $showTargetPicker) {
             targetPickerSheet
                 .presentationDetents([.medium, .large])
@@ -616,27 +726,8 @@ struct LiveScreenView: View {
             }
         }
         .microphoneAlert(client)
-        .onChange(of: scenePhase) { _, newPhase in
-            switch newPhase {
-            case .background, .inactive:
-                if client.activeLiveViewStreamID != nil || client.liveViewState == .connecting {
-                    wasStreamingBeforeBackground = true
-                    client.stopLiveView()
-                }
-            case .active:
-                if wasStreamingBeforeBackground, client.isConnected {
-                    wasStreamingBeforeBackground = false
-                    client.startLiveView(config: currentConfig)
-                }
-            @unknown default:
-                break
-            }
-        }
         .onChange(of: client.activeSessionID) { _, newSessionID in
             draftController.cancelIfSessionChanged(activeSessionID: newSessionID)
-            if newSessionID == nil {
-                wasStreamingBeforeBackground = false
-            }
         }
         .onDisappear {
             rippleTask?.cancel()
@@ -656,9 +747,9 @@ struct LiveScreenView: View {
                 Image(systemName: "xmark")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(.white.opacity(0.14), in: Circle())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .relayButton()
             .accessibilityLabel("退出随身看屏")
             .accessibilityIdentifier("yunpad.liveView.close")
 
@@ -679,10 +770,10 @@ struct LiveScreenView: View {
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.white.opacity(0.7))
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .background(.white.opacity(0.14), in: Capsule())
+                .padding(.horizontal, 5)
+                .frame(height: 38)
             }
+            .liveKeyStyle()
             .accessibilityLabel("选择要查看的应用或窗口")
             .accessibilityIdentifier("yunpad.liveView.targetPicker")
 
@@ -691,9 +782,9 @@ struct LiveScreenView: View {
             Button(action: toggleImmersion) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(.white.opacity(0.14), in: Circle())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .relayButton()
             .accessibilityLabel("沉浸式全屏")
             .accessibilityIdentifier("yunpad.liveView.fullscreen")
 
@@ -753,15 +844,15 @@ struct LiveScreenView: View {
                 Image(systemName: "ellipsis")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(.white.opacity(0.14), in: Circle())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .relayButton()
             .accessibilityLabel("看屏选项")
             .accessibilityIdentifier("yunpad.liveView.menu")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.black.opacity(0.86))
+        .glassGroup()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
     }
 
     private var statusDotColor: Color {
@@ -858,14 +949,15 @@ struct LiveScreenView: View {
                         Button("唤醒窗口") {
                             client.activateLiveViewTarget()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .padButtonStyle(prominent: true)
                     }
                     Button("切换应用") {
                         client.requestLiveViewTargets()
                         showTargetPicker = true
                     }
-                    .buttonStyle(.bordered)
+                    .padButtonStyle()
                 }
+                .glassGroup()
             }
             .padding(20)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -886,12 +978,13 @@ struct LiveScreenView: View {
                     Button("在 Mac 上请求权限") {
                         client.startLiveView(config: currentConfig, requestPermissionPrompt: true)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .padButtonStyle(prominent: true)
                     Button("重试") {
                         client.startLiveView(config: currentConfig)
                     }
-                    .buttonStyle(.bordered)
+                    .padButtonStyle()
                 }
+                .glassGroup()
             }
             .padding(22)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -909,13 +1002,14 @@ struct LiveScreenView: View {
                     Button("重试") {
                         client.startLiveView(config: currentConfig)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .padButtonStyle(prominent: true)
                     Button("切换目标") {
                         client.requestLiveViewTargets()
                         showTargetPicker = true
                     }
-                    .buttonStyle(.bordered)
+                    .padButtonStyle()
                 }
+                .glassGroup()
             }
             .padding(22)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -935,13 +1029,14 @@ struct LiveScreenView: View {
                     Button("重新连接") {
                         client.startLiveView(config: currentConfig)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .padButtonStyle(prominent: true)
                     .disabled(!client.isConnected)
                     Button("关闭") {
                         dismiss()
                     }
-                    .buttonStyle(.bordered)
+                    .padButtonStyle()
                 }
+                .glassGroup()
             }
             .padding(22)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -979,7 +1074,13 @@ struct LiveScreenView: View {
             }
 
             if !isInputFocused {
-                shortcutStrip
+                HStack(spacing: 8) {
+                    shortcutStrip
+                        .clipped()
+                    returnButton(compact: false)
+                        .fixedSize()
+                }
+                .padding(.trailing, 10)
             }
 
             quickInputBar
@@ -995,47 +1096,54 @@ struct LiveScreenView: View {
     private var shortcutStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
+                captureButton(compact: false)
+                compactKeyChip(title: "Tab", legend: "⇥") { sendKey(.tab) }
+                focusButton(compact: false)
+
                 Button {
                     HapticEngine.shared.play(.click)
                     withAnimation(.snappy(duration: 0.22)) {
                         showMiniTrackpad.toggle()
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: showMiniTrackpad ? "hand.tap.fill" : "hand.tap")
-                        Text("触控")
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(showMiniTrackpad ? Color.black : Color.white)
-                    .padding(.horizontal, 11)
-                    .frame(height: 34)
-                    .background(showMiniTrackpad ? Color.white : Color.white.opacity(0.14), in: Capsule())
+                    Image(systemName: "rectangle.and.hand.point.up.left")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .relayButton(prominent: showMiniTrackpad)
+                .accessibilityValue(showMiniTrackpad ? "已开启" : "已关闭")
                 .accessibilityLabel("切换底部辅助触控板")
                 .accessibilityIdentifier("yunpad.liveView.trackpadToggle")
+
+                HorizontalArrowKeys(client: client)
+                    .foregroundStyle(.white)
+                    .capsuleSurface()
 
                 compactKeyChip(title: "切应用", legend: "⌘Tab") {
                     client.send(.keyTap(keyCode: .tab, modifiers: [.command], emitModifierFlagsChanged: true))
                 }
 
                 ForEach(quickDeckButtons) { button in
-                    let phone = button.id == "voice-f6" && (phoneDictation || client.phoneMicrophoneActive)
-                    compactKeyChip(title: phone ? "手机麦克风" : button.title, legend: button.subtitle) {
-                        if phone {
-                            client.togglePhoneMicrophone()
-                            HapticEngine.shared.play(.voiceTrigger)
-                        } else if client.send(button.command) {
-                            HapticEngine.shared.play(.keyTap)
+                    if button.id == "voice-f6" && usesPhoneMicrophone {
+                        phoneMicrophoneButton(compact: false)
+                    } else {
+                        let stopping = button.id == "voice-f6" && client.voiceInputActive
+                        compactKeyChip(title: stopping ? "停止 Mac 听写" : button.title, legend: button.subtitle) {
+                            if client.send(button.command) { HapticEngine.shared.play(.keyTap) }
                         }
                     }
                 }
             }
+            .glassGroup()
             .padding(.horizontal, 12)
+            .padding(.vertical, 4)
         }
+        .padding(.vertical, -4)
     }
 
     private var quickDeckButtons: [PadDeckButton] {
-        let preferred = ["voice-f6", "return", "tab", "shift-tab", "backspace", "escape", "interrupt", "undo-voice", "clear-line"]
+        let preferred = ["voice-f6", "shift-tab", "backspace", "escape", "interrupt", "undo-voice", "clear-line"]
         let deck = activeAppProfile.deck
         return preferred.compactMap { id in deck.first(where: { $0.id == id }) }
     }
@@ -1053,12 +1161,41 @@ struct LiveScreenView: View {
                     .foregroundStyle(.white.opacity(0.6))
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .background(.white.opacity(0.12), in: Capsule())
+            .padding(.horizontal, 4)
+            .frame(height: 38)
+        }
+        .liveKeyStyle()
+        .disabled(!client.isConnected)
+    }
+
+    private var usesPhoneMicrophone: Bool {
+        client.usesPhoneMicrophone(preferred: phoneDictation)
+    }
+
+    private func phoneMicrophoneButton(compact: Bool) -> some View {
+        let recording = client.phoneMicrophoneRecording
+        let title = recording ? "停止录音" : (client.phoneMicrophoneActive ? "取消连接" : "手机麦克风")
+        return Button {
+            guard controlsReady else { return }
+            client.togglePhoneMicrophone()
+            HapticEngine.shared.play(.voiceTrigger)
+        } label: {
+            HStack(spacing: 5) {
+                PhoneMicrophoneIcon(recording: recording)
+                    .font(.system(size: compact ? 18 : 15, weight: .semibold))
+                if !compact {
+                    Text(title).font(.caption.weight(.medium)).foregroundStyle(.white)
+                }
+            }
+            .padding(.horizontal, compact ? 0 : 12)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Capsule())
+            .primaryKeySurface(tint: PhoneMicrophoneIcon.tint(recording: recording), cornerRadius: 22)
         }
         .buttonStyle(.plain)
-        .disabled(!client.isConnected)
+        .disabled(!controlsReady)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(compact ? "yunpad.liveView.phoneMic" : "yunpad.liveView.phoneMicShortcut")
     }
 
     private var quickInputBar: some View {
@@ -1073,12 +1210,13 @@ struct LiveScreenView: View {
                 HStack {
                     RelayReturnToggle(pressReturnAfterPaste: $pressReturnAfterPaste)
                     Spacer()
+                    returnButton(compact: true)
                     Button {
                         isInputFocused = false
                         showImmersiveInput = false
                     } label: {
                         Image(systemName: "keyboard.chevron.compact.down")
-                            .frame(width: 44, height: 44)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .relayButton()
                     .accessibilityLabel("收起键盘")
@@ -1087,22 +1225,22 @@ struct LiveScreenView: View {
             }
             HStack(spacing: 8) {
                 if !isInputFocused && !isImmersive {
-                    Button {
-                        HapticEngine.shared.play(.voiceTrigger)
-                        if phoneDictation || client.phoneMicrophoneActive {
-                            client.togglePhoneMicrophone()
-                        } else {
+                    if usesPhoneMicrophone {
+                        phoneMicrophoneButton(compact: true)
+                    } else {
+                        Button {
+                            HapticEngine.shared.play(.voiceTrigger)
                             _ = client.send(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false))
+                        } label: {
+                            Image(systemName: client.voiceInputActive ? "waveform" : "mic.fill")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(client.voiceInputActive ? Color.red : Color.primary)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                    } label: {
-                        Image(systemName: (client.voiceInputActive || client.phoneMicrophoneRecording) ? "waveform" : phoneDictation ? "iphone" : "mic.fill")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle((client.voiceInputActive || client.phoneMicrophoneRecording) ? Color.red : Color.primary)
-                            .frame(width: 44, height: 44)
+                        .relayButton()
+                        .disabled(!client.isConnected)
+                        .accessibilityLabel(client.voiceInputActive ? "停止 Mac 听写" : "触发 Mac 语音输入")
                     }
-                    .relayButton()
-                    .disabled(!client.isConnected)
-                    .accessibilityLabel(client.voiceInputActive ? "Mac 听写中" : client.phoneMicrophoneActive ? "停止手机麦克风" : "触发 Mac 语音输入")
                 }
                 ClipboardRelayButton(client: client, controller: draftController)
 

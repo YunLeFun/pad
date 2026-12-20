@@ -46,8 +46,8 @@ public enum PadTouchpadTool: String, CaseIterable, Sendable {
 
 /// Stores only visible slots. Commands and per-app availability are resolved at display time.
 public struct PadMainPanel: Codable, Equatable, Sendable {
-    public static let defaults = ["voice-f6", "return", "escape", "tab", "shift-tab", "backspace",
-                                  "undo-voice", "copy", "select-all"]
+    public static let defaults = ["voice-f6", "return", "escape", "tab", "undo-voice", "backspace",
+                                  "select-all", "copy", "find"]
     public var order: [String]
 
     public init(order: [String] = Self.defaults) {
@@ -114,6 +114,15 @@ public struct PadLayouts: Codable, Equatable, Sendable {
         // Older layouts omitted this field. Keep their strip and more preferences intact.
         fileprivate var savedTools: PadActionLayout?
         fileprivate var savedPanel: PadMainPanel?
+        fileprivate var copiedPresetID: UUID?
+
+        public var iconPreset: Preset? { Preset.matching(copiedPresetID ?? id) }
+
+        /// Keep the grid in More order without duplicating pinned keys.
+        public func gridIDs(available: [String]) -> [String] {
+            let pinned = Set(panel.order)
+            return more.resolved(available: available).visible.filter { !pinned.contains($0) }
+        }
 
         public var panel: PadMainPanel {
             get { savedPanel ?? .init() }
@@ -129,13 +138,67 @@ public struct PadLayouts: Codable, Equatable, Sendable {
     public static let codexID = UUID(uuidString: "37F81DA6-7A5E-42B8-9D88-E798DA4791E6")!
     public static let codexStrip = PadActionLayout(order: [
         "new-chat", "recent-chat", PadStripItem.focusButton.id, "history-back", "history-forward", "search-chat",
-        "attention-chat", "prev-chat", "next-chat", "app-switch"
+        "attention-chat", "prev-chat", "next-chat", "archive-chat", "app-switch"
     ])
+
+    public enum Preset: String, CaseIterable, Identifiable, Sendable {
+        case codex = "Codex"
+        case paseo = "Paseo"
+        case antigravity = "Antigravity"
+
+        public init?(kind: PadAppProfile.Kind) {
+            switch kind {
+            case .codex: self = .codex
+            case .paseo: self = .paseo
+            case .antigravity: self = .antigravity
+            default: return nil
+            }
+        }
+
+        public var id: UUID {
+            switch self {
+            case .codex: PadLayouts.codexID
+            case .paseo: UUID(uuidString: "FA1659CE-8ED0-4838-A0B2-26641BFB6C4A")!
+            case .antigravity: UUID(uuidString: "D4803D61-8B09-4D38-AA4E-34964D0DCA73")!
+            }
+        }
+
+        public var strip: PadActionLayout {
+            switch self {
+            case .codex: PadLayouts.codexStrip
+            case .paseo: PadActionLayout(order: [
+                "paseo-prev", "paseo-next", "paseo-recent", "prev-tab", "next-tab", "app-switch"
+            ])
+            case .antigravity: PadActionLayout(order: [
+                "new-chat", "prev-chat", "next-chat", "search-chat", "archive-chat", "app-switch"
+            ])
+            }
+        }
+
+        public static func matching(_ id: UUID) -> Self? {
+            allCases.first { $0.id == id }
+        }
+    }
 
     private var returnLayout: UUID?
 
-    public mutating func installCodexLayout() {
-        if let index = items.firstIndex(where: { $0.id == Self.codexID }) {
+    public mutating func installLibrary() {
+        for preset in Preset.allCases { install(preset) }
+    }
+
+    private mutating func install(_ preset: Preset) {
+        if let index = items.firstIndex(where: { $0.id == preset.id }) {
+            if preset == .paseo {
+                let old = items[index].strip.order
+                if old == ["prev-tab", "next-tab", "paseo-recent", "app-switch"] {
+                    items[index].strip.order = preset.strip.order
+                } else {
+                    let added = preset.strip.order.prefix(2).filter { !old.contains($0) }
+                    items[index].strip.order.insert(contentsOf: added, at: 0)
+                }
+                return
+            }
+            guard preset == .codex else { return }
             let order = items[index].strip.order
             if !order.contains(PadStripItem.focusButton.id), let position = order.firstIndex(of: "new-chat") {
                 items[index].strip.order.insert(PadStripItem.focusButton.id, at: position + 1)
@@ -147,29 +210,30 @@ public struct PadLayouts: Codable, Equatable, Sendable {
             }
             return
         }
-        var name = "Codex"
+        var name = preset.rawValue
         var suffix = 2
         while items.contains(where: { $0.name == name }) {
-            name = "Codex \(suffix)"
+            name = "\(preset.rawValue) \(suffix)"
             suffix += 1
         }
-        items.append(Layout(id: Self.codexID, name: name, strip: Self.codexStrip, more: current.more,
+        items.append(Layout(id: preset.id, name: name, strip: preset.strip, more: current.more,
                             savedTools: current.savedTools, savedPanel: current.savedPanel))
     }
 
-    public mutating func setCodexActive(_ active: Bool) {
-        if active {
-            installCodexLayout()
-            guard selected != Self.codexID else { return }
-            returnLayout = selected
-            selected = Self.codexID
+    public mutating func activate(_ preset: Preset?) {
+        if let preset {
+            install(preset)
+            guard selected != preset.id else { return }
+            // Keep the original manual choice through consecutive app switches.
+            if returnLayout == nil { returnLayout = selected }
+            selected = preset.id
         } else if let previous = returnLayout {
             select(previous)
         }
     }
 
     public var canDeleteCurrent: Bool {
-        selected != Self.codexID && items.filter { $0.id != Self.codexID }.count > 1
+        Preset.matching(selected) == nil && items.filter { Preset.matching($0.id) == nil }.count > 1
     }
 
     public private(set) var items: [Layout]
@@ -198,7 +262,7 @@ public struct PadLayouts: Codable, Equatable, Sendable {
 
     public mutating func duplicate(name: String) {
         let copy = Layout(id: UUID(), name: name, strip: current.strip, more: current.more, savedTools: current.savedTools,
-                          savedPanel: current.savedPanel)
+                          savedPanel: current.savedPanel, copiedPresetID: current.iconPreset?.id)
         items.append(copy)
         select(copy.id)
     }
@@ -206,7 +270,7 @@ public struct PadLayouts: Codable, Equatable, Sendable {
     public mutating func deleteCurrent() {
         guard canDeleteCurrent else { return }
         items.removeAll { $0.id == selected }
-        select(items.first { $0.id != Self.codexID }!.id)
+        select(items.first { Preset.matching($0.id) == nil }!.id)
     }
 
     public static func load(from defaults: UserDefaults = .standard, defaultName: String) -> Self {
@@ -232,7 +296,7 @@ public struct PadLayouts: Codable, Equatable, Sendable {
     public func save(to defaults: UserDefaults = .standard) {
         // Automatic selection lasts only while the current Mac app is active.
         var snapshot = self
-        snapshot.setCodexActive(false)
+        snapshot.activate(nil)
         if let data = try? JSONEncoder().encode(snapshot) { defaults.set(data, forKey: "yunpad.layouts") }
     }
 }
@@ -246,6 +310,7 @@ public struct PadStripItem: Identifiable, Sendable {
 
     public enum Action: Sendable, Equatable {
         case shortcut(PadShortcut)
+        case archiveThread
         case focusComposer
     }
 
@@ -253,12 +318,14 @@ public struct PadStripItem: Identifiable, Sendable {
     public var title: String {
         switch action {
         case .shortcut(let key): key.title
+        case .archiveThread: "归档会话"
         case .focusComposer: Self.focusButton.title
         }
     }
     public var legend: String {
         switch action {
         case .shortcut(let key): key.legend
+        case .archiveThread: "当前会话"
         case .focusComposer: Self.focusButton.subtitle
         }
     }
@@ -266,6 +333,7 @@ public struct PadStripItem: Identifiable, Sendable {
     public func command(extendedKeys: Bool) -> PadCommand? {
         switch action {
         case .shortcut(let key): key.command(extendedKeys: extendedKeys)
+        case .archiveThread: nil
         case .focusComposer: Self.focusButton.command
         }
     }
@@ -280,12 +348,18 @@ public struct PadStripItem: Identifiable, Sendable {
         // Keep inactive slots editable without storing a foreground app's command.
         var all = builtins + PadAppProfile.standard.stripShortcuts
             + PadAppProfile.codex.stripShortcuts + PadAppProfile.antigravity.stripShortcuts
+            + PadAppProfile.paseo.stripShortcuts
         if let index = all.firstIndex(where: { $0.id == "new-chat" }) {
             let newChat = all.remove(at: index)
             all.insert(newChat, at: 1)
         }
         var items = all.filter { seen.insert($0.id).inserted }.map {
             Self(id: $0.id, action: .shortcut($0.shortcut), sensitive: $0.sensitive, active: active.contains($0.id))
+        }
+        if profile.kind == .codex {
+            items.removeAll { $0.id == "archive-chat" }
+            items.insert(Self(id: "archive-chat", action: .archiveThread, sensitive: true, active: true),
+                         at: items.firstIndex(where: { !$0.active }) ?? items.endIndex)
         }
         if let index = items.firstIndex(where: { $0.id == "new-chat" }) {
             items.insert(Self(id: focusButton.id, action: .focusComposer, sensitive: false,

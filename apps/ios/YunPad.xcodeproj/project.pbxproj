@@ -19,11 +19,13 @@
 		83725CB6600D5158E1F3161B /* YunPadApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D5846D40E1D026EC90F1F58 /* YunPadApp.swift */; };
 		97E2F2D9242F506998694B77 /* HapticEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70BCBAFD81FE1CA39809E60 /* HapticEngine.swift */; };
 		A97A6FC3F5E439FC2AB58007 /* AppSwitcherSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739C06762DFE4214DDC914BC /* AppSwitcherSheet.swift */; };
+		B6DE5532A0D4236B313744EC /* ShortcutSymbolPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE2CEAE23E3806313D0351B6 /* ShortcutSymbolPicker.swift */; };
 		BE45E8162B52FA39BDE0C690 /* TouchpadSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = E803E2F6EBBB16C768B5F85E /* TouchpadSurface.swift */; };
 		BFF616CA811C7BB1234943A3 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = C4E98FAE339E2E2A8844F660 /* AppIcon.icon */; };
 		CB932A719D8315830CAB03EA /* ScreenCaptureStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAD1DE997CCEBFB79A652FFD /* ScreenCaptureStudio.swift */; };
 		CD6A225128B33F745EC3B95F /* PadProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = FEEBB171E73F3408552E4239 /* PadProtocol */; };
 		D1914077C96CDB6A85421E25 /* FocusNavigationPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D1AA06FB940198225607B41 /* FocusNavigationPad.swift */; };
+		D3D5006A1C9D764B57793164 /* SymbolNames.json in Resources */ = {isa = PBXBuildFile; fileRef = 5F0CA5EBC128E8BEC92477A5 /* SymbolNames.json */; };
 		DA4DD6DEAC994EFAE48BECF1 /* MainPanelEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D60ABA62E29B06D67142F5D /* MainPanelEditor.swift */; };
 		DF0B7C8B12283EC420F518F3 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BC61421D2C26B222881B4ADE /* PrivacyInfo.xcprivacy */; };
 		E1675C847CE6D17FC8E61792 /* HardwareVolumeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4285105006472FAF7436D991 /* HardwareVolumeController.swift */; };
@@ -37,6 +39,7 @@
 		127E8E607A9B522B2CF6D32C /* ShortcutSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutSettings.swift; sourceTree = "<group>"; };
 		4285105006472FAF7436D991 /* HardwareVolumeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardwareVolumeController.swift; sourceTree = "<group>"; };
 		5D066A02851103EDA708C322 /* ImageRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageRelay.swift; sourceTree = "<group>"; };
+		5F0CA5EBC128E8BEC92477A5 /* SymbolNames.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = SymbolNames.json; sourceTree = "<group>"; };
 		6D1AA06FB940198225607B41 /* FocusNavigationPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusNavigationPad.swift; sourceTree = "<group>"; };
 		6E8C9F9B884019E0E20846C1 /* GlassModifiers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassModifiers.swift; sourceTree = "<group>"; };
 		739C06762DFE4214DDC914BC /* AppSwitcherSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSwitcherSheet.swift; sourceTree = "<group>"; };
@@ -49,6 +52,7 @@
 		A70BCBAFD81FE1CA39809E60 /* HapticEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HapticEngine.swift; sourceTree = "<group>"; };
 		A7DF907B7A613E15AB30243C /* LiveScreenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveScreenView.swift; sourceTree = "<group>"; };
 		A92C8D4BCEF1F899AC1DFD67 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AE2CEAE23E3806313D0351B6 /* ShortcutSymbolPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutSymbolPicker.swift; sourceTree = "<group>"; };
 		B0183A6598CF92414003C13E /* pad-apple */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "pad-apple"; path = "../../packages/pad-apple"; sourceTree = SOURCE_ROOT; };
 		BAD1DE997CCEBFB79A652FFD /* ScreenCaptureStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenCaptureStudio.swift; sourceTree = "<group>"; };
 		BC61421D2C26B222881B4ADE /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -86,6 +90,7 @@
 			children = (
 				A92C8D4BCEF1F899AC1DFD67 /* Assets.xcassets */,
 				BC61421D2C26B222881B4ADE /* PrivacyInfo.xcprivacy */,
+				5F0CA5EBC128E8BEC92477A5 /* SymbolNames.json */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -145,6 +150,7 @@
 				F0A296DC61A35673F64B824B /* PadFeedback.swift */,
 				BAD1DE997CCEBFB79A652FFD /* ScreenCaptureStudio.swift */,
 				127E8E607A9B522B2CF6D32C /* ShortcutSettings.swift */,
+				AE2CEAE23E3806313D0351B6 /* ShortcutSymbolPicker.swift */,
 				E803E2F6EBBB16C768B5F85E /* TouchpadSurface.swift */,
 				7D5846D40E1D026EC90F1F58 /* YunPadApp.swift */,
 				E2A72A83E0A7B425CD3405D3 /* YunPadAppIntents.swift */,
@@ -238,6 +244,7 @@
 				BFF616CA811C7BB1234943A3 /* AppIcon.icon in Resources */,
 				E8183B8F4F01C92719F5174B /* Assets.xcassets in Resources */,
 				DF0B7C8B12283EC420F518F3 /* PrivacyInfo.xcprivacy in Resources */,
+				D3D5006A1C9D764B57793164 /* SymbolNames.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -263,6 +270,7 @@
 				6FD1FF8FE1885C6E271F9CA4 /* PadFeedback.swift in Sources */,
 				CB932A719D8315830CAB03EA /* ScreenCaptureStudio.swift in Sources */,
 				1A13BC5B893D11C0C6D72608 /* ShortcutSettings.swift in Sources */,
+				B6DE5532A0D4236B313744EC /* ShortcutSymbolPicker.swift in Sources */,
 				BE45E8162B52FA39BDE0C690 /* TouchpadSurface.swift in Sources */,
 				83725CB6600D5158E1F3161B /* YunPadApp.swift in Sources */,
 				1A035C0D346985459E0B7E52 /* YunPadAppIntents.swift in Sources */,
@@ -307,7 +315,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 4;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -400,7 +408,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 4;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;

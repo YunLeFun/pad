@@ -3,10 +3,15 @@ import PadProtocol
 
 /// Apple-inspired velocity-based pointer acceleration for 120Hz trackpad gestures.
 public enum PadTouchpadKinematics {
-    /// The same range drives both the visual marker and the initial hit test.
-    public static func scrollStrip(width: CGFloat, trailingInset: CGFloat) -> Range<CGFloat> {
-        let end = max(0, width - trailingInset)
-        return max(0, end - 36)..<end
+    public enum ScrollEdge: CaseIterable, Sendable { case left, right }
+
+    /// Keep at least 70% of the usable width for pointer movement.
+    public static func scrollStrip(
+        width: CGFloat, trailingInset: CGFloat, edge: ScrollEdge = .right
+    ) -> Range<CGFloat> {
+        let end = max(0, width - max(0, trailingInset))
+        let size = min(48, end * 0.15)
+        return edge == .left ? 0..<size : (end - size)..<end
     }
 
     public static func pointerDelta(

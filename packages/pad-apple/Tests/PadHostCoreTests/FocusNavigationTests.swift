@@ -168,7 +168,7 @@ struct FocusNavigationTests {
         server.approvePendingDevice()
 
         let advertised = transport.sentCommands.contains { command in
-            if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, focusNavigation) = command {
+            if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, focusNavigation, _, _) = command {
                 return focusNavigation == true
             }
             return false

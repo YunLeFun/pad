@@ -207,6 +207,78 @@ private func requireEventually(
 
 @Suite("PadClientCore")
 struct PadClientCoreTests {
+    @Test("Foreground probes ignore stale replies and restore live view only after a healthy session")
+    @MainActor
+    func foregroundRecovery() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let transports = Box<[FakeClientTransport]>([])
+        let browser = FakeDiscoveryBrowser()
+        let client = PadLANClient(
+            clientName: "Test", defaults: defaults,
+            transportFactory: { _ in
+                let transport = FakeClientTransport()
+                transports.update { $0.append(transport) }
+                return transport
+            },
+            browserFactory: { browser }
+        )
+        let host = makeHost()
+        let ack = PadCommand.helloAck(accepted: true, status: .authorized, hostName: host.name,
+                                       protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+        let state = PadCommand.hostState(hostName: host.name, appName: "Finder", bundleIdentifier: nil, liveView: true)
+        let config = PadLiveViewConfig(target: .application(bundleID: "com.apple.finder"), quality: .sharp)
+        func starts(_ transport: FakeClientTransport) -> [PadLiveViewConfig] {
+            transport.sentCommands.compactMap {
+                guard case let .liveViewStart(_, config, _) = $0 else { return nil }
+                return config
+            }
+        }
+
+        client.startBrowsing()
+        browser.emitHosts([host])
+        try await requireEventually { !client.discoveredHosts.isEmpty }
+        client.connect(to: host)
+        let first = try #require(transports.get().first)
+        try first.emitIncoming(ack)
+        try first.emitIncoming(state)
+        try await requireEventually { client.supportsLiveView }
+        client.startLiveView(config: config)
+        client.handleScenePhaseInactive()
+        client.handleScenePhaseActive()
+        guard case let .ping(old) = first.sentCommands.last else { Issue.record("Missing ping"); return }
+        client.handleScenePhaseInactive()
+        client.handleScenePhaseActive()
+        guard case let .ping(current) = first.sentCommands.last else { Issue.record("Missing second ping"); return }
+        #expect(old != current)
+        try first.emitIncoming(.pong(id: old))
+        try first.emitIncoming(.hostState(hostName: host.name, appName: "Mail", bundleIdentifier: nil, liveView: true))
+        try await requireEventually { client.hostFrontmostApp == "Mail" }
+        #expect(starts(first).count == 1)
+        try first.emitIncoming(.pong(id: current))
+        try await requireEventually { starts(first).count == 2 }
+
+        client.handleScenePhaseInactive()
+        client.handleScenePhaseActive()
+        try await requireEventually({ transports.get().count == 2 }, timeoutMs: 3000)
+        #expect(first.isCancelled)
+        let second = transports.get()[1]
+        try second.emitIncoming(ack)
+        try await requireEventually { client.isConnected }
+        #expect(starts(second).isEmpty)
+        try second.emitIncoming(state)
+        try await requireEventually { starts(second) == [config.sanitized()] }
+
+        client.handleScenePhaseInactive()
+        client.stopLiveView()
+        client.handleScenePhaseActive()
+        guard case let .ping(last) = second.sentCommands.last else { Issue.record("Missing final ping"); return }
+        try second.emitIncoming(.pong(id: last))
+        try second.emitIncoming(.hostState(hostName: host.name, appName: "Mail", bundleIdentifier: nil, liveView: true))
+        try await requireEventually { client.hostFrontmostApp == "Mail" }
+        #expect(starts(second).count == 1)
+    }
+
     @Test("Reconnects after clean EOF, receive error, and decode error")
     @MainActor
     func reconnectsOnTransportLoss() async throws {
@@ -783,14 +855,19 @@ struct PadAirMouseMapperTests {
 
 @Suite("PadTouchpadAndApproval")
 struct PadTouchpadAndApprovalTests {
-    @Test("The right scroll strip stays clear of the split resize handle")
+    @Test("Both scroll strips preserve the pointer area and exclude the split resize handle")
     func scrollStripBounds() {
-        #expect(PadTouchpadKinematics.scrollStrip(width: 390, trailingInset: 0) == 354..<390)
-        let split = PadTouchpadKinematics.scrollStrip(width: 420, trailingInset: 32)
-        #expect(split == 352..<388)
-        #expect(!split.contains(388))
-        #expect(!split.overlaps(388..<420))
-        #expect(PadTouchpadKinematics.scrollStrip(width: 0, trailingInset: 32).isEmpty)
+        for (width, inset, size) in [(390, 0, 48), (420, 32, 48), (232, 32, 30), (0, 32, 0)] {
+            let end = CGFloat(max(0, width - inset))
+            let left = PadTouchpadKinematics.scrollStrip(width: CGFloat(width), trailingInset: CGFloat(inset), edge: .left)
+            let right = PadTouchpadKinematics.scrollStrip(width: CGFloat(width), trailingInset: CGFloat(inset), edge: .right)
+            #expect(left == 0..<CGFloat(size))
+            #expect(right == (end - CGFloat(size))..<end)
+            #expect(!left.contains(CGFloat(size)))
+            #expect(!right.contains(end))
+            #expect(!left.overlaps(right))
+            #expect(right.lowerBound - left.upperBound >= end * 0.7)
+        }
     }
 
     @Test("Pointer kinematics provide sub-pixel precision when slow and ramp cleanly for TV sweeps")
@@ -1004,6 +1081,17 @@ func hostVoiceActivity() async throws {
             hostName: "Mac", appName: "Finder", bundleIdentifier: nil, voiceInputActive: active
         ))
         try await requireEventually { client.voiceInputActive == (active == true) }
+        #expect(client.usesPhoneMicrophone(preferred: true) == (active != true))
+        #expect(!client.usesPhoneMicrophone(preferred: false))
+        if active == true {
+            let start = transport.sentCommands.count
+            client.togglePhoneMicrophone()
+            #expect(Array(transport.sentCommands.dropFirst(start)) == [
+                .keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false)
+            ])
+            #expect(!client.phoneMicrophoneActive)
+            #expect(client.microphoneError == nil)
+        }
     }
     client.disconnect()
     #expect(!client.voiceInputActive)
@@ -1069,7 +1157,32 @@ struct PadClientMediaVolumeTests {
         try transport.emitIncoming(.pasteResult(requestID: id, ok: true, message: nil))
         try await requireEventually { result == true }
 
+        #expect(!client.supportsFilePaste)
+        try transport.emitIncoming(.hostState(hostName: "StudioMac", appName: "Music",
+                                              bundleIdentifier: "com.apple.Music", filePaste: true))
+        try await requireEventually { client.supportsFilePaste }
+        result = nil
+        let file = Data(repeating: 1, count: PadFileChunk.chunkBytes + 1)
+        client.sendPasteFile(name: "test.pdf", data: file, sessionID: session, targetBundleID: "com.apple.Music",
+                             progress: { _ in }) { ok, _ in result = ok }
+        guard case let .pasteFile(first, chunk) = transport.sentCommands.last else {
+            Issue.record("Missing first chunk")
+            return
+        }
+        #expect(chunk.offset == 0)
+        try transport.emitIncoming(.pasteResult(requestID: first, ok: true, message: nil))
+        try await requireEventually {
+            if case let .pasteFile(_, next) = transport.sentCommands.last { return next.offset == chunk.data.count }
+            return false
+        }
+        #expect(result == nil)
+        guard case let .pasteFile(last, end) = transport.sentCommands.last else { return }
+        #expect(end.transferID == chunk.transferID)
+        #expect(end.data == Data([1]))
+        try transport.emitIncoming(.pasteResult(requestID: last, ok: true, message: nil))
+        try await requireEventually { result == true }
         client.disconnect()
+        #expect(!client.supportsFilePaste)
         #expect(!client.supportsImagePaste)
         #expect(!client.supportsMediaKeys)
     }
