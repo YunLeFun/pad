@@ -168,7 +168,7 @@ struct FocusNavigationTests {
         server.approvePendingDevice()
 
         let advertised = transport.sentCommands.contains { command in
-            if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, focusNavigation, _, _) = command {
+            if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, focusNavigation, _, _, _, _, _) = command {
                 return focusNavigation == true
             }
             return false
@@ -206,6 +206,39 @@ struct FocusNavigationTests {
 
         server.stop()
         #expect(!server.isFocusNavActive)
+    }
+}
+
+@Test func paseoConfirmationRequiresUniqueQuestionAction() {
+    typealias Control = MacFocusNavigationService.ActionControl
+    let identify = MacFocusNavigationService.questionActionIndex
+    let tab = Control("AXRadioButton", "Question 2 of 5")
+    let answer = Control("AXTextField", "", placeholder: "Optional free-form answer to: Example")
+    let close = Control("AXButton", "关闭")
+    let next = Control("AXButton", "下一步")
+    let submit = Control("AXButton", "Submit")
+    #expect(identify([tab, .init("AXRadioButton", "Option"), close, next]) == 3)
+    #expect(identify([answer, .init("AXButton", "Dismiss"), submit]) == 2)
+    #expect(!MacFocusNavigationService.hasQuestionChoices([tab, answer, close, next], before: 2))
+    #expect(MacFocusNavigationService.hasQuestionChoices([tab, .init("AXCheckBox", "Choice"), answer], before: 3))
+    #expect(identify([close, next]) == nil)
+    #expect(identify([tab, close, next, submit]) == nil)
+    #expect(identify([tab, .init("AXButton", "Cancel"), submit]) == nil)
+    #expect(identify([tab, close, .init("AXLink", "下一步")]) == nil)
+    #expect(identify([tab, .init("AXButton", "Other"), close, next]) == nil)
+}
+
+@Test func dialogActionsRequireOneExplicitButton() {
+    typealias Control = MacFocusNavigationService.ActionControl
+    let choose = MacFocusNavigationService.dialogIndex
+    let buttons = [Control("AXButton", "允许"), Control("AXButton", "取消")]
+    #expect(choose(.confirm, buttons) == 0)
+    #expect(choose(.cancel, buttons) == 1)
+    #expect(choose(.confirm, buttons + [Control("AXButton", "Continue")]) == nil)
+    #expect(choose(.confirm, [Control("AXStaticText", "OK")]) == nil)
+    for title in ["不允许", "始终允许", "删除", "Always Allow", "Don't Allow", "Delete"] {
+        #expect(choose(.confirm, [Control("AXButton", title)]) == nil)
+        #expect(choose(.cancel, [Control("AXButton", title)]) == nil)
     }
 }
 #endif

@@ -3,8 +3,21 @@ import PadProtocol
 import SwiftUI
 import UIKit
 
+@MainActor
+private final class ReminderAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        BluetoothReminders.shared.authenticate = { reason in
+            await BiometricAuthService.authenticate(reason: reason).succeeded
+        }
+        BluetoothReminders.shared.bootstrap()
+        return true
+    }
+}
+
 @main
 struct YunPadApp: App {
+    @UIApplicationDelegateAdaptor(ReminderAppDelegate.self) private var reminderDelegate
     #if DEBUG
     init() {
         if ProcessInfo.processInfo.arguments.contains("--motion-lan-only") {
@@ -51,6 +64,7 @@ private let fnConflictHint = "微信和微信输入法都用长按 Fn 启动语�
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var isInputFocused: Bool
+    private let reminders = BluetoothReminders.shared
     @State private var client = PadLANClient(clientName: UIDevice.current.name)
     @State private var draftController = PadDraftSubmissionController()
     @AppStorage("yunpad.pressReturnAfterPaste") private var pressReturnAfterPaste = false
@@ -150,6 +164,56 @@ struct ContentView: View {
         guard client.isConnected else { return .following(nil) }
         guard let preset = PadLayouts.Preset(kind: appProfile.kind) else { return .following(nil) }
         return .following(automaticLayout(preset).wrappedValue ? preset : nil)
+    }
+
+    @AppStorage("yunpad.showDialogPrompts") private var showDialogPrompts = true
+
+    @ViewBuilder private var reminderSettings: some View {
+        Toggle("后台智能提醒（实验）", isOn: Binding(
+            get: { reminders.enabled },
+            set: { enabled in
+                if enabled { reminders.enable(client) }
+                else { reminders.disable(client) }
+            }
+        ))
+        .disabled(!reminders.enabled && (!client.isConnected || !client.supportsBluetoothReminders))
+        .accessibilityIdentifier("yunpad.settings.bluetoothReminders")
+        if let code = reminders.code {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("打开 Mac 菜单栏的云板，核对蓝牙码后开启。")
+                Text(code).font(.title2.monospacedDigit().bold()).tracking(3)
+            }
+        }
+        if !reminders.status.isEmpty {
+            Text(reminders.status).font(.subheadline).foregroundStyle(.secondary)
+        }
+        Text("先连接新版 Mac 端。启用后，附近的 Mac 可通过蓝牙发送弹窗摘要，锁屏通知的操作需解锁。通知预览由系统设置控制。Mac 端重启后需重新开启。")
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+
+    private var dialogSession: UUID? {
+        guard showDialogPrompts, client.isConnected, client.supportsDialogPrompts,
+              scenePhase == .active || (scenePhase == .inactive && authenticatingKey),
+              client.pendingApprovalRequest == nil, !showScreenCapture, !showLiveView,
+              !editingPanel, !editingStrip, !showSettings, !showAppSwitcher, !showMore,
+              chatSession == nil, archiveCandidate == nil else { return nil }
+        return client.activeSessionID
+    }
+
+    @ViewBuilder private var dialogOverlay: some View {
+        if dialogSession != nil, let prompt = client.dialogPrompt {
+            DialogPromptCard(prompt: prompt, appName: client.hostFrontmostApp ?? prompt.bundleID,
+                             icon: appIcon, ignore: { client.ignoreDialog(prompt.id) }) { action in
+                guard client.dialogPrompt?.id == prompt.id, let title = prompt.label(for: action) else { return }
+                perform(PadDeckButton(id: "dialog-reply", title: title, subtitle: prompt.bundleID,
+                                      systemImage: "macwindow", command: .dialogReply(id: prompt.id, action: action),
+                                      style: .destructive))
+            }
+            .id(prompt.id)
+            .disabled(authenticatingKey)
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+        }
     }
 
     private var codexSelectionSession: UUID? {
@@ -259,6 +323,11 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, metrics.margin)
             .padding(.vertical, metrics.gap - 2)
+        }
+        .onAppear { reminders.bind(client) }
+        .overlay(alignment: .top) { dialogOverlay }
+        .task(id: dialogSession) {
+            if let session = dialogSession { await client.observeDialogs(session: session) }
         }
         .symbolRenderingMode(.hierarchical)
         .background {
@@ -448,7 +517,10 @@ struct ContentView: View {
                 return
             }
             #endif
-            if newPhase == .background { client.stopPhoneMicrophone() }
+            if newPhase == .background {
+                client.stopPhoneMicrophone()
+                reminders.enteredBackground()
+            }
             if newPhase != .active {
                 airMouse.stop()
                 dismissKeyMenus()
@@ -502,6 +574,9 @@ struct ContentView: View {
             updateIdleTimer()
             syncHardwareVolumeMonitoring()
             syncFocusNavigation()
+        }
+        .onChange(of: client.smartActionError) { _, message in
+            if let message { authenticationError = message }
         }
         .onChange(of: client.composerFocusFailed) { _, failed in
             if failed { authenticationError = "未能聚焦输入，请确认 Codex 在前台并打开一个会话。" }
@@ -799,6 +874,7 @@ struct ContentView: View {
                     onRetry: { client.retryDiscovery() },
                     onDisconnect: {
                         touchpadHandle.reset()
+                        if reminders.enabled { reminders.disable(client) }
                         client.disconnect()
                     }
                 )
@@ -1163,6 +1239,7 @@ struct ContentView: View {
                 Divider()
                 Button("断开连接", systemImage: "xmark.circle", role: .destructive) {
                     touchpadHandle.reset()
+                    if reminders.enabled { reminders.disable(client) }
                     client.disconnect()
                 }
             }
@@ -1440,6 +1517,7 @@ struct ContentView: View {
         case "new-chat": "square.and.pencil"
         case "search-chat": "magnifyingglass"
         case "archive-chat": "archivebox"
+        case "smart-confirm": "checkmark.circle"
         case "attention-chat": "bell"
         case "history-back": "arrow.uturn.left"
         case "history-forward": "arrow.uturn.right"
@@ -1537,7 +1615,9 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, minHeight: height)
         .contentShape(Rectangle())
 
-        let secondary = hero || button.repeatable ? [] : PadDeckProfile.secondaryActions(for: button.id)
+        let secondary = hero || button.repeatable ? [] : PadDeckProfile.secondaryActions(
+            for: button.id, target: client.supportsSmartAction ? client.hostFrontmostBundleID : nil
+        )
         return Group {
             if button.repeatable {
                 RepeatableDeckButton(
@@ -1928,6 +2008,11 @@ struct ContentView: View {
                         Form {
                             LinkDiagnostics(client: client)
                             Toggle("连接时屏幕常亮", isOn: $keepAwakeWhileConnected)
+                            Toggle("Mac 弹窗快捷提示", isOn: $showDialogPrompts)
+                                .accessibilityIdentifier("yunpad.settings.dialogPrompts")
+                            Text("云板主界面打开时，显示 Mac 前台弹窗的摘要和可用按钮。点 × 仅忽略手机提示。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            reminderSettings
                             Toggle("敏感按键身份确认", isOn: $requireBiometricForSensitiveKeys)
                             Toggle("仅用局域网", isOn: $localNetworkOnly)
                             Text("开启身份确认后，自定义快捷键也需验证。").font(.footnote)
@@ -2632,6 +2717,62 @@ private struct RepeatableSurfaceModifier: ViewModifier {
         } else {
             content.keySurface()
         }
+    }
+}
+
+private struct DialogPromptCard: View {
+    let prompt: PadDialogPrompt
+    let appName: String
+    let icon: UIImage?
+    let ignore: () -> Void
+    let respond: (PadDialogAction) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if let icon {
+                    Image(uiImage: icon).resizable().frame(width: 26, height: 26).accessibilityHidden(true)
+                } else {
+                    Image(systemName: "macwindow").foregroundStyle(.secondary)
+                }
+                Text(appName).font(.headline).lineLimit(1)
+                Spacer(minLength: 0)
+                Button(action: ignore) {
+                    Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("忽略这条提示")
+                .accessibilityHint("保留 Mac 上的弹窗")
+                .accessibilityIdentifier("yunpad.dialog.ignore")
+            }
+            Text(prompt.summary ?? "请先查看 Mac 上的提示，再选择操作。")
+                .font(.subheadline).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                if let cancel = prompt.cancel {
+                    Button { respond(.cancel) } label: { caption(cancel) }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("yunpad.dialog.cancel")
+                }
+                if let confirm = prompt.confirm {
+                    Button { respond(.confirm) } label: { caption(confirm) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("yunpad.dialog.confirm")
+                }
+            }
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 14)
+        .frame(maxWidth: 440)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 5)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func caption(_ label: String) -> some View {
+        Text(label).font(.body.weight(.medium)).lineLimit(2)
+            .frame(maxWidth: .infinity, minHeight: 32)
     }
 }
 

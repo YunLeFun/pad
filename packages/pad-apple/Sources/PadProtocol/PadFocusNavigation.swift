@@ -101,3 +101,24 @@ public struct PadFocusNavState: Codable, Equatable, Sendable {
         self.boundaryHit = boundaryHit
     }
 }
+
+/// Only button captions and a short description cross the paired connection.
+public struct PadDialogPrompt: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public let bundleID: String
+    public let summary: String?
+    public let confirm: String?
+    public let cancel: String?
+
+    public init(id: UUID, bundleID: String, summary: String?, confirm: String?, cancel: String?) {
+        self.id = id
+        self.bundleID = bundleID
+        self.summary = summary
+        self.confirm = confirm
+        self.cancel = cancel
+    }
+
+    public func label(for action: PadDialogAction) -> String? {
+        action == .confirm ? confirm : cancel
+    }
+}

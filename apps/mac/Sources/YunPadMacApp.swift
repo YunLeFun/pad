@@ -339,6 +339,28 @@ struct YunPadMacApp: App {
                 if let device = server.connectedDeviceName {
                     LabeledContent("已连接", value: device)
                 }
+                if let reminder = server.bluetoothReminder {
+                    let service = reminder.service
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("后台智能提醒 · 实验", systemImage: "bell.badge")
+                            .font(.caption.bold())
+                        Text(reminder.device + " · " + reminder.status).font(.caption)
+                        if !reminder.approved {
+                            Text("请核对 iPhone 设置中的蓝牙码").font(.caption)
+                            Text(reminder.code).font(.title2.monospacedDigit().bold()).tracking(3)
+                        }
+                        HStack {
+                            Button(reminder.approved ? "关闭提醒" : "拒绝") { server.stopReminder() }
+                            if !reminder.approved {
+                                Button("号码一致，开启") { server.approveReminder(service: service) }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(8)
+                    .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                }
                 if server.isLiveViewActive {
                     HStack(spacing: 8) {
                         Image(systemName: "eye.fill")

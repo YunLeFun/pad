@@ -311,7 +311,8 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
     @discardableResult
     public func execute(_ command: PadCommand) -> PadCommandExecutionResult {
         switch command {
-        case .ping, .pong, .microphoneStart, .microphoneReady, .microphoneAudio, .microphoneStop, .motionOffer, .motionStart, .motionSync, .hello, .helloAck, .hostState, .pasteResult, .composerFocusFailed,
+        case .reminderPair, .reminderOffer, .reminderStop, .dialogProbe, .dialogState, .dialogReply,
+             .ping, .pong, .microphoneStart, .microphoneReady, .microphoneAudio, .microphoneStop, .motionOffer, .motionStart, .motionSync, .hello, .helloAck, .hostState, .pasteResult, .composerFocusFailed, .smartActionFailed,
              .focusNavStart, .focusNavStop, .focusNavRefresh, .focusNavMove, .focusNavJumpToInput, .focusNavActivate, .focusNavState,
              .codexSelectionRequest, .codexSelection, .codexList, .codexPage, .codexOpen, .codexOpened, .codexArchive, .codexArchived,
              .runningAppsRequest, .runningAppsResponse, .activateApp,
@@ -322,6 +323,8 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
              .liveViewUpdate, .liveViewState, .liveViewError, .liveViewStop,
              .liveViewRequestKeyframe, .liveViewPointer, .liveViewScroll, .liveViewActivateTarget:
             return PadCommandExecutionResult(ok: true)
+        case let .smartAction(action, target):
+            return MacFocusNavigationService.performSmartAction(action, target: target)
         case .focusCodexComposer:
             return PadCommandExecutionResult(ok: CodexComposer.focus())
         case let .keyTap(keyCode, modifiers, emitModifierFlagsChanged):

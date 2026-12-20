@@ -142,6 +142,10 @@ public enum PadDeviceIdentity {
     }
 }
 
+public enum PadDialogAction: String, Codable, Sendable {
+    case confirm, cancel
+}
+
 /// Wire command exchanged between the iOS controller and macOS host.
 public enum PadCommand: Codable, Equatable, Sendable {
     case hello(clientID: String, clientName: String, protocolVersion: Int, motionV1: Bool? = nil)
@@ -155,7 +159,15 @@ public enum PadCommand: Codable, Equatable, Sendable {
     case helloAck(accepted: Bool, status: PadHandshakeStatus, hostName: String, protocolVersion: Int, reason: String?)
     case ping(id: UUID)
     case pong(id: UUID)
-    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, bracketKeys: Bool? = nil, composerFocus: Bool? = nil, voiceInputActive: Bool? = nil, appSwitcher: Bool? = nil, codexThreads: Bool? = nil, phoneMicrophone: Bool? = nil, codexSelection: Bool? = nil, focusNavigation: Bool? = nil, filePaste: Bool? = nil, codexArchive: Bool? = nil)
+    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, bracketKeys: Bool? = nil, composerFocus: Bool? = nil, voiceInputActive: Bool? = nil, appSwitcher: Bool? = nil, codexThreads: Bool? = nil, phoneMicrophone: Bool? = nil, codexSelection: Bool? = nil, focusNavigation: Bool? = nil, filePaste: Bool? = nil, codexArchive: Bool? = nil, smartAction: Bool? = nil, dialogPrompts: Bool? = nil, bluetoothReminders: Bool? = nil)
+    case reminderPair(request: UUID, publicKey: Data)
+    case reminderOffer(request: UUID, service: UUID, publicKey: Data)
+    case reminderStop(service: UUID)
+    case dialogProbe(request: UUID)
+    case dialogState(request: UUID, prompt: PadDialogPrompt?)
+    case dialogReply(id: UUID, action: PadDialogAction)
+    case smartAction(PadDialogAction, target: String)
+    case smartActionFailed(message: String)
     case focusCodexComposer
     case composerFocusFailed
     case focusNavStart
@@ -222,8 +234,16 @@ public enum PadCommand: Codable, Equatable, Sendable {
         case .pong: return "pong"
         case let .helloAck(accepted, status, hostName, version, _):
             return "helloAck(\(hostName), \(status.rawValue), accepted=\(accepted), v\(version))"
-        case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
+        case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
             return "hostState(\(hostName): \(appName))"
+        case .reminderPair: return "reminderPair"
+        case .reminderOffer: return "reminderOffer"
+        case .reminderStop: return "reminderStop"
+        case .dialogProbe: return "dialogProbe"
+        case .dialogState: return "dialogState"
+        case .dialogReply: return "dialogReply"
+        case .smartAction: return "smartAction"
+        case .smartActionFailed: return "smartActionFailed"
         case .focusCodexComposer: return "focusCodexComposer"
         case .composerFocusFailed: return "composerFocusFailed"
         case .focusNavStart: return "focusNavStart"
@@ -501,8 +521,15 @@ public enum PadDeckProfile {
     }
 
     /// Contextual long-press alternatives for main-deck buttons.
-    public static func secondaryActions(for buttonID: String) -> [PadDeckButton] {
-        switch buttonID {
+    public static func secondaryActions(for buttonID: String, target: String? = nil) -> [PadDeckButton] {
+        if let target, !target.isEmpty, buttonID == "escape" || buttonID == "interrupt" {
+            let cancel = PadDeckButton(
+                id: "smart-cancel", title: "智能取消", subtitle: "弹窗/问答",
+                systemImage: "xmark.circle", command: .smartAction(.cancel, target: target), style: .destructive
+            )
+            return [cancel, buttonID == "escape" ? interrupt : escape]
+        }
+        return switch buttonID {
         case "copy": [paste, cut]
         case "undo-voice": [redo]
         case "escape": [interrupt]

@@ -2,6 +2,7 @@
 import AppKit
 import Network
 import PadMotionTransport
+import PadReminderTransport
 import PadLiveViewTransport
 @testable import PadClientCore
 import CoreGraphics
@@ -767,6 +768,47 @@ struct PadHostServerTrustTests {
         #expect(executor.commands.isEmpty)
     }
 
+    @Test("Bluetooth reminders require existing trust, explicit approval and matching session")
+    @MainActor
+    func reminderEnrollment() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults,
+                                  hostNameProvider: { "TestMac" }, observeWorkspace: false,
+                                  commandScheduler: { $0() })
+        let id = UUID()
+        let transport = FakeHostTransport()
+        let phone = ReminderPairing()
+        let request = UUID()
+        let pair = PadCommand.reminderPair(request: request, publicKey: phone.publicKey)
+        server.registerSession(id: id, transport: transport)
+        server.handleIncomingCommand(.hello(clientID: "owner", clientName: "Phone",
+                                            protocolVersion: PadServiceConstants.protocolVersion), from: id)
+        server.handleIncomingCommand(pair, from: id)
+        #expect(server.bluetoothReminder == nil)
+        server.approvePendingDevice()
+        #expect(server.bluetoothReminder == nil)
+        server.handleIncomingCommand(.reminderPair(request: request, publicKey: Data()), from: id)
+        #expect(server.bluetoothReminder == nil)
+        server.handleIncomingCommand(pair, from: id)
+        let pending = try #require(server.bluetoothReminder)
+        guard case let .reminderOffer(received, service, key) = transport.sentCommands.last else {
+            Issue.record("No reminder offer")
+            return
+        }
+        #expect(request == received)
+        #expect(service == pending.service)
+        let link = try phone.link(service: service, peer: key)
+        #expect(link.code == pending.code)
+        server.approveReminder(service: UUID())
+        #expect(!pending.approved)
+        server.handleIncomingCommand(.reminderStop(service: UUID()), from: id)
+        #expect(server.bluetoothReminder === pending)
+        server.revokeTrustedDevice(id: "owner")
+        #expect(server.bluetoothReminder == nil)
+        #expect(transport.sentCommands.contains(.reminderStop(service: service)))
+    }
+
     @Test("Blocks untrusted commands without disturbing existing authorized session")
     @MainActor
     func isolatesUntrustedDevice() async throws {
@@ -808,6 +850,10 @@ struct PadHostServerTrustTests {
         #expect(server.connectedClientID == "trusted-abc123")
         #expect(server.pendingDevice?.clientID == "rogue-xyz999")
 
+        server.handleIncomingCommand(.dialogProbe(request: UUID()), from: rogueID)
+        server.handleIncomingCommand(.dialogReply(id: UUID(), action: .confirm), from: rogueID)
+        #expect(!rogueTransport.sentCommands.contains { if case .dialogState = $0 { true } else { false } })
+        server.handleIncomingCommand(.smartAction(.confirm, target: "com.apple.Music"), from: rogueID)
         server.handleIncomingCommand(.focusCodexComposer, from: rogueID)
         #expect(executor.commands.isEmpty)
 
@@ -868,6 +914,13 @@ struct PadHostServerTrustTests {
         var assembled = first
         assembled.data.append(last.data)
         #expect(executor.commands.last == .pasteFile(requestID: "last", chunk: assembled))
+
+        executor.setNextResult(.init(ok: false, message: "未找到问答按钮"))
+        server.handleIncomingCommand(.smartAction(.confirm, target: "com.apple.Music"), from: trustedID)
+        try await requireEventually {
+            trustedTransport.sentCommands.contains(.smartActionFailed(message: "未找到问答按钮"))
+        }
+        #expect(executor.commands.last == .smartAction(.confirm, target: "com.apple.Music"))
     }
 
     @Test("Supersedes prior pending request and enforces unauthenticated session limit")
@@ -1367,7 +1420,7 @@ struct PadHostMediaKeyTests {
         server.approvePendingDevice()
 
         let advertisedMediaKeys = trustedTransport.sentCommands.contains { command in
-            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, _, appSwitcher, _, _, _, _, _, _) = command {
+            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, _, appSwitcher, _, _, _, _, _, _, _, _, _) = command {
                 return mediaKeys == true && imagePaste == true && screenCapture == true && liveView == true && bracketKeys == true && composerFocus == true && appSwitcher == true
             }
             return false

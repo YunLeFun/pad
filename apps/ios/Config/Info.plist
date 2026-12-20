@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>启用后台智能提醒后，通过蓝牙在已配对的 Mac 和 iPhone 之间传递弹窗提醒与操作。</string>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>bluetooth-central</string>
+    </array>
     <key>NSCameraUsageDescription</key>
     <string>拍摄照片，确认后粘贴到已连接的 Mac。照片不会自动保存到相册。</string>
     <key>NSMicrophoneUsageDescription</key>

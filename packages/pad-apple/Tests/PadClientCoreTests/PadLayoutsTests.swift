@@ -36,10 +36,10 @@ import PadClientCore
     #expect(PadAppProfile.resolve(frontmostAppName: "Paseo", bundleIdentifier: "other.app").kind == .standard)
 
     let items = PadStripItem.catalog(profile: profile, shortcuts: [], bundle: "sh.paseo.desktop").filter(\.active)
-    #expect(items.map(\.title) == ["切换应用", "上一会话", "下一会话", "上一标签", "下一标签", "最近会话"])
-    #expect(items.map(\.legend) == ["⌘Tab", "⌘[", "⌘]", "⇧⌘[", "⇧⌘]", "⌃Tab"])
+    #expect(items.map(\.title) == ["智能确认", "切换应用", "上一会话", "下一会话", "上一标签", "下一标签", "最近会话"])
+    #expect(items.map(\.legend) == ["下一步/提交", "⌘Tab", "⌘[", "⌘]", "⇧⌘[", "⇧⌘]", "⌃Tab"])
     #expect(items.allSatisfy { $0.command(extendedKeys: true) != nil })
-    #expect(items.filter { $0.command(extendedKeys: false) != nil }.map(\.id) == ["app-switch", "paseo-recent"])
+    #expect(items.filter { $0.command(extendedKeys: false) != nil }.map(\.id) == ["smart-confirm", "app-switch", "paseo-recent"])
     let catalog = PadStripItem.catalog(profile: .standard, shortcuts: [], bundle: nil)
     #expect(catalog.first { $0.id == "paseo-recent" }?.active == false)
 }
@@ -63,7 +63,7 @@ import PadClientCore
     #expect(codex.last?.action == .shortcut(scoped))
     #expect(codex.last?.sensitive == true)
     let other = PadStripItem.catalog(profile: .antigravity, shortcuts: [], bundle: nil)
-    #expect(codex[2].command(extendedKeys: false) == .focusCodexComposer)
+    #expect(codex.first { $0.id == "focus-composer" }?.command(extendedKeys: false) == .focusCodexComposer)
     #expect(other.first { $0.id == "focus-composer" }?.active == false)
     guard case .shortcut(let previous) = other.first(where: { $0.id == "prev-chat" })?.action else {
         Issue.record("Missing previous chat shortcut")
@@ -210,7 +210,7 @@ import PadClientCore
     #expect(!layouts.canDeleteCurrent)
     layouts.activate(.codex)
     layouts.activate(.paseo)
-    #expect(layouts.current.strip.visible == ["paseo-prev", "paseo-next", "paseo-recent", "prev-tab", "next-tab", "app-switch"])
+    #expect(layouts.current.strip.visible == ["smart-confirm", "paseo-prev", "paseo-next", "paseo-recent", "prev-tab", "next-tab", "app-switch"])
     layouts.current.strip.hidden.insert("next-tab")
     layouts.current.panel = PadMainPanel(order: ["tab", "return"])
     let paseo = layouts.current
@@ -253,7 +253,7 @@ import PadClientCore
     layouts.current.strip.order = ["next-tab", "app-switch", "prev-tab"]
     layouts.installLibrary()
     layouts.installLibrary()
-    #expect(layouts.current.strip.order == ["paseo-prev", "paseo-next", "next-tab", "app-switch", "prev-tab"])
+    #expect(layouts.current.strip.order == ["smart-confirm", "paseo-prev", "paseo-next", "next-tab", "app-switch", "prev-tab"])
     layouts.duplicate(name: "Copy")
     let copy = try JSONDecoder().decode(PadLayouts.self, from: JSONEncoder().encode(layouts))
     #expect(copy.current.iconPreset == .paseo)

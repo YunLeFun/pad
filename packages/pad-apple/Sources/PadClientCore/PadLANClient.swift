@@ -279,6 +279,16 @@ public final class PadLANClient {
 
     public private(set) var voiceInputActive = false
     public private(set) var supportsComposerFocus = false
+    public private(set) var supportsBluetoothReminders = false
+    @ObservationIgnored public var onReminderOffer: (@MainActor (UUID, UUID, Data) -> Void)?
+    @ObservationIgnored public var onReminderStop: (@MainActor (UUID) -> Void)?
+    public private(set) var supportsDialogPrompts = false
+    public private(set) var dialogPrompt: PadDialogPrompt?
+    @ObservationIgnored private var dialogObserver: UUID?
+    @ObservationIgnored private var dialogRequest: UUID?
+    @ObservationIgnored private var ignoredDialog: UUID?
+    public private(set) var supportsSmartAction = false
+    public private(set) var smartActionError: String?
     public private(set) var composerFocusFailed = false
     public private(set) var supportsBracketKeys = false
     public private(set) var supportsLiveView = false
@@ -661,6 +671,33 @@ public final class PadLANClient {
         terminateConnection(reason: .userInitiated, expectedSessionID: activeSessionID)
     }
 
+    public func ignoreDialog(_ id: UUID) {
+        guard dialogPrompt?.id == id else { return }
+        ignoredDialog = id
+        dialogPrompt = nil
+    }
+
+    public func observeDialogs(session: UUID) async {
+        guard session == activeSessionID else { return }
+        let observer = UUID()
+        dialogObserver = observer
+        defer {
+            if dialogObserver == observer {
+                dialogObserver = nil
+                dialogRequest = nil
+                dialogPrompt = nil
+            }
+        }
+        while !Task.isCancelled, session == activeSessionID, isConnected, supportsDialogPrompts,
+              dialogObserver == observer, pendingApprovalRequest == nil {
+            if dialogRequest != nil { dialogPrompt = nil }
+            let request = UUID()
+            dialogRequest = request
+            _ = sendRaw(.dialogProbe(request: request), sessionID: session)
+            do { try await Task.sleep(for: .milliseconds(1500)) } catch { break }
+        }
+    }
+
     public func observeCodexSelection(session: UUID) async {
         guard session == activeSessionID else { return }
         defer { if session == activeSessionID { codexBrowser.clearSelection() } }
@@ -716,6 +753,9 @@ public final class PadLANClient {
     public func supportsKeyCode(in command: PadCommand) -> Bool {
         switch command {
         case .codexArchive: return supportsCodexArchive
+        case .reminderPair, .reminderStop: return supportsBluetoothReminders
+        case .dialogProbe, .dialogReply: return supportsDialogPrompts
+        case .smartAction: return supportsSmartAction
         case .focusCodexComposer: return supportsComposerFocus
         case let .keyTap(key, _, _), let .keyState(key, _, _), let .modifierTap(key):
             return supportsBracketKeys || (key != .leftBracket && key != .rightBracket)
@@ -736,6 +776,18 @@ public final class PadLANClient {
                 return false
             }
             return true
+        }
+        if case let .dialogReply(id, action) = command {
+            guard let prompt = dialogPrompt, prompt.id == id, prompt.bundleID == hostFrontmostBundleID,
+                  prompt.label(for: action) != nil, pendingApprovalRequest == nil else { return false }
+            smartActionError = nil
+            guard sendRaw(command, sessionID: sessionID) else { return false }
+            ignoreDialog(id)
+            return true
+        }
+        if case .smartAction(_, let target) = command {
+            guard target == hostFrontmostBundleID, pendingApprovalRequest == nil else { return false }
+            smartActionError = nil
         }
         if command == .focusCodexComposer { composerFocusFailed = false }
         if motionSender?.send(command) == true { return true }
@@ -1198,6 +1250,14 @@ public final class PadLANClient {
         stopPhoneMicrophone()
         voiceInputActive = false
         supportsComposerFocus = false
+        supportsBluetoothReminders = false
+        supportsDialogPrompts = false
+        dialogObserver = nil
+        dialogRequest = nil
+        dialogPrompt = nil
+        ignoredDialog = nil
+        supportsSmartAction = false
+        smartActionError = nil
         composerFocusFailed = false
         supportsBracketKeys = false
         supportsLiveView = false
@@ -1395,7 +1455,7 @@ public final class PadLANClient {
                     expectedSessionID: sessionID
                 )
             }
-        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, voiceInputActive, appSwitcher, codexThreads, phoneMicrophone, codexSelection, focusNavigation, filePaste, codexArchive):
+        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, voiceInputActive, appSwitcher, codexThreads, phoneMicrophone, codexSelection, focusNavigation, filePaste, codexArchive, smartAction, dialogPrompts, bluetoothReminders):
             supportsPhoneMicrophone = phoneMicrophone == true
             supportsFilePaste = filePaste == true
             supportsImagePaste = imagePaste == true
@@ -1411,6 +1471,13 @@ public final class PadLANClient {
             if !supportsFocusNavigation {
                 focusNavState = .inactive
             }
+            supportsBluetoothReminders = bluetoothReminders == true
+            supportsDialogPrompts = dialogPrompts == true
+            if !supportsDialogPrompts || hostFrontmostBundleID != bundleIdentifier {
+                dialogPrompt = nil
+                dialogRequest = nil
+            }
+            supportsSmartAction = smartAction == true
             supportsCodexArchive = codexArchive == true
             supportsCodexThreads = codexThreads == true
             supportsCodexSelection = codexSelection == true
@@ -1602,6 +1669,21 @@ public final class PadLANClient {
                     exportedImage: exportedImage
                 )
             )
+        case let .reminderOffer(request, service, key):
+            if supportsBluetoothReminders { onReminderOffer?(request, service, key) }
+        case let .reminderStop(service):
+            onReminderStop?(service)
+        case let .dialogState(request, prompt):
+            guard request == dialogRequest else { return }
+            dialogRequest = nil
+            guard let prompt, prompt.bundleID == hostFrontmostBundleID, prompt.id != ignoredDialog,
+                  pendingApprovalRequest == nil else {
+                dialogPrompt = nil
+                return
+            }
+            dialogPrompt = prompt
+        case let .smartActionFailed(message):
+            smartActionError = message
         case .composerFocusFailed:
             composerFocusFailed = true
         case let .focusNavState(state):

@@ -14,15 +14,16 @@ let package = Package(
         .target(
             name: "PadProtocol"
         ),
+        .target(name: "PadReminderTransport", dependencies: ["PadProtocol"]),
         .target(name: "PadMotionTransport", dependencies: ["PadProtocol"]),
         .target(name: "PadLiveViewTransport", dependencies: ["PadProtocol"]),
         .target(
             name: "PadHostCore",
-            dependencies: ["PadProtocol", "PadMotionTransport", "PadLiveViewTransport"]
+            dependencies: ["PadProtocol", "PadMotionTransport", "PadLiveViewTransport", "PadReminderTransport"]
         ),
         .target(
             name: "PadClientCore",
-            dependencies: ["PadProtocol", "PadMotionTransport", "PadLiveViewTransport"]
+            dependencies: ["PadProtocol", "PadMotionTransport", "PadLiveViewTransport", "PadReminderTransport"]
         ),
         .testTarget(
             name: "PadProtocolTests",
@@ -30,7 +31,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PadHostCoreTests",
-            dependencies: ["PadProtocol", "PadHostCore", "PadClientCore", "PadMotionTransport", "PadLiveViewTransport"]
+            dependencies: ["PadProtocol", "PadHostCore", "PadClientCore", "PadMotionTransport", "PadLiveViewTransport", "PadReminderTransport"]
         ),
         .testTarget(
             name: "PadClientCoreTests",

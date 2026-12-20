@@ -4,6 +4,7 @@ import Foundation
 import Network
 import Observation
 import PadProtocol
+import PadReminderTransport
 
 /// Persisted record of a client device explicitly approved on this Mac.
 public struct PadTrustedDevice: Identifiable, Codable, Equatable, Sendable {
@@ -64,6 +65,50 @@ public final class PadLANServer {
     public static let trustedDevicesKey = "yunpad.trustedDevices"
     static let maxUnauthenticatedSessions = 4
 
+    public private(set) var bluetoothReminder: BluetoothReminderHost?
+    @ObservationIgnored private var reminderTimeout: Task<Void, Never>?
+
+    public func approveReminder(service: UUID) {
+        guard let host = bluetoothReminder, host.link.service == service,
+              connectedClientID == host.owner, trustedDevices.contains(where: { $0.id == host.owner }) else { return }
+        reminderTimeout?.cancel()
+        host.start()
+    }
+
+    public func stopReminder() {
+        reminderTimeout?.cancel()
+        reminderTimeout = nil
+        guard let host = bluetoothReminder else { return }
+        bluetoothReminder = nil
+        host.stop()
+        if let id = authorizedSessionID, let session = sessions[id], connectedClientID == host.owner {
+            send(.reminderStop(service: host.link.service), to: session)
+        }
+    }
+
+    private func requestReminder(request: UUID, key: Data, session: ClientSession) {
+        guard case let .authorized(owner, name) = session.authState, key.count == 32 else { return }
+        let pairing = ReminderPairing()
+        let service = UUID()
+        guard let link = try? pairing.link(service: service, peer: key) else { return }
+        if let previous = bluetoothReminder {
+            guard previous.owner == owner else { return }
+            stopReminder()
+        }
+        let host = BluetoothReminderHost(owner: owner, device: name, link: link) { [weak self] in
+            guard let self else { return false }
+            return self.bluetoothReminder?.link.service == service && self.pendingApproval == nil
+                && self.trustedDevices.contains { $0.id == owner }
+        }
+        host.onDisable = { [weak self] in self?.stopReminder() }
+        bluetoothReminder = host
+        send(.reminderOffer(request: request, service: service, publicKey: pairing.publicKey), to: session)
+        reminderTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            if self?.bluetoothReminder?.link.service == service { self?.stopReminder() }
+        }
+    }
+
     public private(set) var isRunning = false
     public private(set) var listeningPort: UInt16?
     public private(set) var connectedDeviceName: String?
@@ -105,6 +150,9 @@ public final class PadLANServer {
         var earlyMotion: PadMotionSnapshot?
         var authState: SessionAuthState = .awaitingHello
         var codexCatalog = CodexThreads.Catalog()
+        let dialogMonitor = MacFocusNavigationService.DialogMonitor()
+        var readingDialog = false
+        var nextDialogRead = ContinuousClock.now
         var readingSelection = false
         var nextSelectionRead = ContinuousClock.now
         var lastLookup: CodexSelection?
@@ -303,6 +351,7 @@ public final class PadLANServer {
     }
 
     public func stop(completion: (@MainActor () -> Void)? = nil) {
+        stopReminder()
         listenerRetry?.cancel()
         listenerRetry = nil
         retrySeconds = 1
@@ -436,6 +485,7 @@ public final class PadLANServer {
     }
 
     public func revokeTrustedDevice(id clientID: String) {
+        if bluetoothReminder?.owner == clientID { stopReminder() }
         trustedDevices.removeAll { $0.id == clientID }
         saveTrustedDevices()
 
@@ -724,6 +774,7 @@ public final class PadLANServer {
         if let previousID = authorizedSessionID, previousID != session.id {
             removeAndCloseSession(previousID)
         }
+        if let host = bluetoothReminder, host.owner != clientID { stopReminder() }
         session.authState = .authorized(clientID: clientID, clientName: clientName)
         authorizedSessionID = session.id
         connectedDeviceName = clientName
@@ -1022,12 +1073,42 @@ public final class PadLANServer {
         case let .motionSync(sample):
             guard session.supportsMotion, sample.epoch > 0 else { return }
             applyMotion(sample, on: session)
-        case .motionOffer, .hello, .helloAck, .hostState, .pasteResult, .composerFocusFailed, .focusNavState,
+        case .motionOffer, .hello, .helloAck, .hostState, .pasteResult, .composerFocusFailed, .smartActionFailed, .focusNavState,
              .runningAppsResponse, .codexSelection, .codexPage, .codexOpened, .codexArchived,
              .approvalRequest, .approvalCancelled,
              .screenCaptureFrame, .screenCaptureError, .screenCaptureCommitResult,
              .liveViewTargetsResponse, .liveViewOffer, .liveViewState, .liveViewError:
             break
+        case let .reminderPair(request, key):
+            requestReminder(request: request, key: key, session: session)
+        case let .reminderStop(service):
+            if bluetoothReminder?.link.service == service { stopReminder() }
+        case .reminderOffer, .dialogState:
+            break
+        case .dialogProbe(let request):
+            guard !session.readingDialog, ContinuousClock.now >= session.nextDialogRead,
+                  let target = frontmostBundleID, pendingApproval == nil else {
+                send(.dialogState(request: request, prompt: nil), to: session)
+                return
+            }
+            session.readingDialog = true
+            session.nextDialogRead = .now + .seconds(1)
+            Task { @MainActor [weak self, weak session] in
+                guard let session, case .authorized = session.authState else { return }
+                let prompt = await session.dialogMonitor.probe(target: target)
+                session.readingDialog = false
+                guard let self, self.sessions[session.id] === session, case .authorized = session.authState else { return }
+                self.send(.dialogState(request: request, prompt: self.frontmostBundleID == target ? prompt : nil), to: session)
+            }
+        case let .dialogReply(id, action):
+            guard pendingApproval == nil else { return }
+            Task { @MainActor [weak self, weak session] in
+                guard let session, self?.sessions[session.id] === session, case .authorized = session.authState,
+                      self?.pendingApproval == nil else { return }
+                let pressed = await session.dialogMonitor.reply(id: id, action: action)
+                guard !pressed, let self, self.sessions[session.id] === session, case .authorized = session.authState else { return }
+                self.send(.smartActionFailed(message: "弹窗可能已变化，请检查 Mac 后再操作。"), to: session)
+            }
         case .focusNavStart:
             startFocusNavigation(for: session)
         case .focusNavStop:
@@ -1166,15 +1247,19 @@ public final class PadLANServer {
                 renewHeldButtonLease(for: session.id)
             }
             enqueue(command)
-        case .focusCodexComposer:
+        case .focusCodexComposer, .smartAction:
             let executor = executor
             let sessionID = session.id
             commandScheduler { [weak self] in
-                guard !executor.execute(command).ok else { return }
+                let result = executor.execute(command)
+                guard !result.ok else { return }
                 Task { @MainActor [weak self] in
                     guard let self, let target = self.sessions[sessionID],
                           case .authorized = target.authState else { return }
-                    self.send(.composerFocusFailed, to: target)
+                    let failure: PadCommand = command == .focusCodexComposer
+                        ? .composerFocusFailed
+                        : .smartActionFailed(message: result.message ?? "无法操作当前弹窗。")
+                    self.send(failure, to: target)
                 }
             }
         case let .pasteFile(requestID, chunk):
@@ -1587,7 +1672,7 @@ public final class PadLANServer {
             composerFocus: true,
             voiceInputActive: voiceInputActive,
             appSwitcher: true, codexThreads: true, phoneMicrophone: true, codexSelection: true,
-            focusNavigation: true, filePaste: true, codexArchive: true
+            focusNavigation: true, filePaste: true, codexArchive: true, smartAction: true, dialogPrompts: true, bluetoothReminders: true
         )
         send(command, to: session)
     }

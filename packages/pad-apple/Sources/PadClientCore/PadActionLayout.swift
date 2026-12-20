@@ -167,7 +167,7 @@ public struct PadLayouts: Codable, Equatable, Sendable {
             switch self {
             case .codex: PadLayouts.codexStrip
             case .paseo: PadActionLayout(order: [
-                "paseo-prev", "paseo-next", "paseo-recent", "prev-tab", "next-tab", "app-switch"
+                "smart-confirm", "paseo-prev", "paseo-next", "paseo-recent", "prev-tab", "next-tab", "app-switch"
             ])
             case .antigravity: PadActionLayout(order: [
                 "new-chat", "prev-chat", "next-chat", "search-chat", "archive-chat", "app-switch"
@@ -193,7 +193,7 @@ public struct PadLayouts: Codable, Equatable, Sendable {
                 if old == ["prev-tab", "next-tab", "paseo-recent", "app-switch"] {
                     items[index].strip.order = preset.strip.order
                 } else {
-                    let added = preset.strip.order.prefix(2).filter { !old.contains($0) }
+                    let added = preset.strip.order.prefix(3).filter { !old.contains($0) }
                     items[index].strip.order.insert(contentsOf: added, at: 0)
                 }
                 return
@@ -311,6 +311,7 @@ public struct PadStripItem: Identifiable, Sendable {
     public enum Action: Sendable, Equatable {
         case shortcut(PadShortcut)
         case archiveThread
+        case smartConfirm(target: String)
         case focusComposer
     }
 
@@ -319,6 +320,7 @@ public struct PadStripItem: Identifiable, Sendable {
         switch action {
         case .shortcut(let key): key.title
         case .archiveThread: "归档会话"
+        case .smartConfirm: "智能确认"
         case .focusComposer: Self.focusButton.title
         }
     }
@@ -326,6 +328,7 @@ public struct PadStripItem: Identifiable, Sendable {
         switch action {
         case .shortcut(let key): key.legend
         case .archiveThread: "当前会话"
+        case .smartConfirm(let target): target == "sh.paseo.desktop" ? "下一步/提交" : "确定/允许"
         case .focusComposer: Self.focusButton.subtitle
         }
     }
@@ -334,6 +337,7 @@ public struct PadStripItem: Identifiable, Sendable {
         switch action {
         case .shortcut(let key): key.command(extendedKeys: extendedKeys)
         case .archiveThread: nil
+        case .smartConfirm(let target): .smartAction(.confirm, target: target)
         case .focusComposer: Self.focusButton.command
         }
     }
@@ -364,6 +368,10 @@ public struct PadStripItem: Identifiable, Sendable {
         if let index = items.firstIndex(where: { $0.id == "new-chat" }) {
             items.insert(Self(id: focusButton.id, action: .focusComposer, sensitive: false,
                               active: profile.kind == .codex), at: index + 1)
+        }
+        if let bundle, !bundle.isEmpty {
+            items.insert(Self(id: "smart-confirm", action: .smartConfirm(target: bundle),
+                              sensitive: true, active: true), at: 0)
         }
         return items + shortcuts.filter(\.isValid).map {
             Self(id: "custom-\($0.id.uuidString)", action: .shortcut($0), sensitive: true,

@@ -898,4 +898,282 @@ public final class MacFocusNavigationService: PadFocusNavigationProviding, @unch
         return value
     }
 }
+
+extension MacFocusNavigationService {
+    struct ActionControl {
+        let role: String
+        let label: String
+        let placeholder: String
+
+        init(_ role: String, _ label: String, placeholder: String = "") {
+            self.role = role
+            self.label = label
+            self.placeholder = placeholder
+        }
+
+        var isQuestionMarker: Bool {
+            switch role {
+            case "AXRadioButton", "AXTab":
+                return label.wholeMatch(of: /Question [0-9]+ of [0-9]+/) != nil
+            case "AXTextField", "AXTextArea":
+                return placeholder.hasPrefix("Optional free-form answer to:") ||
+                    placeholder.hasPrefix("可选的自由回答")
+            default:
+                return false
+            }
+        }
+    }
+
+    // Chromium exposes the form in DOM order. Never match a generic submit
+    // button without both the question marker and the adjacent dismiss action.
+    static func questionActionIndex(_ controls: [ActionControl]) -> Int? {
+        let actions = controls.indices.filter {
+            controls[$0].role == "AXButton" && ["下一步", "提交", "Next", "Submit"].contains(controls[$0].label)
+        }
+        guard actions.count == 1, let index = actions.first, index >= 2,
+              controls[index - 1].role == "AXButton",
+              ["关闭", "Dismiss", "Close"].contains(controls[index - 1].label) else { return nil }
+        for control in controls[..<(index - 1)].reversed() {
+            if control.isQuestionMarker { return index }
+            if control.role == "AXButton" { break }
+        }
+        return nil
+    }
+
+    // Dismissing a free-text-only form can submit answers in Paseo.
+    static func hasQuestionChoices(_ controls: [ActionControl], before index: Int) -> Bool {
+        for control in controls[..<index].reversed() {
+            if control.role == "AXButton" { break }
+            if control.role == "AXCheckBox" || control.role == "AXRadioButton" {
+                return !control.isQuestionMarker
+            }
+        }
+        return false
+    }
+
+    static func dialogIndex(_ action: PadDialogAction, in controls: [ActionControl]) -> Int? {
+        let labels: Set<String> = switch action {
+        case .confirm: ["确定", "确认", "好", "好的", "允许", "允许一次", "继续", "下一步", "同意",
+                        "ok", "confirm", "allow", "allow once", "continue", "next", "agree"]
+        case .cancel: ["取消", "关闭", "cancel", "close", "dismiss"]
+        }
+        let matches = controls.indices.filter {
+            controls[$0].role == "AXButton" && labels.contains(controls[$0].label.lowercased())
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    // Limit generic label matching to an attached sheet or a focused dialog.
+    private static func dialogRoot(app: AXUIElement, window: AXUIElement) -> AXUIElement? {
+        if let sheets = attribute(window, "AXSheets") as? [AXUIElement], !sheets.isEmpty {
+            return sheets.count == 1 ? sheets.first : nil
+        }
+        var current = elementAttribute(app, kAXFocusedUIElementAttribute) ?? window
+        for _ in 0..<32 {
+            let subrole = stringAttribute(current, kAXSubroleAttribute) ?? ""
+            if ["AXDialog", "AXSystemDialog", "AXApplicationAlert", "AXApplicationAlertDialog",
+                "AXApplicationDialog"].contains(subrole) ||
+                stringAttribute(current, kAXRoleAttribute) == "AXSheet" ||
+                attribute(current, kAXModalAttribute) as? Bool == true {
+                return current
+            }
+            guard !CFEqual(current, window), let parent = elementAttribute(current, kAXParentAttribute)
+            else { break }
+            current = parent
+        }
+        return nil
+    }
+
+    private typealias Target = (node: AXUIElement, label: String)
+
+    private struct Actions {
+        let confirm: Target?
+        let cancel: Target?
+        let summary: String?
+
+        func button(_ action: PadDialogAction) -> Target? {
+            action == .confirm ? confirm : cancel
+        }
+    }
+
+    private static func dialogButtons(root: AXUIElement,
+                                     deadline: ContinuousClock.Instant) -> Actions? {
+        var pending = [root]
+        var summary: String?
+        var buttons: [AXUIElement] = []
+        var controls: [ActionControl] = []
+        var visited = 0
+        while let node = pending.popLast() {
+            visited += 1
+            guard visited <= 512, ContinuousClock.now < deadline else { return nil }
+            let role = stringAttribute(node, kAXRoleAttribute)
+            if role == kAXStaticTextRole, summary == nil {
+                summary = cleanTitle(stringAttribute(node, kAXValueAttribute))
+            }
+            if role == kAXButtonRole {
+                guard (stringAttribute(node, kAXSubroleAttribute) ?? "") != "AXCloseButton" else { continue }
+                buttons.append(node)
+                controls.append(actionControl(node))
+            } else {
+                pending += (visibleChildren(of: node) ?? []).reversed()
+            }
+        }
+        func button(_ action: PadDialogAction) -> Target? {
+            guard let index = dialogIndex(action, in: controls) else { return nil }
+            return (buttons[index], controls[index].label)
+        }
+        return Actions(confirm: button(.confirm), cancel: button(.cancel),
+                       summary: summary ?? cleanTitle(stringAttribute(root, kAXTitleAttribute)))
+    }
+
+    // AX handles stay on the monitor actor. A reply must match a fresh scan,
+    // including the window, dialog, button identities and question context.
+    private struct Snapshot {
+        let bundle: String
+        let process: NSRunningApplication
+        let app: AXUIElement
+        let window: AXUIElement
+        let root: AXUIElement?
+        let actions: Actions
+
+        func matches(_ other: Snapshot) -> Bool {
+            bundle == other.bundle && window == other.window && root == other.root &&
+            actions.summary == other.actions.summary &&
+            actions.confirm?.node == other.actions.confirm?.node &&
+            actions.cancel?.node == other.actions.cancel?.node &&
+            actions.confirm?.label == other.actions.confirm?.label &&
+            actions.cancel?.label == other.actions.cancel?.label
+        }
+
+        func press(_ action: PadDialogAction) -> Bool {
+            guard let button = actions.button(action),
+                  let current = elementAttribute(app, kAXFocusedWindowAttribute), current == window,
+                  dialogRoot(app: app, window: current) == root,
+                  actionControl(button.node).label == button.label,
+                  attribute(button.node, kAXEnabledAttribute) as? Bool == true, process.isActive else { return false }
+            return AXUIElementPerformAction(button.node, kAXPressAction as CFString) == .success
+        }
+    }
+
+    actor DialogMonitor {
+        private var current: Snapshot?
+        private var id = UUID()
+        private var expires = ContinuousClock.now
+
+        func probe(target: String) -> PadDialogPrompt? {
+            guard let next = scanDialog(target: target) else {
+                current = nil
+                return nil
+            }
+            if current?.matches(next) != true { id = UUID() }
+            current = next
+            expires = .now + .seconds(6)
+            return PadDialogPrompt(id: id, bundleID: target, summary: next.actions.summary,
+                                   confirm: next.actions.confirm?.label, cancel: next.actions.cancel?.label)
+        }
+
+        func reply(id: UUID, action: PadDialogAction) -> Bool {
+            guard id == self.id, let previous = current, ContinuousClock.now < expires else { return false }
+            current = nil
+            guard let fresh = scanDialog(target: previous.bundle), previous.matches(fresh) else { return false }
+            return fresh.press(action)
+        }
+    }
+
+    static func performSmartAction(_ action: PadDialogAction, target: String) -> PadCommandExecutionResult {
+        guard AXIsProcessTrusted() else {
+            return .init(ok: false, message: "请在 Mac 上允许云板使用辅助功能。")
+        }
+        guard let snapshot = scanDialog(target: target), snapshot.press(action) else {
+            return .init(ok: false, message: "未能操作当前按钮，请检查 Mac 窗口。")
+        }
+        return .init(ok: true)
+    }
+
+    private static func scanDialog(target: String) -> Snapshot? {
+        guard AXIsProcessTrusted(), !target.isEmpty, let process = NSRunningApplication.runningApplications(
+            withBundleIdentifier: target
+        ).first(where: \.isActive) else { return nil }
+        let app = AXUIElementCreateApplication(process.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        let deadline = ContinuousClock.now + .seconds(1)
+        guard let window = elementAttribute(app, kAXFocusedWindowAttribute),
+              let bounds = rectAttribute(window),
+              (attribute(window, "AXSheets") as? [AXUIElement] ?? []).count <= 1 else { return nil }
+        let root = dialogRoot(app: app, window: window)
+        let buttons: Actions?
+        if let root {
+            buttons = dialogButtons(root: root, deadline: deadline)
+        } else if target == "sh.paseo.desktop" {
+            buttons = paseoButtons(window: window, deadline: deadline)
+        } else {
+            return nil
+        }
+        func available(_ button: Target?) -> Target? {
+            guard let button, let frame = rectAttribute(button.node), !frame.isEmpty, bounds.contains(frame),
+                  attribute(button.node, kAXEnabledAttribute) as? Bool == true else { return nil }
+            return button
+        }
+        guard let buttons else { return nil }
+        let actions = Actions(confirm: available(buttons.confirm), cancel: available(buttons.cancel),
+                              summary: buttons.summary)
+        guard actions.confirm != nil || actions.cancel != nil, process.isActive,
+              ContinuousClock.now < deadline else { return nil }
+        return Snapshot(bundle: target, process: process, app: app, window: window, root: root, actions: actions)
+    }
+
+    private static func paseoButtons(window: AXUIElement, deadline: ContinuousClock.Instant) -> Actions? {
+        var pending = [window]
+        var nodes: [AXUIElement] = []
+        var controls: [ActionControl] = []
+        while let node = pending.popLast() {
+            guard ContinuousClock.now < deadline else { return nil }
+            guard stringAttribute(node, kAXRoleAttribute) == "AXWebArea" else {
+                pending += attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
+                continue
+            }
+            let query: [String: Any] = ["AXSearchKey": "AXControlSearchKey",
+                                        "AXDirection": "AXDirectionNext", "AXResultsLimit": 512]
+            var result: CFTypeRef?
+            guard AXUIElementCopyParameterizedAttributeValue(
+                node, "AXUIElementsForSearchPredicate" as CFString, query as CFDictionary, &result
+            ) == .success, let elements = result as? [AXUIElement], elements.count < 512,
+                  nodes.isEmpty else { return nil }
+            nodes = elements
+            for element in elements {
+                guard ContinuousClock.now < deadline else { return nil }
+                controls.append(actionControl(element))
+            }
+        }
+
+        guard let index = questionActionIndex(controls),
+              let frame = rectAttribute(nodes[index]),
+              let dismiss = rectAttribute(nodes[index - 1]), dismiss.maxX <= frame.minX,
+              abs(dismiss.midY - frame.midY) < 8 else { return nil }
+        let cancel: Target? = hasQuestionChoices(controls, before: index - 1)
+            ? (nodes[index - 1], controls[index - 1].label) : nil
+        var summary: String?
+        for i in controls.indices.prefix(index - 1).reversed() {
+            let control = controls[i]
+            if control.role == "AXButton" { break }
+            if control.isQuestionMarker {
+                if !control.placeholder.isEmpty { summary = cleanTitle(control.label) }
+                else if attribute(nodes[i], kAXValueAttribute) as? Bool == true {
+                    summary = summary ?? control.label
+                    break
+                }
+            }
+        }
+        return Actions(confirm: (nodes[index], controls[index].label), cancel: cancel, summary: summary)
+    }
+
+    private static func actionControl(_ node: AXUIElement) -> ActionControl {
+        let role = stringAttribute(node, kAXRoleAttribute) ?? ""
+        let label = cleanTitle(stringAttribute(node, kAXTitleAttribute))
+            ?? cleanTitle(stringAttribute(node, kAXDescriptionAttribute)) ?? ""
+        let placeholder = role == "AXTextField" || role == "AXTextArea"
+            ? stringAttribute(node, kAXPlaceholderValueAttribute) : nil
+        return ActionControl(role, label, placeholder: placeholder ?? "")
+    }
+}
 #endif

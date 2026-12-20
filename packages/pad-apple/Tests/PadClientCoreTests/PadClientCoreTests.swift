@@ -1129,6 +1129,7 @@ struct PadClientMediaVolumeTests {
         ))
         try await requireEventually { client.hostFrontmostApp == "Finder" }
         let back = PadCommand.keyTap(keyCode: .leftBracket, modifiers: .command, emitModifierFlagsChanged: true)
+        #expect(!client.send(.smartAction(.confirm, target: "com.apple.finder")))
         #expect(!client.send(.focusCodexComposer))
         #expect(!client.send(back))
         #expect(!client.supportsMediaKeys)
@@ -1139,9 +1140,14 @@ struct PadClientMediaVolumeTests {
 
         try transport.emitIncoming(.hostState(
             hostName: "StudioMac", appName: "Music", bundleIdentifier: "com.apple.Music",
-            extendedKeys: true, mediaKeys: true, imagePaste: true, bracketKeys: true, composerFocus: true
+            extendedKeys: true, mediaKeys: true, imagePaste: true, bracketKeys: true, composerFocus: true, smartAction: true
         ))
         try await requireEventually { client.supportsMediaKeys }
+        #expect(!client.send(.smartAction(.cancel, target: "com.apple.finder")))
+        #expect(client.send(.smartAction(.confirm, target: "com.apple.Music")))
+        #expect(transport.sentCommands.last == .smartAction(.confirm, target: "com.apple.Music"))
+        try transport.emitIncoming(.smartActionFailed(message: "未找到弹窗。"))
+        try await requireEventually { client.smartActionError == "未找到弹窗。" }
         #expect(client.send(.focusCodexComposer))
         #expect(transport.sentCommands.last == .focusCodexComposer)
         try transport.emitIncoming(.composerFocusFailed)
@@ -1945,4 +1951,55 @@ struct PadNetworkIssueTests {
     #expect(!client.supportsFocusNavigation)
     #expect(client.focusNavState == .inactive)
     #expect(client.focusBoundaryTick == 0)
+}
+
+@Test("Dialog dismissal stays local, survives refresh and does not suppress the next dialog")
+@MainActor
+private func dialogPromptLifecycle() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let transport = FakeClientTransport()
+    let client = PadLANClient(clientName: "Test", defaults: defaults,
+                              transportFactory: { _ in transport }, browserFactory: { FakeDiscoveryBrowser() },
+                              autoReconnectInterval: 60, browserRetryInterval: 60)
+    client.connect(to: makeHost())
+    try transport.emitIncoming(.helloAck(accepted: true, status: .authorized, hostName: "Mac",
+                                         protocolVersion: PadServiceConstants.protocolVersion, reason: nil))
+    try await requireEventually { client.isConnected }
+    let session = try #require(client.activeSessionID)
+    let bundle = "example.app"
+    #expect(!client.send(.dialogProbe(request: UUID())))
+    try transport.emitIncoming(.hostState(hostName: "Mac", appName: "App", bundleIdentifier: bundle,
+                                          dialogPrompts: true))
+    try await requireEventually { client.supportsDialogPrompts }
+    func probes() -> [UUID] {
+        transport.sentCommands.compactMap {
+            if case let .dialogProbe(request) = $0 { return request }
+            return nil
+        }
+    }
+    let first = PadDialogPrompt(id: UUID(), bundleID: bundle, summary: "Example", confirm: "允许", cancel: "取消")
+    let second = PadDialogPrompt(id: UUID(), bundleID: bundle, summary: "Example", confirm: "下一步", cancel: nil)
+    let observer = Task { await client.observeDialogs(session: session) }
+    defer { observer.cancel() }
+    try await requireEventually { probes().count == 1 }
+    try transport.emitIncoming(.dialogState(request: probes()[0], prompt: first))
+    try await requireEventually { client.dialogPrompt == first }
+    client.ignoreDialog(first.id)
+    #expect(client.dialogPrompt == nil)
+    #expect(!client.send(.dialogReply(id: first.id, action: .cancel)))
+    try await requireEventually({ probes().count >= 2 }, timeoutMs: 3000)
+    try transport.emitIncoming(.dialogState(request: probes()[1], prompt: first))
+    try await requireEventually({ probes().count >= 3 }, timeoutMs: 3000)
+    #expect(client.dialogPrompt == nil)
+    #expect(!transport.sentCommands.contains { if case .dialogReply = $0 { true } else { false } })
+    try transport.emitIncoming(.dialogState(request: probes()[2], prompt: second))
+    try await requireEventually { client.dialogPrompt == second }
+    #expect(!client.send(.dialogReply(id: first.id, action: .confirm)))
+    #expect(!client.send(.dialogReply(id: second.id, action: .cancel)))
+    #expect(client.send(.dialogReply(id: second.id, action: .confirm)))
+    #expect(client.dialogPrompt == nil)
+    #expect(!client.send(.dialogReply(id: second.id, action: .confirm)))
+    client.disconnect()
+    #expect(!client.supportsDialogPrompts)
 }
