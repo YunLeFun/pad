@@ -183,8 +183,8 @@ private final class Box<T>: @unchecked Sendable {
 
 private func makeClientDefaults() -> (UserDefaults, String) {
     let suite = "fun.yunle.pad.client.tests.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defaults.removePersistentDomain(forName: suite)
+    let defaults = makeInMemoryTestDefaults(suite: suite)
+    cleanupTestDefaults(defaults, suite: suite)
     return (defaults, suite)
 }
 
@@ -211,7 +211,7 @@ struct PadClientCoreTests {
     @MainActor
     func foregroundRecovery() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
         let transports = Box<[FakeClientTransport]>([])
         let browser = FakeDiscoveryBrowser()
         let client = PadLANClient(
@@ -283,7 +283,7 @@ struct PadClientCoreTests {
     @MainActor
     func reconnectsOnTransportLoss() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let transports = Box<[FakeClientTransport]>([])
         let browsers = Box<[FakeDiscoveryBrowser]>([])
@@ -352,7 +352,7 @@ struct PadClientCoreTests {
     @MainActor
     func transportDeallocatesOnDisconnect() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         final class WeakTransportBox: @unchecked Sendable {
             private let lock = NSLock()
@@ -386,7 +386,7 @@ struct PadClientCoreTests {
     @MainActor
     func manualDisconnectRespectedOnForeground() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let transports = Box<[FakeClientTransport]>([])
         let browsers = Box<[FakeDiscoveryBrowser]>([])
@@ -433,7 +433,7 @@ struct PadClientCoreTests {
     @MainActor
     func browserFailureIsolationAndRecovery() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let transports = Box<[FakeClientTransport]>([])
         let browsers = Box<[FakeDiscoveryBrowser]>([])
@@ -497,7 +497,7 @@ struct PadClientCoreTests {
     @MainActor
     func hostSwitchPreservesReconnectIntent() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let connectedNames = Box<[String]>([])
         let transports = Box<[FakeClientTransport]>([])
@@ -551,7 +551,7 @@ struct PadClientCoreTests {
     @MainActor
     func pairingStates() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let transports = Box<[FakeClientTransport]>([])
         let browsers = Box<[FakeDiscoveryBrowser]>([])
@@ -654,7 +654,7 @@ struct PadClientCoreTests {
 
         // 4. Live transport pasteResult(ok: true) clears unchanged draft and ignores late duplicate ACK.
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
         let transports = Box<[FakeClientTransport]>([])
         let client = PadLANClient(
             clientName: "LivePhone",
@@ -713,7 +713,7 @@ struct PadClientCoreTests {
     @MainActor
     func repeatablePressLifecycle() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let transports = Box<[FakeClientTransport]>([])
         let browsers = Box<[FakeDiscoveryBrowser]>([])
@@ -917,7 +917,7 @@ struct PadTouchpadAndApprovalTests {
     @MainActor
     func approvalRequestLifecycle() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let transports = Box<[FakeClientTransport]>([])
         let client = PadLANClient(
@@ -971,7 +971,7 @@ struct PadTouchpadAndApprovalTests {
 @Test @MainActor
 private func motionBackpressure() async throws {
     let (defaults, suite) = makeClientDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     let transport = FakeClientTransport()
     let client = PadLANClient(
         clientName: "Phone", defaults: defaults, transportFactory: { _ in transport },
@@ -1062,7 +1062,7 @@ private func motionBackpressure() async throws {
 @MainActor
 func hostVoiceActivity() async throws {
     let (defaults, suite) = makeClientDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     let transport = FakeClientTransport()
     let client = PadLANClient(
         clientName: "Phone", defaults: defaults,
@@ -1103,7 +1103,7 @@ struct PadClientMediaVolumeTests {
     @MainActor
     func hostMediaKeyCapability() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let transport = FakeClientTransport()
         let client = PadLANClient(
@@ -1345,7 +1345,7 @@ struct PadClientScreenCaptureTests {
     @MainActor
     func clientScreenCaptureLifecycle() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let transport = FakeClientTransport()
         let client = PadLANClient(
@@ -1478,7 +1478,7 @@ struct PadNetworkIssueTests {
     @MainActor
     func transientDiscoverySilentFirstRetry() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let browsers = Box<[FakeDiscoveryBrowser]>([])
         let client = PadLANClient(
@@ -1525,7 +1525,7 @@ struct PadNetworkIssueTests {
     @MainActor
     func transientTransportDropIsSilent() async throws {
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let transports = Box<[FakeClientTransport]>([])
         let client = PadLANClient(
@@ -1569,7 +1569,7 @@ struct PadNetworkIssueTests {
         }
 
         let (defaults, suite) = makeClientDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let transports = Box<[FakeClientTransport]>([])
         let receivers = Box<[FakeLiveViewReceiver]>([])
@@ -1769,8 +1769,8 @@ struct PadNetworkIssueTests {
     @MainActor
     func appSwitcherClientFlow() async throws {
         let suite = "fun.yunle.pad.tests.appswitcher.client.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeInMemoryTestDefaults(suite: suite)
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let transport = FakeClientTransport()
         let client = PadLANClient(
@@ -1859,7 +1859,7 @@ struct PadNetworkIssueTests {
 
 @Test @MainActor func codexNavigationSendsNumberKeysOnlyToOriginalSession() async throws {
     let (defaults, suite) = makeClientDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     let transport = FakeClientTransport()
     let client = PadLANClient(
         clientName: "Phone", defaults: defaults,
@@ -1893,7 +1893,7 @@ struct PadNetworkIssueTests {
 
 @Test @MainActor func focusNavigationCapabilityCommandsAndReset() async throws {
     let (defaults, suite) = makeClientDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     let transport = FakeClientTransport()
     let client = PadLANClient(
         clientName: "Phone", defaults: defaults,
@@ -1957,7 +1957,7 @@ struct PadNetworkIssueTests {
 @MainActor
 private func dialogPromptLifecycle() async throws {
     let (defaults, suite) = makeClientDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     let transport = FakeClientTransport()
     let client = PadLANClient(clientName: "Test", defaults: defaults,
                               transportFactory: { _ in transport }, browserFactory: { FakeDiscoveryBrowser() },
@@ -2002,4 +2002,53 @@ private func dialogPromptLifecycle() async throws {
     #expect(!client.send(.dialogReply(id: second.id, action: .confirm)))
     client.disconnect()
     #expect(!client.supportsDialogPrompts)
+}
+
+
+
+final class InMemoryTestDefaults: UserDefaults, @unchecked Sendable {
+    private let lock = NSLock()
+    private var store: [String: Any] = [:]
+
+    override init?(suiteName suitename: String?) {
+        super.init(suiteName: suitename)
+    }
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.withLock { store[defaultName] }
+    }
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.withLock { store[defaultName] = value }
+    }
+
+    override func set(_ value: Bool, forKey defaultName: String) {
+        lock.withLock { store[defaultName] = value }
+    }
+
+    override func set(_ value: Int, forKey defaultName: String) {
+        lock.withLock { store[defaultName] = value }
+    }
+
+    override func set(_ value: Double, forKey defaultName: String) {
+        lock.withLock { store[defaultName] = value }
+    }
+
+    override func removeObject(forKey defaultName: String) {
+        _ = lock.withLock { store.removeValue(forKey: defaultName) }
+    }
+
+    override func removePersistentDomain(forName domainName: String) {
+        lock.withLock { store.removeAll() }
+    }
+
+    override func synchronize() -> Bool { true }
+}
+
+func makeInMemoryTestDefaults(suite: String) -> UserDefaults {
+    InMemoryTestDefaults(suiteName: suite)!
+}
+
+func cleanupTestDefaults(_ defaults: UserDefaults, suite: String) {
+    defaults.removePersistentDomain(forName: suite)
 }

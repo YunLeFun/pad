@@ -1,5 +1,4 @@
 import Foundation
-import PadProtocol
 
 /// Preference data only. Commands are always resolved from the current catalog.
 public struct PadActionLayout: Codable, Equatable, Sendable {

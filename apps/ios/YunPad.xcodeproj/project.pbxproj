@@ -12,11 +12,13 @@
 		1A13BC5B893D11C0C6D72608 /* ShortcutSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 127E8E607A9B522B2CF6D32C /* ShortcutSettings.swift */; };
 		1ABDDA5F5BBF71E357026E49 /* FallbackCaptureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10FA14618DA929F28A5FC62 /* FallbackCaptureView.swift */; };
 		23AB43DCEDDC86DA3A4C87C2 /* ImageRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D066A02851103EDA708C322 /* ImageRelay.swift */; };
+		2AB4A7F83D4F48372DDDF9DC /* YunPadComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5538E73F8B75398DC6491EE /* YunPadComponents.swift */; };
 		50C0560C81782AEC516197B4 /* LiveScreenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7DF907B7A613E15AB30243C /* LiveScreenView.swift */; };
 		69174D3B7F06E120B1B8E5B4 /* MoreActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9470DD5D5AF3A1686ED6FA3D /* MoreActions.swift */; };
 		6FD1FF8FE1885C6E271F9CA4 /* PadFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A296DC61A35673F64B824B /* PadFeedback.swift */; };
 		72ACB1A56CC118344A857B4F /* AirMouseController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E258D2D598BB913E91CF2282 /* AirMouseController.swift */; };
 		83725CB6600D5158E1F3161B /* YunPadApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D5846D40E1D026EC90F1F58 /* YunPadApp.swift */; };
+		8E1189F1E91ECDD447F82B56 /* ContentView+Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = E57FF8DAA6319D579050F1B0 /* ContentView+Settings.swift */; };
 		97E2F2D9242F506998694B77 /* HapticEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70BCBAFD81FE1CA39809E60 /* HapticEngine.swift */; };
 		A97A6FC3F5E439FC2AB58007 /* AppSwitcherSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739C06762DFE4214DDC914BC /* AppSwitcherSheet.swift */; };
 		B6DE5532A0D4236B313744EC /* ShortcutSymbolPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE2CEAE23E3806313D0351B6 /* ShortcutSymbolPicker.swift */; };
@@ -49,6 +51,7 @@
 		9470DD5D5AF3A1686ED6FA3D /* MoreActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreActions.swift; sourceTree = "<group>"; };
 		A10FA14618DA929F28A5FC62 /* FallbackCaptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FallbackCaptureView.swift; sourceTree = "<group>"; };
 		A2F16DADB771F9EE151AB763 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
+		A5538E73F8B75398DC6491EE /* YunPadComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YunPadComponents.swift; sourceTree = "<group>"; };
 		A70BCBAFD81FE1CA39809E60 /* HapticEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HapticEngine.swift; sourceTree = "<group>"; };
 		A7DF907B7A613E15AB30243C /* LiveScreenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveScreenView.swift; sourceTree = "<group>"; };
 		A92C8D4BCEF1F899AC1DFD67 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -59,6 +62,7 @@
 		C4E98FAE339E2E2A8844F660 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		E258D2D598BB913E91CF2282 /* AirMouseController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirMouseController.swift; sourceTree = "<group>"; };
 		E2A72A83E0A7B425CD3405D3 /* YunPadAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YunPadAppIntents.swift; sourceTree = "<group>"; };
+		E57FF8DAA6319D579050F1B0 /* ContentView+Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContentView+Settings.swift"; sourceTree = "<group>"; };
 		E803E2F6EBBB16C768B5F85E /* TouchpadSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchpadSurface.swift; sourceTree = "<group>"; };
 		E86857869F2EE9D63EEF5BD5 /* BiometricAuthService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricAuthService.swift; sourceTree = "<group>"; };
 		F0A296DC61A35673F64B824B /* PadFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadFeedback.swift; sourceTree = "<group>"; };
@@ -138,6 +142,7 @@
 				E258D2D598BB913E91CF2282 /* AirMouseController.swift */,
 				739C06762DFE4214DDC914BC /* AppSwitcherSheet.swift */,
 				E86857869F2EE9D63EEF5BD5 /* BiometricAuthService.swift */,
+				E57FF8DAA6319D579050F1B0 /* ContentView+Settings.swift */,
 				A10FA14618DA929F28A5FC62 /* FallbackCaptureView.swift */,
 				6D1AA06FB940198225607B41 /* FocusNavigationPad.swift */,
 				6E8C9F9B884019E0E20846C1 /* GlassModifiers.swift */,
@@ -154,6 +159,7 @@
 				E803E2F6EBBB16C768B5F85E /* TouchpadSurface.swift */,
 				7D5846D40E1D026EC90F1F58 /* YunPadApp.swift */,
 				E2A72A83E0A7B425CD3405D3 /* YunPadAppIntents.swift */,
+				A5538E73F8B75398DC6491EE /* YunPadComponents.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -258,6 +264,7 @@
 				72ACB1A56CC118344A857B4F /* AirMouseController.swift in Sources */,
 				A97A6FC3F5E439FC2AB58007 /* AppSwitcherSheet.swift in Sources */,
 				E2495A35723F2B180FC0DE3A /* BiometricAuthService.swift in Sources */,
+				8E1189F1E91ECDD447F82B56 /* ContentView+Settings.swift in Sources */,
 				1ABDDA5F5BBF71E357026E49 /* FallbackCaptureView.swift in Sources */,
 				D1914077C96CDB6A85421E25 /* FocusNavigationPad.swift in Sources */,
 				08991FEC5098690E6495A94B /* GlassModifiers.swift in Sources */,
@@ -274,6 +281,7 @@
 				BE45E8162B52FA39BDE0C690 /* TouchpadSurface.swift in Sources */,
 				83725CB6600D5158E1F3161B /* YunPadApp.swift in Sources */,
 				1A035C0D346985459E0B7E52 /* YunPadAppIntents.swift in Sources */,
+				2AB4A7F83D4F48372DDDF9DC /* YunPadComponents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

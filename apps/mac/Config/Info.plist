@@ -34,5 +34,16 @@
     </array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>云板使用局域网与 Apple 点对点连接接收来自 iPhone 的遥控指令。</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>fun.yunle.pad.mac</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>yunpad</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

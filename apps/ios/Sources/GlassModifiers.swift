@@ -1,3 +1,4 @@
+import PadProtocol
 import SwiftUI
 
 extension View {
@@ -110,18 +111,9 @@ extension View {
     }
 }
 
-enum ActionPalette: String, CaseIterable {
-    case colorful, monochrome, minimal
-    static let storageKey = "yunpad.actionPalette"
+typealias ActionPalette = PadActionPalette
 
-    var title: String {
-        switch self {
-        case .colorful: "多彩"
-        case .monochrome: "单色"
-        case .minimal: "极简"
-        }
-    }
-
+extension PadActionPalette {
     func resolve(_ color: Color) -> Color {
         switch self {
         case .colorful: color

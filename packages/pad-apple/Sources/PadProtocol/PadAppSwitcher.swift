@@ -1,5 +1,4 @@
 import Foundation
-import PadProtocol
 
 public enum PadAppSort: String, Sendable {
     case recent, name

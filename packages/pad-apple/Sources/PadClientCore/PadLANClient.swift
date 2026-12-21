@@ -1,7 +1,8 @@
-import PadMotionTransport
 import Foundation
 import Network
 import Observation
+import PadControlTransport
+import PadMotionTransport
 import PadProtocol
 
 /// Represents a Mac host discovered on the local network or over AWDL.
@@ -66,7 +67,7 @@ protocol PadDiscoveryBrowser: AnyObject, Sendable {
     func cancel()
 }
 
-private final class NWPadClientTransport: PadClientTransport, @unchecked Sendable {
+final class NWPadClientTransport: PadClientTransport, @unchecked Sendable {
     var remoteHost: NWEndpoint.Host? {
         guard case let .hostPort(host, _) = connection.currentPath?.remoteEndpoint else { return nil }
         return host
@@ -200,120 +201,67 @@ public final class PadLANClient {
     public static let clientIDKey = "yunpad.clientID"
 
     public private(set) var discoveredHosts: [PadDiscoveredHost] = []
-    public private(set) var connectionState: PadConnectionState = .disconnected
+    public internal(set) var connectionState: PadConnectionState = .disconnected
+    public private(set) var isControlChannelEncrypted = false
     public private(set) var discoveryError: String?
-    public private(set) var discoveryIssue: PadNetworkIssue?
-    public private(set) var connectionIssue: PadNetworkIssue?
-    public private(set) var supportsExtendedKeys = false
-    public private(set) var supportsFilePaste = false
-    public private(set) var supportsImagePaste = false
-    public private(set) var supportsMediaKeys = false
-    public private(set) var supportsScreenCapture = false
-    public private(set) var supportsPhoneMicrophone = false
+    public internal(set) var discoveryIssue: PadNetworkIssue?
+    public internal(set) var connectionIssue: PadNetworkIssue?
+    public internal(set) var supportsExtendedKeys = false
+    public internal(set) var supportsFilePaste = false
+    public internal(set) var supportsImagePaste = false
+    public internal(set) var supportsMediaKeys = false
+    public internal(set) var supportsScreenCapture = false
+    public internal(set) var supportsPhoneMicrophone = false
     public var microphoneError: String?
-    private var microphoneID: UUID?
+    var microphoneID: UUID?
     public var phoneMicrophoneActive: Bool { microphoneID != nil }
-    public private(set) var phoneMicrophoneRecording = false
-    @ObservationIgnored private var microphoneWire: MicrophoneWire?
-    @ObservationIgnored private var microphoneChannel: MicrophoneWire.Channel?
-    @ObservationIgnored private var pendingAudioPackets = 0
-    @ObservationIgnored private var microphoneTimer: Task<Void, Never>?
+    public internal(set) var phoneMicrophoneRecording = false
+    @ObservationIgnored var microphoneWire: MicrophoneWire?
+    @ObservationIgnored var microphoneChannel: MicrophoneWire.Channel?
+    @ObservationIgnored var pendingAudioPackets = 0
+    @ObservationIgnored var microphoneTimer: Task<Void, Never>?
 
     #if os(iOS)
-    @ObservationIgnored private let capture = PhoneCapture()
+    @ObservationIgnored let capture = PhoneCapture()
     #endif
 
-    /// Finish the current session before applying the preference for the next one.
-    public func usesPhoneMicrophone(preferred: Bool) -> Bool {
-        phoneMicrophoneActive || (preferred && !voiceInputActive)
-    }
-
-    public func togglePhoneMicrophone() {
-        if phoneMicrophoneActive { stopPhoneMicrophone(); return }
-        guard isConnected, pendingApprovalRequest == nil else { return }
-        if voiceInputActive {
-            _ = send(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false))
-            return
-        }
-        #if os(iOS)
-        guard supportsPhoneMicrophone else {
-            microphoneError = "请更新 Mac 端云板后再使用 iPhone 麦克风。"
-            return
-        }
-        microphoneError = nil
-        let id = UUID()
-        microphoneID = id
-        microphoneTimer = Task { [weak self] in
-            let allowed = await PhoneCapture.permission()
-            guard self?.microphoneID == id else { return }
-            guard allowed else {
-                self?.microphoneError = "请在 iPhone 设置中允许云板使用麦克风。"
-                self?.stopPhoneMicrophone(notify: false)
-                return
-            }
-            let wire = MicrophoneWire()
-            self?.microphoneWire = wire
-            _ = self?.send(.microphoneStart(id: id, publicKey: wire.publicKey))
-            try? await Task.sleep(for: .seconds(8))
-            guard self?.microphoneID == id else { return }
-            guard self?.phoneMicrophoneRecording == false else { return }
-            self?.microphoneError = "麦克风连接超时，请重试。"
-            self?.stopPhoneMicrophone()
-        }
-        #endif
-    }
-
-    public func stopPhoneMicrophone(notify: Bool = true) {
-        guard let id = microphoneID else { return }
-        microphoneID = nil
-        phoneMicrophoneRecording = false
-        pendingAudioPackets = 0
-        microphoneTimer?.cancel()
-        microphoneChannel = nil
-        microphoneWire = nil
-        #if os(iOS)
-        capture.stop()
-        #endif
-        if notify && isConnected { _ = send(.microphoneStop(id: id, error: nil)) }
-    }
-
-    public private(set) var voiceInputActive = false
-    public private(set) var supportsComposerFocus = false
-    public private(set) var supportsBluetoothReminders = false
+    public internal(set) var voiceInputActive = false
+    public internal(set) var supportsComposerFocus = false
+    public internal(set) var supportsBluetoothReminders = false
     @ObservationIgnored public var onReminderOffer: (@MainActor (UUID, UUID, Data) -> Void)?
     @ObservationIgnored public var onReminderStop: (@MainActor (UUID) -> Void)?
-    public private(set) var supportsDialogPrompts = false
-    public private(set) var dialogPrompt: PadDialogPrompt?
-    @ObservationIgnored private var dialogObserver: UUID?
-    @ObservationIgnored private var dialogRequest: UUID?
-    @ObservationIgnored private var ignoredDialog: UUID?
-    public private(set) var supportsSmartAction = false
-    public private(set) var smartActionError: String?
-    public private(set) var composerFocusFailed = false
-    public private(set) var supportsBracketKeys = false
-    public private(set) var supportsLiveView = false
-    public private(set) var supportsAppSwitcher = false
-    public private(set) var supportsFocusNavigation = false
-    public private(set) var focusNavState: PadFocusNavState = .inactive
-    public private(set) var focusBoundaryTick: UInt64 = 0
+    public internal(set) var supportsDialogPrompts = false
+    public internal(set) var dialogPrompt: PadDialogPrompt?
+    @ObservationIgnored var dialogObserver: UUID?
+    @ObservationIgnored var dialogRequest: UUID?
+    @ObservationIgnored var ignoredDialog: UUID?
+    public internal(set) var supportsSmartAction = false
+    public internal(set) var smartActionError: String?
+    public internal(set) var composerFocusFailed = false
+    public internal(set) var supportsBracketKeys = false
+    public internal(set) var supportsLiveView = false
+    public internal(set) var supportsAppSwitcher = false
+    public internal(set) var supportsFocusNavigation = false
+    public internal(set) var focusNavState: PadFocusNavState = .inactive
+    public internal(set) var focusBoundaryTick: UInt64 = 0
     public let codexBrowser = PadCodexBrowser()
-    public private(set) var supportsCodexSelection = false
-    public private(set) var supportsCodexArchive = false
-    public private(set) var supportsCodexThreads = false
-    public private(set) var runningApps: [PadRunningApp] = []
-    public private(set) var isLoadingRunningApps = false
-    public private(set) var liveViewState: PadLiveViewClientState = .idle
-    public private(set) var liveViewTargets: [PadLiveViewTargetItem] = []
-    public private(set) var liveViewTargetsError: String?
-    public private(set) var liveViewStats = PadLiveViewStats()
-    public private(set) var activeLiveViewStreamID: String?
+    public internal(set) var supportsCodexSelection = false
+    public internal(set) var supportsCodexArchive = false
+    public internal(set) var supportsCodexThreads = false
+    public internal(set) var runningApps: [PadRunningApp] = []
+    public internal(set) var isLoadingRunningApps = false
+    public internal(set) var liveViewState: PadLiveViewClientState = .idle
+    public internal(set) var liveViewTargets: [PadLiveViewTargetItem] = []
+    public internal(set) var liveViewTargetsError: String?
+    public internal(set) var liveViewStats = PadLiveViewStats()
+    public internal(set) var activeLiveViewStreamID: String?
     @ObservationIgnored public let liveViewSink = PadLiveViewVideoSink()
-    public private(set) var hostAppIcon: Data?
-    public private(set) var hostFrontmostApp: String?
-    public private(set) var hostFrontmostBundleID: String?
-    public private(set) var lastConnectedHostName: String?
-    public private(set) var activeSessionID: UUID?
-    public private(set) var pendingApprovalRequest: PadPendingApprovalRequest?
+    public internal(set) var hostAppIcon: Data?
+    public internal(set) var hostFrontmostApp: String?
+    public internal(set) var hostFrontmostBundleID: String?
+    public internal(set) var lastConnectedHostName: String?
+    public internal(set) var activeSessionID: UUID?
+    public internal(set) var pendingApprovalRequest: PadPendingApprovalRequest?
     public let clientID: String
     public var autoReconnectEnabled = true
 
@@ -321,26 +269,26 @@ public final class PadLANClient {
         PadDeviceIdentity.shortCode(for: clientID)
     }
 
-    private enum TerminationReason {
+    enum TerminationReason {
         case userInitiated
         case switchingHost
         case transportLost(errorMessage: String?, issue: PadNetworkIssue? = nil)
         case rejectedOrIncompatible(message: String)
     }
 
-    private struct PendingPasteRequest {
+    struct PendingPasteRequest {
         let sessionID: UUID
         let timeoutTask: Task<Void, Never>
         let completion: @MainActor (Bool, String?) -> Void
     }
 
-    private struct PendingCaptureRequest {
+    struct PendingCaptureRequest {
         let sessionID: UUID
         let timeoutTask: Task<Void, Never>
         let completion: @MainActor (Result<PadCaptureFramePayload, PadCaptureClientError>) -> Void
     }
 
-    private struct PendingCaptureCommit {
+    struct PendingCaptureCommit {
         let sessionID: UUID
         let timeoutTask: Task<Void, Never>
         let completion: @MainActor (PadCaptureCommitOutcome) -> Void
@@ -349,34 +297,38 @@ public final class PadLANClient {
     @ObservationIgnored private let clientName: String
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let networkQueue = DispatchQueue(label: "fun.yunle.pad.client", qos: .userInteractive)
+    @ObservationIgnored let identity: ControlIdentity
+    @ObservationIgnored private var pendingHandshake: ControlHandshake?
+    @ObservationIgnored private var controlChannel: ControlChannel?
     public var motionTiming: MotionTimingReport? { motionSender?.timing.report() }
     public var usingMotionUDP: Bool { motionSender?.active == true }
-    @ObservationIgnored private var motionSender: MotionSender?
-    @ObservationIgnored private var outstandingMoves = 0
-    @ObservationIgnored private var pendingMove: (dx: Double, dy: Double)?
+    @ObservationIgnored var motionSender: MotionSender?
+    @ObservationIgnored var outstandingMoves = 0
+    @ObservationIgnored var pendingMove: (dx: Double, dy: Double)?
     @ObservationIgnored private let transportFactory: @Sendable (PadDiscoveredHost) -> any PadClientTransport
     @ObservationIgnored private let browserFactory: @Sendable () -> any PadDiscoveryBrowser
     @ObservationIgnored private let autoReconnectInterval: TimeInterval
     @ObservationIgnored private let browserRetryInterval: TimeInterval
     @ObservationIgnored private let transientBrowserRetryInterval: TimeInterval
-    @ObservationIgnored private let pasteAckTimeout: Duration
+    @ObservationIgnored let pasteAckTimeout: Duration
     @ObservationIgnored private let now: @Sendable () -> Date
 
     @ObservationIgnored private var browser: (any PadDiscoveryBrowser)?
     @ObservationIgnored private var isBrowsingDesired = false
     @ObservationIgnored private var browserRetryTask: Task<Void, Never>?
     @ObservationIgnored private var consecutiveTransientDiscoveryFailures = 0
-    @ObservationIgnored private var connection: (any PadClientTransport)?
+    @ObservationIgnored var connection: (any PadClientTransport)?
     @ObservationIgnored private var connectingHostName: String?
     @ObservationIgnored private var intendedHostName: String?
     @ObservationIgnored private var frameBuffer = PadFrameBuffer()
-    @ObservationIgnored private var userDisconnected = false
-    @ObservationIgnored private var suppressAutoReconnect = false
+    @ObservationIgnored var userDisconnected = false
+    @ObservationIgnored var suppressAutoReconnect = false
     @ObservationIgnored private var lastAutoReconnectAttempt: Date?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingPasteRequests: [String: PendingPasteRequest] = [:]
-    @ObservationIgnored private var pendingCaptureRequests: [String: PendingCaptureRequest] = [:]
-    @ObservationIgnored private var pendingCaptureCommits: [String: PendingCaptureCommit] = [:]
+    @ObservationIgnored var pendingPasteRequests: [String: PendingPasteRequest] = [:]
+    @ObservationIgnored var pendingCaptureRequests: [String: PendingCaptureRequest] = [:]
+    @ObservationIgnored var pendingCaptureCommits: [String: PendingCaptureCommit] = [:]
+
     typealias LiveViewReceiverFactory = @Sendable (
         _ streamID: String,
         _ host: NWEndpoint.Host,
@@ -390,14 +342,29 @@ public final class PadLANClient {
         _ onDisconnect: @escaping @Sendable (String?) -> Void
     ) -> any PadLiveViewReceiving
 
-    @ObservationIgnored private var liveViewReceiver: (any PadLiveViewReceiving)?
-    @ObservationIgnored private var pendingLiveViewStartRequestID: String?
-    @ObservationIgnored private var pendingLiveViewTargetsRequestID: String?
-    @ObservationIgnored private var pendingRunningAppsRequestID: String?
-    @ObservationIgnored private var lastLiveViewMetadata: PadLiveViewMetadata?
-    @ObservationIgnored private let liveViewReceiverFactory: LiveViewReceiverFactory
+    @ObservationIgnored var liveViewReceiver: (any PadLiveViewReceiving)?
+    @ObservationIgnored var pendingLiveViewStartRequestID: String?
+    @ObservationIgnored var pendingLiveViewTargetsRequestID: String?
+    @ObservationIgnored var pendingRunningAppsRequestID: String?
+    @ObservationIgnored var lastLiveViewMetadata: PadLiveViewMetadata?
+    @ObservationIgnored let liveViewReceiverFactory: LiveViewReceiverFactory
+
+    @ObservationIgnored var sceneActive = true
+    @ObservationIgnored var probeID: UUID?
+    @ObservationIgnored private var probeTimeout: Task<Void, Never>?
+    @ObservationIgnored var liveConfig: PadLiveViewConfig?
+    @ObservationIgnored var pendingLiveResume: (config: PadLiveViewConfig, prompt: Bool)?
 
     public convenience init(clientName: String = "iPhone", defaults: UserDefaults = .standard) {
+        let resolvedID: String
+        if let savedID = defaults.string(forKey: Self.clientIDKey),
+           !savedID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedID = savedID
+        } else {
+            let generated = UUID().uuidString
+            defaults.set(generated, forKey: Self.clientIDKey)
+            resolvedID = generated
+        }
         self.init(
             clientName: clientName,
             defaults: defaults,
@@ -407,7 +374,8 @@ public final class PadLANClient {
             browserRetryInterval: 2.0,
             transientBrowserRetryInterval: 0.2,
             pasteAckTimeout: .seconds(5),
-            now: { Date() }
+            now: { Date() },
+            identity: ControlIdentity.loadOrCreate(clientID: resolvedID)
         )
     }
 
@@ -421,6 +389,7 @@ public final class PadLANClient {
         transientBrowserRetryInterval: TimeInterval = 0.2,
         pasteAckTimeout: Duration = .seconds(5),
         now: @escaping @Sendable () -> Date = { Date() },
+        identity: ControlIdentity = ControlIdentity(),
         liveViewReceiverFactory: @escaping LiveViewReceiverFactory = { streamID, host, port, key, sink, sinkGeneration, onFirstFrameReady, onRequestKeyframe, onStats, onDisconnect in
             LiveViewReceiver(
                 streamID: streamID,
@@ -445,6 +414,7 @@ public final class PadLANClient {
         self.transientBrowserRetryInterval = transientBrowserRetryInterval
         self.pasteAckTimeout = pasteAckTimeout
         self.now = now
+        self.identity = identity
         self.liveViewReceiverFactory = liveViewReceiverFactory
         self.lastConnectedHostName = defaults.string(forKey: Self.lastHostNameKey)
 
@@ -557,12 +527,6 @@ public final class PadLANClient {
         attemptAutoReconnectIfNeeded()
     }
 
-    @ObservationIgnored private var sceneActive = true
-    @ObservationIgnored private var probeID: UUID?
-    @ObservationIgnored private var probeTimeout: Task<Void, Never>?
-    @ObservationIgnored private var liveConfig: PadLiveViewConfig?
-    @ObservationIgnored private var pendingLiveResume: (config: PadLiveViewConfig, prompt: Bool)?
-
     private func cancelProbe() {
         probeTimeout?.cancel()
         probeTimeout = nil
@@ -577,13 +541,6 @@ public final class PadLANClient {
             stopLiveView()
             if let config { pendingLiveResume = (config, false) }
         }
-    }
-
-    private func resumeLiveViewIfReady() {
-        guard sceneActive, probeID == nil, isConnected, supportsLiveView,
-              let resume = pendingLiveResume else { return }
-        requestLiveViewTargets()
-        startLiveView(config: resume.config, requestPermissionPrompt: resume.prompt)
     }
 
     public func handleScenePhaseActive() {
@@ -636,10 +593,15 @@ public final class PadLANClient {
                     break
                 case .ready:
                     guard let activeTransport = self.connection else { return }
+                    let handshake = ControlHandshake()
+                    self.pendingHandshake = handshake
                     let hello = PadCommand.hello(
                         clientID: self.clientID,
                         clientName: self.clientName,
-                        protocolVersion: PadServiceConstants.protocolVersion, motionV1: true
+                        protocolVersion: PadServiceConstants.protocolVersion,
+                        motionV1: true,
+                        identityPublicKey: self.identity.publicKey,
+                        ephemeralPublicKey: handshake.publicKey
                     )
                     _ = self.sendRaw(hello, sessionID: sessionID)
                     self.receiveLoop(on: activeTransport, sessionID: sessionID)
@@ -671,511 +633,37 @@ public final class PadLANClient {
         terminateConnection(reason: .userInitiated, expectedSessionID: activeSessionID)
     }
 
-    public func ignoreDialog(_ id: UUID) {
-        guard dialogPrompt?.id == id else { return }
-        ignoredDialog = id
-        dialogPrompt = nil
-    }
+    // MARK: - Framing & Encryption
 
-    public func observeDialogs(session: UUID) async {
-        guard session == activeSessionID else { return }
-        let observer = UUID()
-        dialogObserver = observer
-        defer {
-            if dialogObserver == observer {
-                dialogObserver = nil
-                dialogRequest = nil
-                dialogPrompt = nil
-            }
+    func encodeCommandFrame(_ command: PadCommand) throws -> Data {
+        if controlChannel != nil {
+            return try controlChannel!.sealFrame(command)
         }
-        while !Task.isCancelled, session == activeSessionID, isConnected, supportsDialogPrompts,
-              dialogObserver == observer, pendingApprovalRequest == nil {
-            if dialogRequest != nil { dialogPrompt = nil }
-            let request = UUID()
-            dialogRequest = request
-            _ = sendRaw(.dialogProbe(request: request), sessionID: session)
-            do { try await Task.sleep(for: .milliseconds(1500)) } catch { break }
-        }
+        return try PadFrameCodec.encode(command)
     }
 
-    public func observeCodexSelection(session: UUID) async {
-        guard session == activeSessionID else { return }
-        defer { if session == activeSessionID { codexBrowser.clearSelection() } }
-        while !Task.isCancelled, session == activeSessionID, isConnected, supportsCodexSelection,
-              hostFrontmostBundleID == PadAppProfile.codexBundleID, pendingApprovalRequest == nil {
-            if let token = codexBrowser.beginSelection() {
-                _ = sendRaw(.codexSelectionRequest(request: token), sessionID: session)
-            }
-            do { try await Task.sleep(for: .milliseconds(1250)) } catch { break }
-        }
-    }
-
-    private func sendProjectPage(_ command: PadCommand?, session: UUID) {
-        guard let command else { return }
-        if !sendRaw(command, sessionID: session) {
-            codexBrowser.endProject("无法加载项目会话，请检查连接。")
-        }
-    }
-
-    private func loadCurrentProject(session: UUID, refresh: Bool = false) {
-        guard supportsCodexSelection, isConnected, activeSessionID == session,
-              hostFrontmostBundleID == PadAppProfile.codexBundleID,
-              pendingApprovalRequest == nil else { return }
-        sendProjectPage(codexBrowser.beginProject(refresh: refresh), session: session)
-    }
-
-    public func requestCodexThreads(session: UUID, more: Bool = false) {
-        guard session == activeSessionID, supportsCodexThreads, isConnected,
-              pendingApprovalRequest == nil, let id = codexBrowser.begin(more: more) else { return }
-        if !more { loadCurrentProject(session: session, refresh: true) }
-        if !sendRaw(.codexList(request: id, more: more), sessionID: session) {
-            codexBrowser.finish("无法加载会话，请检查连接。")
-        }
-    }
-
-    public func openCodexThread(_ thread: PadCodexThread, session: UUID) {
-        guard session == activeSessionID, supportsCodexThreads, isConnected,
-              pendingApprovalRequest == nil, let id = codexBrowser.begin(target: thread) else { return }
-        if !sendRaw(.codexOpen(request: id, thread: thread.id), sessionID: session) {
-            codexBrowser.finish("无法打开会话，请检查连接。")
-        }
-    }
-
-    /// Reject stale selections if the session or foreground application changed.
-    public func sendCodexNavigation(_ shortcut: PadShortcut, sessionID: UUID) -> Bool {
-        guard activeSessionID == sessionID, pendingApprovalRequest == nil,
-              PadAppProfile.resolve(frontmostAppName: hostFrontmostApp,
-                                    bundleIdentifier: hostFrontmostBundleID).kind == .codex,
-              let command = shortcut.command(extendedKeys: supportsExtendedKeys) else { return false }
-        return send(command)
-    }
-
-    public func supportsKeyCode(in command: PadCommand) -> Bool {
+    func encodeOrderedCommand(_ command: PadCommand) throws -> Data {
         switch command {
-        case .codexArchive: return supportsCodexArchive
-        case .reminderPair, .reminderStop: return supportsBluetoothReminders
-        case .dialogProbe, .dialogReply: return supportsDialogPrompts
-        case .smartAction: return supportsSmartAction
-        case .focusCodexComposer: return supportsComposerFocus
-        case let .keyTap(key, _, _), let .keyState(key, _, _), let .modifierTap(key):
-            return supportsBracketKeys || (key != .leftBracket && key != .rightBracket)
-        default: return true
+        case .motionSync, .motionStart:
+            return try encodeCommandFrame(command)
+        default:
+            if let motionSender {
+                return try motionSender.ordered(command, encode: encodeCommandFrame)
+            }
+            return try encodeCommandFrame(command)
         }
     }
 
-    @discardableResult
-    public func send(_ command: PadCommand) -> Bool {
-        guard supportsKeyCode(in: command) else { return false }
-        guard isConnected, let sessionID = activeSessionID else {
-            return false
-        }
-        if case let .codexArchive(request, thread) = command {
-            guard pendingApprovalRequest == nil, codexBrowser.beginArchive(request, thread: thread) else { return false }
-            guard sendRaw(command, sessionID: sessionID) else {
-                codexBrowser.archived(request, error: "无法发送归档请求，请检查连接。")
-                return false
-            }
-            return true
-        }
-        if case let .dialogReply(id, action) = command {
-            guard let prompt = dialogPrompt, prompt.id == id, prompt.bundleID == hostFrontmostBundleID,
-                  prompt.label(for: action) != nil, pendingApprovalRequest == nil else { return false }
-            smartActionError = nil
-            guard sendRaw(command, sessionID: sessionID) else { return false }
-            ignoreDialog(id)
-            return true
-        }
-        if case .smartAction(_, let target) = command {
-            guard target == hostFrontmostBundleID, pendingApprovalRequest == nil else { return false }
-            smartActionError = nil
-        }
-        if command == .focusCodexComposer { composerFocusFailed = false }
-        if motionSender?.send(command) == true { return true }
-        if case let .pointerDelta(dx, dy) = command {
-            guard dx.isFinite, dy.isFinite else { return false }
-            // Send the leading sample immediately. Only accumulate while the local
-            // transport is busy, without a timer or a round trip to the host.
-            if outstandingMoves > 0 {
-                if let pending = pendingMove {
-                    let x = pending.dx + dx
-                    let y = pending.dy + dy
-                    if pending.dx * dx >= 0, pending.dy * dy >= 0, x.isFinite, y.isFinite {
-                        pendingMove = (x, y)
-                        return true
-                    }
-                    flushPendingMove(sessionID: sessionID)
-                }
-                pendingMove = (dx, dy)
-                return true
-            }
-        }
-        return sendRaw(command, sessionID: sessionID)
-    }
-
-    private func flushPendingMove(sessionID: UUID) {
+    func flushPendingMove(sessionID: UUID) {
         guard let move = pendingMove else { return }
         pendingMove = nil
         _ = sendRaw(.pointerDelta(dx: move.dx, dy: move.dy), sessionID: sessionID)
     }
 
-    /// Sends text with an application-level request ID and invokes `completion` only after
-    /// the host returns `.pasteResult`, the transport fails, or the acknowledgement times out.
-    public func sendPasteText(
-        requestID: String,
-        sessionID: UUID,
-        text: String,
-        pressReturnAfter: Bool,
-        completion: @escaping @MainActor (Bool, String?) -> Void
-    ) {
-        sendPaste(.pasteText(requestID: requestID, text: text, pressReturnAfter: pressReturnAfter),
-                  requestID: requestID, sessionID: sessionID, completion: completion)
-    }
-
-    public func sendPasteFile(name: String, data: Data, sessionID: UUID, targetBundleID: String,
-                              progress: @escaping @MainActor (Double) -> Void,
-                              completion: @escaping @MainActor (Bool, String?) -> Void) {
-        let transfer = UUID()
-        func sendChunk(at offset: Int) {
-            guard supportsFilePaste, pendingApprovalRequest == nil,
-                  hostFrontmostBundleID == targetBundleID, !targetBundleID.isEmpty,
-                  PadFileChunk.validName(name), (1...PadFileChunk.maxBytes).contains(data.count) else {
-                completion(false, "请检查文件、Mac 连接和当前应用")
-                return
-            }
-            let end = min(data.count, offset + PadFileChunk.chunkBytes)
-            let chunk = PadFileChunk(transferID: transfer, name: name, target: targetBundleID,
-                                     total: data.count, offset: offset, data: data.subdata(in: offset..<end))
-            let id = UUID().uuidString
-            sendPaste(.pasteFile(requestID: id, chunk: chunk), requestID: id, sessionID: sessionID) { ok, message in
-                guard ok else { completion(false, message); return }
-                progress(Double(end) / Double(data.count))
-                if end == data.count { completion(true, message) }
-                else { sendChunk(at: end) }
-            }
-        }
-        sendChunk(at: 0)
-    }
-
-    public func sendPasteImage(data: Data, sessionID: UUID, targetBundleID: String,
-                               completion: @escaping @MainActor (Bool, String?) -> Void) {
-        guard supportsImagePaste, pendingApprovalRequest == nil,
-              hostFrontmostBundleID == targetBundleID, !targetBundleID.isEmpty,
-              !data.isEmpty, data.count <= PadServiceConstants.maxImageBytes else {
-            completion(false, "请检查图片、Mac 连接和当前应用")
-            return
-        }
-        let id = UUID().uuidString
-        sendPaste(.pasteImage(requestID: id, data: data, targetBundleID: targetBundleID),
-                  requestID: id, sessionID: sessionID, completion: completion)
-    }
-
-    /// Requests a single frozen screen frame and normalized window list from the paired Mac host.
-    public func requestScreenCapture(
-        displayID: UInt32? = nil,
-        requestPermissionPrompt: Bool = false,
-        sessionID: UUID,
-        completion: @escaping @MainActor (Result<PadCaptureFramePayload, PadCaptureClientError>) -> Void
-    ) {
-        guard isConnected, activeSessionID == sessionID, let transport = connection else {
-            completion(.failure(.disconnected))
-            return
-        }
-        guard supportsScreenCapture else {
-            completion(.failure(.unsupportedHost))
-            return
-        }
-        let requestID = UUID().uuidString
-        let command = PadCommand.screenCaptureRequest(
-            requestID: requestID,
-            displayID: displayID,
-            requestPermissionPrompt: requestPermissionPrompt
-        )
-        let frame: Data
-        do {
-            frame = try PadFrameCodec.encode(command)
-        } catch {
-            completion(.failure(.failed(.captureFailed, "截屏请求编码失败")))
-            return
-        }
-        let timeoutTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for: .seconds(8))
-            } catch {
-                return
-            }
-            guard let self, !Task.isCancelled else { return }
-            self.finishPendingCaptureRequest(
-                requestID: requestID,
-                sessionID: sessionID,
-                result: .failure(.timedOut)
-            )
-        }
-        pendingCaptureRequests[requestID] = PendingCaptureRequest(
-            sessionID: sessionID,
-            timeoutTask: timeoutTask,
-            completion: completion
-        )
-        flushPendingMove(sessionID: sessionID)
-        transport.send(data: motionSender?.ordered(frame) ?? frame) { [weak self] errorMessage in
-            guard let errorMessage else { return }
-            Task { @MainActor [weak self] in
-                guard let self, self.activeSessionID == sessionID else { return }
-                self.terminateConnection(
-                    reason: .transportLost(errorMessage: errorMessage),
-                    expectedSessionID: sessionID
-                )
-            }
-        }
-    }
-
-    /// Commits crop coordinates and vector annotations to the Mac host for lossless output or OCR.
-    public func commitScreenCapture(
-        captureID: String,
-        cropRect: PadNormalizedRect,
-        annotations: [PadCaptureAnnotation],
-        action: PadCaptureAction,
-        targetBundleID: String?,
-        sessionID: UUID,
-        completion: @escaping @MainActor (PadCaptureCommitOutcome) -> Void
-    ) {
-        guard isConnected, activeSessionID == sessionID, let transport = connection else {
-            completion(PadCaptureCommitOutcome(ok: false, message: "未连接 Mac"))
-            return
-        }
-        guard supportsScreenCapture else {
-            completion(PadCaptureCommitOutcome(ok: false, message: "Mac 端云板版本较旧"))
-            return
-        }
-        let requestID = UUID().uuidString
-        let command = PadCommand.screenCaptureCommit(
-            requestID: requestID,
-            captureID: captureID,
-            cropRect: cropRect,
-            annotations: annotations,
-            action: action,
-            targetBundleID: targetBundleID
-        )
-        let frame: Data
-        do {
-            frame = try PadFrameCodec.encode(command)
-        } catch {
-            completion(PadCaptureCommitOutcome(ok: false, message: "标注数据过大，请减少笔画后重试"))
-            return
-        }
-        let timeoutTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for: .seconds(10))
-            } catch {
-                return
-            }
-            guard let self, !Task.isCancelled else { return }
-            self.finishPendingCaptureCommit(
-                requestID: requestID,
-                sessionID: sessionID,
-                outcome: PadCaptureCommitOutcome(ok: false, message: "等待 Mac 处理超时")
-            )
-        }
-        pendingCaptureCommits[requestID] = PendingCaptureCommit(
-            sessionID: sessionID,
-            timeoutTask: timeoutTask,
-            completion: completion
-        )
-        flushPendingMove(sessionID: sessionID)
-        transport.send(data: motionSender?.ordered(frame) ?? frame) { [weak self] errorMessage in
-            guard let errorMessage else { return }
-            Task { @MainActor [weak self] in
-                guard let self, self.activeSessionID == sessionID else { return }
-                self.terminateConnection(
-                    reason: .transportLost(errorMessage: errorMessage),
-                    expectedSessionID: sessionID
-                )
-            }
-        }
-    }
-
-    /// Tells the Mac host to drop the ephemeral frozen frame from memory immediately.
-    public func cancelScreenCapture(captureID: String, sessionID: UUID) {
-        guard isConnected, activeSessionID == sessionID else { return }
-        _ = sendRaw(.screenCaptureCancel(captureID: captureID), sessionID: sessionID)
-    }
-
-    // MARK: - On-Demand Live View
-
-    public func requestLiveViewTargets() {
-        guard isConnected, let sessionID = activeSessionID, supportsLiveView else { return }
-        let requestID = UUID().uuidString
-        pendingLiveViewTargetsRequestID = requestID
-        liveViewTargetsError = nil
-        _ = sendRaw(.liveViewTargetsRequest(requestID: requestID), sessionID: sessionID)
-    }
-
-    public func startLiveView(config: PadLiveViewConfig, requestPermissionPrompt: Bool = false) {
-        guard isConnected, let sessionID = activeSessionID else {
-            liveViewState = .error("未连接 Mac")
-            return
-        }
-        guard supportsLiveView else {
-            liveViewState = .error("请先更新 Mac 端云板以支持随身看屏")
-            return
-        }
-        guard sceneActive, probeID == nil else {
-            pendingLiveResume = (config, requestPermissionPrompt)
-            return
-        }
-        pendingLiveResume = nil
-        liveConfig = config
-        liveViewReceiver?.stop()
-        liveViewReceiver = nil
-        activeLiveViewStreamID = nil
-        lastLiveViewMetadata = nil
-        liveViewStats = PadLiveViewStats()
-        liveViewSink.reset(removingDisplayedImage: true)
-        let requestID = UUID().uuidString
-        pendingLiveViewStartRequestID = requestID
-        liveViewState = .connecting
-        _ = sendRaw(
-            .liveViewStart(
-                requestID: requestID,
-                config: config.sanitized(),
-                requestPermissionPrompt: requestPermissionPrompt
-            ),
-            sessionID: sessionID
-        )
-    }
-
-    public func updateLiveView(config: PadLiveViewConfig) {
-        guard isConnected, let sessionID = activeSessionID, let streamID = activeLiveViewStreamID else { return }
-        liveConfig = config
-        _ = sendRaw(.liveViewUpdate(streamID: streamID, config: config.sanitized()), sessionID: sessionID)
-    }
-
-    public func stopLiveView() {
-        pendingLiveResume = nil
-        liveConfig = nil
-        let streamID = activeLiveViewStreamID
-        let hadPendingStart = pendingLiveViewStartRequestID != nil
-        let sessionID = activeSessionID
-        teardownLiveViewLocal(resetTargets: false)
-        if let sessionID, isConnected, (streamID != nil || hadPendingStart) {
-            _ = sendRaw(.liveViewStop(streamID: streamID), sessionID: sessionID)
-        }
-    }
-
-    public func requestLiveViewKeyframe() {
-        guard isConnected, let sessionID = activeSessionID, let streamID = activeLiveViewStreamID else { return }
-        _ = sendRaw(.liveViewRequestKeyframe(streamID: streamID), sessionID: sessionID)
-    }
-
-    public func sendLiveViewPointer(point: PadNormalizedPoint, action: PadLiveViewPointerAction) {
-        guard isConnected, let sessionID = activeSessionID, let streamID = activeLiveViewStreamID else { return }
-        _ = sendRaw(.liveViewPointer(streamID: streamID, point: point.clamped(), action: action), sessionID: sessionID)
-    }
-
-    public func sendLiveViewScroll(point: PadNormalizedPoint, dx: Double, dy: Double, phase: PadScrollPhase) {
-        guard isConnected, let sessionID = activeSessionID, let streamID = activeLiveViewStreamID,
-              dx.isFinite, dy.isFinite else { return }
-        _ = sendRaw(.liveViewScroll(streamID: streamID, point: point.clamped(), dx: dx, dy: dy, phase: phase), sessionID: sessionID)
-    }
-
-    public func activateLiveViewTarget() {
-        guard isConnected, let sessionID = activeSessionID, let streamID = activeLiveViewStreamID else { return }
-        _ = sendRaw(.liveViewActivateTarget(streamID: streamID), sessionID: sessionID)
-    }
-
-    // MARK: - App Switcher
-
     @discardableResult
-    public func requestRunningApps() -> Bool {
-        guard isConnected, let sessionID = activeSessionID, supportsAppSwitcher else { return false }
-        let requestID = UUID().uuidString
-        pendingRunningAppsRequestID = requestID
-        isLoadingRunningApps = true
-        guard sendRaw(.runningAppsRequest(requestID: requestID), sessionID: sessionID) else {
-            pendingRunningAppsRequestID = nil
-            isLoadingRunningApps = false
-            return false
-        }
-        return true
-    }
-
-    @discardableResult
-    public func activateApp(bundleIdentifier: String) -> Bool {
-        let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, isConnected, let sessionID = activeSessionID, supportsAppSwitcher else {
-            return false
-        }
-        return sendRaw(.activateApp(bundleIdentifier: trimmed), sessionID: sessionID)
-    }
-
-    private func teardownLiveViewLocal(resetTargets: Bool) {
-        pendingLiveViewStartRequestID = nil
-        liveViewReceiver?.stop()
-        liveViewReceiver = nil
-        activeLiveViewStreamID = nil
-        lastLiveViewMetadata = nil
-        liveViewStats = PadLiveViewStats()
-        liveViewSink.reset(removingDisplayedImage: true)
-        liveViewState = .idle
-        if resetTargets {
-            pendingLiveViewTargetsRequestID = nil
-            liveViewTargets = []
-            liveViewTargetsError = nil
-        }
-    }
-
-    private func sendPaste(_ command: PadCommand, requestID: String, sessionID: UUID,
-                           completion: @escaping @MainActor (Bool, String?) -> Void) {
-        guard isConnected, activeSessionID == sessionID, let transport = connection else {
-            completion(false, "未连接 Mac，草稿已保留")
-            return
-        }
-        let frame: Data
-        do {
-            frame = try PadFrameCodec.encode(command)
-        } catch {
-            completion(false, "内容过大或编码失败，草稿已保留")
-            return
-        }
-
-        flushPendingMove(sessionID: sessionID)
-        let timeout = pasteAckTimeout
-        let timeoutTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for: timeout)
-            } catch {
-                return
-            }
-            guard let self, !Task.isCancelled else { return }
-            self.finishPendingPaste(
-                requestID: requestID,
-                sessionID: sessionID,
-                ok: false,
-                message: "等待 Mac 确认超时，草稿已保留"
-            )
-        }
-
-        pendingPasteRequests[requestID] = PendingPasteRequest(
-            sessionID: sessionID,
-            timeoutTask: timeoutTask,
-            completion: completion
-        )
-
-        transport.send(data: motionSender?.ordered(frame) ?? frame) { [weak self] errorMessage in
-            guard let errorMessage else { return }
-            Task { @MainActor [weak self] in
-                guard let self, self.activeSessionID == sessionID else { return }
-                self.terminateConnection(
-                    reason: .transportLost(errorMessage: errorMessage),
-                    expectedSessionID: sessionID
-                )
-            }
-        }
-    }
-
-    private func sendRaw(_ command: PadCommand, sessionID: UUID) -> Bool {
+    func sendRaw(_ command: PadCommand, sessionID: UUID) -> Bool {
         guard activeSessionID == sessionID,
-              let transport = connection,
-              let frame = try? PadFrameCodec.encode(command) else {
+              let transport = connection else {
             return false
         }
         let isMove: Bool
@@ -1187,10 +675,9 @@ public final class PadLANClient {
             // A click, key, scroll phase or approval must never overtake motion.
             flushPendingMove(sessionID: sessionID)
         }
-        let payload: Data
-        switch command {
-        case .motionSync, .motionStart: payload = frame
-        default: payload = motionSender?.ordered(frame) ?? frame
+        guard let payload = try? encodeOrderedCommand(command) else {
+            if isMove { outstandingMoves -= 1 }
+            return false
         }
         let audioID: UUID?
         if case let .microphoneAudio(id, _) = command {
@@ -1223,7 +710,7 @@ public final class PadLANClient {
         return true
     }
 
-    private func terminateConnection(reason: TerminationReason, expectedSessionID: UUID?) {
+    func terminateConnection(reason: TerminationReason, expectedSessionID: UUID?) {
         if let expectedSessionID, activeSessionID != expectedSessionID {
             return
         }
@@ -1235,6 +722,9 @@ public final class PadLANClient {
         let previousConnection = connection
         let previousSessionID = activeSessionID
         connection = nil
+        pendingHandshake = nil
+        controlChannel = nil
+        isControlChannelEncrypted = false
         motionSender?.stop()
         motionSender = nil
         outstandingMoves = 0
@@ -1332,9 +822,22 @@ public final class PadLANClient {
             Task { @MainActor [weak self] in
                 guard let self, self.activeSessionID == sessionID else { return }
                 if let data, !data.isEmpty {
+                    self.frameBuffer.appendBytes(data)
                     do {
-                        let commands = try self.frameBuffer.append(data)
-                        for command in commands {
+                        while true {
+                            let isEncrypted = self.controlChannel != nil
+                            let maxLength = isEncrypted
+                                ? PadServiceConstants.maxFrameSize + ControlChannel.overheadBytes
+                                : PadServiceConstants.maxFrameSize
+                            guard let raw = try self.frameBuffer.nextRawPayload(maxLength: maxLength) else {
+                                break
+                            }
+                            let command: PadCommand
+                            if isEncrypted {
+                                command = try self.controlChannel!.openPayload(raw)
+                            } else {
+                                command = try PadFrameCodec.decodePayload(raw)
+                            }
                             self.handleIncoming(command, sessionID: sessionID)
                             guard self.activeSessionID == sessionID else { return }
                         }
@@ -1366,31 +869,6 @@ public final class PadLANClient {
         }
     }
 
-    public func respondToApproval(
-        requestID: String,
-        approved: Bool,
-        authenticatedWithBiometrics: Bool,
-        message: String? = nil
-    ) {
-        guard let pending = pendingApprovalRequest,
-              pending.id == requestID else {
-            return
-        }
-        pendingApprovalRequest = nil
-        guard activeSessionID == pending.sessionID, isConnected else {
-            return
-        }
-        _ = sendRaw(
-            .approvalResponse(
-                requestID: requestID,
-                approved: approved,
-                authenticatedWithBiometrics: authenticatedWithBiometrics,
-                message: message
-            ),
-            sessionID: pending.sessionID
-        )
-    }
-
     private func handleIncoming(_ command: PadCommand, sessionID: UUID) {
         switch command {
         case let .microphoneStop(id, error):
@@ -1398,34 +876,7 @@ public final class PadLANClient {
             stopPhoneMicrophone(notify: false)
             microphoneError = error
         case let .microphoneReady(id, peer):
-            #if os(iOS)
-            guard microphoneID == id, microphoneChannel == nil, let microphoneWire else { return }
-            do {
-                microphoneChannel = try microphoneWire.channel(peer: peer, id: id)
-                try capture.start { [weak self] pcm in
-                    Task { @MainActor in
-                        guard let self, self.microphoneID == id else { return }
-                        guard self.pendingAudioPackets < 6, let pcm, let packet = try? self.microphoneChannel?.seal(pcm),
-                              self.send(.microphoneAudio(id: id, packet: packet)) else {
-                            self.microphoneError = "无法传输麦克风音频。"
-                            self.stopPhoneMicrophone()
-                            return
-                        }
-                    }
-                }
-                phoneMicrophoneRecording = true
-                microphoneTimer?.cancel()
-                microphoneTimer = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(300))
-                    guard !Task.isCancelled, self?.microphoneID == id else { return }
-                    self?.microphoneError = "本次收音已达 5 分钟，请重新开始。"
-                    self?.stopPhoneMicrophone()
-                }
-            } catch {
-                microphoneError = "无法启动 iPhone 麦克风，请检查音频设备。"
-                stopPhoneMicrophone()
-            }
-            #endif
+            handleMicrophoneReady(id: id, peer: peer)
         case let .motionOffer(port, key):
             guard isConnected, motionSender == nil, key.count == 32, port > 0,
                   let host = (connection as? NWPadClientTransport)?.remoteHost,
@@ -1439,15 +890,44 @@ public final class PadLANClient {
             guard probeID == id else { return }
             cancelProbe()
             resumeLiveViewIfReady()
-        case let .helloAck(accepted, status, hostName, _, reason):
+        case let .helloAck(accepted, status, hostName, _, reason, serverEphemeralKey, challenge):
             let displayHost = connectingHostName ?? hostName
             switch status {
+            case .challengeRequired:
+                guard let handshake = pendingHandshake,
+                      let serverEphemeralKey,
+                      let challenge,
+                      let channel = try? handshake.deriveChannel(
+                        peerEphemeralPublicKey: serverEphemeralKey,
+                        challenge: challenge,
+                        isServer: false
+                      ),
+                      let signature = try? identity.sign(
+                        ControlHandshake.authTranscript(
+                            clientID: clientID,
+                            clientEphemeralPublicKey: handshake.publicKey,
+                            serverEphemeralPublicKey: serverEphemeralKey,
+                            challenge: challenge
+                        )
+                      ) else {
+                    terminateConnection(
+                        reason: .rejectedOrIncompatible(message: "安全通道握手失败"),
+                        expectedSessionID: sessionID
+                    )
+                    return
+                }
+                pendingHandshake = nil
+                controlChannel = channel
+                isControlChannelEncrypted = true
+                _ = sendRaw(.authProof(signature: signature), sessionID: sessionID)
             case .authorized where accepted:
+                pendingHandshake = nil
                 rememberHost(displayHost)
                 lastAutoReconnectAttempt = nil
                 connectionIssue = nil
                 connectionState = .connected(hostName: displayHost)
             case .pendingApproval:
+                pendingHandshake = nil
                 connectionState = .awaitingApproval(hostName: displayHost, deviceCode: deviceShortCode)
             case .rejected, .protocolMismatch, .authorized:
                 terminateConnection(
@@ -1504,155 +984,27 @@ public final class PadLANClient {
             codexBrowser.opened(id, error: message)
             if message == nil { loadCurrentProject(session: sessionID) }
         case let .runningAppsResponse(requestID, apps):
-            guard let expected = pendingRunningAppsRequestID, expected == requestID else {
-                return
-            }
-            pendingRunningAppsRequestID = nil
-            isLoadingRunningApps = false
-            runningApps = apps.map { app in
-                PadRunningApp(
-                    bundleIdentifier: app.bundleIdentifier,
-                    name: app.name,
-                    isFrontmost: app.isFrontmost,
-                    isHidden: app.isHidden,
-                    iconPNG: app.iconPNG.flatMap { $0.count <= 16_384 ? $0 : nil }
-                )
-            }
+            handleRunningAppsResponse(requestID: requestID, apps: apps)
         case let .liveViewTargetsResponse(requestID, targets):
-            guard let expected = pendingLiveViewTargetsRequestID, expected == requestID else {
-                return
-            }
-            pendingLiveViewTargetsRequestID = nil
-            liveViewTargetsError = nil
-            liveViewTargets = targets
+            handleLiveViewTargetsResponse(requestID: requestID, targets: targets)
         case let .liveViewOffer(requestID, streamID, port, key, metadata):
-            guard isConnected, let expected = pendingLiveViewStartRequestID, expected == requestID else {
-                _ = sendRaw(.liveViewStop(streamID: streamID), sessionID: sessionID)
-                return
-            }
-            pendingLiveViewStartRequestID = nil
-            liveViewReceiver?.stop()
-            liveViewReceiver = nil
-            liveViewStats = PadLiveViewStats()
-
-            guard key.count == 32,
-                  port > 0,
-                  let endpointPort = NWEndpoint.Port(rawValue: port),
-                  let host = connection?.remoteHost else {
-                activeLiveViewStreamID = nil
-                lastLiveViewMetadata = nil
-                liveViewSink.reset(removingDisplayedImage: true)
-                liveViewState = .error("Mac 返回的画面通道参数无效")
-                _ = sendRaw(.liveViewStop(streamID: streamID), sessionID: sessionID)
-                return
-            }
-
-            activeLiveViewStreamID = streamID
-            lastLiveViewMetadata = metadata
-            let sinkGeneration = liveViewSink.beginStream()
-            liveViewState = metadata.status == .pausedMinimized || metadata.status == .targetUnavailable
-                ? .paused(metadata)
-                : .connecting
-
-            let receiver = liveViewReceiverFactory(
-                streamID,
-                host,
-                endpointPort,
-                key,
-                liveViewSink,
-                sinkGeneration,
-                { [weak self] in
-                    Task { @MainActor [weak self] in
-                        guard let self,
-                              self.activeSessionID == sessionID,
-                              self.activeLiveViewStreamID == streamID,
-                              let meta = self.lastLiveViewMetadata,
-                              meta.status == .streaming else {
-                            return
-                        }
-                        self.liveViewState = .streaming(meta)
-                    }
-                },
-                { [weak self] in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.activeSessionID == sessionID, self.activeLiveViewStreamID == streamID else { return }
-                        self.requestLiveViewKeyframe()
-                    }
-                },
-                { [weak self] stats in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.activeSessionID == sessionID, self.activeLiveViewStreamID == streamID else { return }
-                        self.liveViewStats = stats
-                    }
-                },
-                { [weak self] message in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.activeSessionID == sessionID, self.activeLiveViewStreamID == streamID else { return }
-                        self.liveViewReceiver = nil
-                        self.activeLiveViewStreamID = nil
-                        self.lastLiveViewMetadata = nil
-                        self.liveViewStats = PadLiveViewStats()
-                        self.liveViewSink.reset(removingDisplayedImage: true)
-                        self.liveViewState = .error(message ?? "画面连接已断开")
-                        _ = self.sendRaw(.liveViewStop(streamID: streamID), sessionID: sessionID)
-                    }
-                }
-            )
-            liveViewReceiver = receiver
-            receiver.start()
+            handleLiveViewOffer(requestID: requestID, streamID: streamID, port: port, key: key, metadata: metadata, sessionID: sessionID)
         case let .liveViewState(metadata):
-            guard activeLiveViewStreamID == metadata.streamID else { return }
-            lastLiveViewMetadata = metadata
-            switch metadata.status {
-            case .starting:
-                liveViewState = .connecting
-            case .streaming:
-                liveViewState = .streaming(metadata)
-            case .pausedMinimized, .targetUnavailable:
-                // Flush displayed image without invalidating receiver generation so resume keeps working.
-                liveViewSink.flush(removingDisplayedImage: true)
-                liveViewState = .paused(metadata)
-            case .stopped:
-                teardownLiveViewLocal(resetTargets: false)
-                liveViewState = .idle
-            }
+            handleLiveViewState(metadata: metadata)
         case let .liveViewError(requestID, streamID, reason, message):
-            if let requestID, requestID == pendingLiveViewTargetsRequestID {
-                pendingLiveViewTargetsRequestID = nil
-                liveViewTargetsError = message
-                if activeLiveViewStreamID == nil && pendingLiveViewStartRequestID == nil && reason == .permissionDenied {
-                    liveViewState = .permissionDenied(message)
-                }
-                return
-            }
-            if let requestID {
-                guard let expected = pendingLiveViewStartRequestID, requestID == expected else {
-                    return
-                }
-                pendingLiveViewStartRequestID = nil
-            } else {
-                guard streamID == nil || streamID == activeLiveViewStreamID else {
-                    return
-                }
-            }
-            liveViewReceiver?.stop()
-            liveViewReceiver = nil
-            activeLiveViewStreamID = nil
-            lastLiveViewMetadata = nil
-            liveViewStats = PadLiveViewStats()
-            liveViewSink.reset(removingDisplayedImage: true)
-            liveViewState = reason == .permissionDenied ? .permissionDenied(message) : .error(message)
+            handleLiveViewError(requestID: requestID, streamID: streamID, reason: reason, message: message)
         case let .screenCaptureFrame(requestID, captureID, displayID, displays, pixelWidth, pixelHeight, windows, previewJPEG):
-            let payload = PadCaptureFramePayload(
+            handleScreenCaptureFrame(
+                requestID: requestID,
                 captureID: captureID,
                 displayID: displayID,
                 displays: displays,
                 pixelWidth: pixelWidth,
                 pixelHeight: pixelHeight,
                 windows: windows,
-                previewJPEG: previewJPEG
+                previewJPEG: previewJPEG,
+                sessionID: sessionID
             )
-            finishPendingCaptureRequest(requestID: requestID, sessionID: sessionID, result: .success(payload))
         case let .screenCaptureError(requestID, reason, message):
             let error: PadCaptureClientError = reason == .permissionDenied
                 ? .permissionDenied(message)
@@ -1715,71 +1067,6 @@ public final class PadLANClient {
         }
     }
 
-    private func finishPendingPaste(requestID: String, sessionID: UUID, ok: Bool, message: String?) {
-        guard let pending = pendingPasteRequests[requestID], pending.sessionID == sessionID else {
-            return
-        }
-        pendingPasteRequests.removeValue(forKey: requestID)
-        pending.timeoutTask.cancel()
-        pending.completion(ok, message)
-    }
-
-    private func failPendingPastes(for sessionID: UUID, message: String) {
-        let matchingIDs = pendingPasteRequests.compactMap { id, pending in
-            pending.sessionID == sessionID ? id : nil
-        }
-        for id in matchingIDs {
-            guard let pending = pendingPasteRequests.removeValue(forKey: id) else { continue }
-            pending.timeoutTask.cancel()
-            pending.completion(false, message)
-        }
-    }
-
-    private func finishPendingCaptureRequest(
-        requestID: String,
-        sessionID: UUID,
-        result: Result<PadCaptureFramePayload, PadCaptureClientError>
-    ) {
-        guard let pending = pendingCaptureRequests[requestID], pending.sessionID == sessionID else {
-            return
-        }
-        pendingCaptureRequests.removeValue(forKey: requestID)
-        pending.timeoutTask.cancel()
-        pending.completion(result)
-    }
-
-    private func finishPendingCaptureCommit(
-        requestID: String,
-        sessionID: UUID,
-        outcome: PadCaptureCommitOutcome
-    ) {
-        guard let pending = pendingCaptureCommits[requestID], pending.sessionID == sessionID else {
-            return
-        }
-        pendingCaptureCommits.removeValue(forKey: requestID)
-        pending.timeoutTask.cancel()
-        pending.completion(outcome)
-    }
-
-    private func failPendingCaptures(for sessionID: UUID) {
-        let reqIDs = pendingCaptureRequests.compactMap { id, pending in
-            pending.sessionID == sessionID ? id : nil
-        }
-        for id in reqIDs {
-            guard let pending = pendingCaptureRequests.removeValue(forKey: id) else { continue }
-            pending.timeoutTask.cancel()
-            pending.completion(.failure(.disconnected))
-        }
-        let commitIDs = pendingCaptureCommits.compactMap { id, pending in
-            pending.sessionID == sessionID ? id : nil
-        }
-        for id in commitIDs {
-            guard let pending = pendingCaptureCommits.removeValue(forKey: id) else { continue }
-            pending.timeoutTask.cancel()
-            pending.completion(PadCaptureCommitOutcome(ok: false, message: "连接已断开"))
-        }
-    }
-
     private func rememberHost(_ name: String) {
         lastConnectedHostName = name
         defaults.set(name, forKey: Self.lastHostNameKey)
@@ -1795,7 +1082,7 @@ public final class PadLANClient {
         }
     }
 
-    private func cancelScheduledReconnect() {
+    func cancelScheduledReconnect() {
         reconnectTask?.cancel()
         reconnectTask = nil
     }
@@ -1871,70 +1158,4 @@ public final class PadLANClient {
         lastAutoReconnectAttempt = currentTime
         beginConnection(to: match)
     }
-
-    // MARK: - On-Demand Focus Navigation
-
-    public func startFocusNavigation() {
-        guard isConnected, supportsFocusNavigation else { return }
-        _ = send(.focusNavStart)
-    }
-
-    public func stopFocusNavigation() {
-        focusNavState = .inactive
-        guard isConnected, supportsFocusNavigation else { return }
-        _ = send(.focusNavStop)
-    }
-
-    public func refreshFocusNavigation() {
-        guard isConnected, supportsFocusNavigation else { return }
-        _ = send(.focusNavRefresh)
-    }
-
-    public func moveFocus(_ direction: PadFocusDirection) {
-        guard isConnected, supportsFocusNavigation else { return }
-        _ = send(.focusNavMove(direction: direction))
-    }
-
-    public func jumpFocusToInput() {
-        guard isConnected, supportsFocusNavigation else { return }
-        _ = send(.focusNavJumpToInput)
-    }
-
-    public func activateFocusedElement() {
-        guard isConnected, supportsFocusNavigation else { return }
-        _ = send(.focusNavActivate)
-    }
-
-    #if DEBUG
-    /// Populates a purely local preview connection state for Simulator screenshot capture.
-    public func applyPreviewState(
-        hostName: String,
-        appName: String,
-        bundleIdentifier: String?,
-        iconPNG: Data?,
-        supportsExtendedKeys: Bool = true,
-        supportsScreenCapture: Bool = true,
-        supportsLiveView: Bool = true
-    ) {
-        stopBrowsing()
-        cancelScheduledReconnect()
-        userDisconnected = true
-        suppressAutoReconnect = true
-        activeSessionID = UUID()
-        connectionState = .connected(hostName: hostName)
-        lastConnectedHostName = hostName
-        hostFrontmostApp = appName
-        hostFrontmostBundleID = bundleIdentifier
-        hostAppIcon = iconPNG
-        self.supportsExtendedKeys = supportsExtendedKeys
-        self.supportsScreenCapture = supportsScreenCapture
-        self.supportsLiveView = supportsLiveView
-        self.supportsAppSwitcher = true
-        self.supportsMediaKeys = true
-        self.supportsImagePaste = true
-        pendingApprovalRequest = nil
-        connectionIssue = nil
-        discoveryIssue = nil
-    }
-    #endif
 }

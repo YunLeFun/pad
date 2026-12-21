@@ -653,3 +653,81 @@ func focusNavigationProtocolRoundTrip() throws {
         Issue.record("Expected legacy hostState")
     }
 }
+
+@Test("Action palette, semantic color tokens, visuals, and catalog resolve consistently")
+func actionAppearanceAndCatalog() {
+    #expect(PadActionPalette.storageKey == "yunpad.actionPalette")
+    #expect(PadActionPalette.allCases.map(\.title) == ["多彩", "单色", "极简"])
+
+    #expect(PadActionColorToken.from(colorID: "teal") == .teal)
+    #expect(PadActionColorToken.from(colorID: "#185EF0") == .hex(0x185EF0))
+    #expect(PadActionColorToken.from(colorID: "not-a-color") == .indigo)
+    #expect(PadActionColorToken.from(colorID: nil) == .indigo)
+
+    #expect(PadActionColorToken.categoryColor(for: "interrupt") == .red)
+    #expect(PadActionColorToken.categoryColor(for: "undo-voice") == .teal)
+    #expect(PadActionColorToken.categoryColor(for: "tab") == .indigo)
+    #expect(PadActionColorToken.categoryColor(for: "find") == .orange)
+    #expect(PadActionColorToken.categoryColor(for: "voice-f6") == .accent)
+
+    #expect(PadActionColorToken.teal.resolved(for: .colorful) == .teal)
+    #expect(PadActionColorToken.teal.resolved(for: .monochrome) == .accent)
+    #expect(PadActionColorToken.teal.resolved(for: .minimal) == .primary)
+
+    #expect(PadActionVisuals.stripSymbol(for: "new-chat") == "square.and.pencil")
+    #expect(PadActionVisuals.stripColor(for: "archive-chat") == .orange)
+    #expect(PadActionVisuals.stripColor(for: "smart-confirm") == .accent)
+    #expect(PadActionVisuals.stripColor(for: "custom-1", customColorID: "#FF5500") == .hex(0xFF5500))
+    #expect(PadActionVisuals.validSymbol("   ") == "command")
+    #expect(PadActionVisuals.validSymbol("star.fill") == "star.fill")
+    #expect(PadActionVisuals.presetSymbols.count == 24)
+    #expect(PadActionVisuals.keyLegend(for: PadDeckButton(id: "tab", title: "Tab", subtitle: "补全", systemImage: "arrow.right.to.line", command: .keyTap(keyCode: .tab, modifiers: [], emitModifierFlagsChanged: false))) == "⇥ Tab")
+    #expect(PadActionVisuals.keyLegend(for: PadDeckButton(id: "shift-tab", title: "Shift+Tab", subtitle: "切模式", systemImage: "arrow.left.to.line", command: .keyTap(keyCode: .tab, modifiers: [.shift], emitModifierFlagsChanged: true))) == "⇧⇥")
+
+    let globalShortcut = PadShortcut(
+        title: "Build",
+        key: .b,
+        modifiers: .command,
+        iconID: "hammer",
+        colorID: "green"
+    )
+    let codexShortcut = PadShortcut(
+        title: "CodexOnly",
+        key: .j,
+        modifiers: .command,
+        appBundleID: PadAppProfile.codexBundleID,
+        appName: "Codex"
+    )
+
+    let standardItems = PadActionCatalog.mainPanel(
+        profile: .standard,
+        extendedKeys: true,
+        bundleID: "com.apple.Finder",
+        shortcuts: [globalShortcut, codexShortcut]
+    )
+    #expect(standardItems.contains { $0.id == "undo-voice" && $0.button.id == "undo-voice" })
+    #expect(standardItems.contains { $0.id == "custom-\(globalShortcut.id.uuidString)" && $0.colorToken == .green })
+    #expect(!standardItems.contains { $0.id == "custom-\(codexShortcut.id.uuidString)" })
+
+    let terminalItems = PadActionCatalog.mainPanel(
+        profile: .terminal,
+        extendedKeys: true,
+        bundleID: "com.apple.Terminal",
+        shortcuts: [globalShortcut, codexShortcut]
+    )
+    #expect(terminalItems.contains { $0.id == "undo-voice" && $0.button.id == "clear-line" })
+    #expect(terminalItems.contains { $0.id == "escape" && $0.button.id == "interrupt" })
+
+    let codexItems = PadActionCatalog.mainPanel(
+        profile: .codex,
+        extendedKeys: true,
+        bundleID: PadAppProfile.codexBundleID,
+        shortcuts: [globalShortcut, codexShortcut]
+    )
+    #expect(codexItems.contains { $0.id == "custom-\(codexShortcut.id.uuidString)" })
+    #expect(codexItems.contains { $0.id == PadStripItem.focusButton.id })
+    #expect(standardItems.contains { $0.id == "zoom-in" })
+    #expect(standardItems.contains { $0.id == "zoom-out" })
+    #expect(PadQueueShortcut.enter.displayName == "回车")
+    #expect(PadQueueShortcut.shiftEnter.displayName == "Shift + 回车")
+}

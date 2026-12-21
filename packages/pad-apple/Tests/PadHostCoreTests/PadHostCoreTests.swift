@@ -186,8 +186,8 @@ private final class RecordingExecutor: PadCommandExecutor, @unchecked Sendable {
 
 private func makeIsolatedDefaults() -> (UserDefaults, String) {
     let suite = "fun.yunle.pad.tests.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defaults.removePersistentDomain(forName: suite)
+    let defaults = makeInMemoryTestDefaults(suite: suite)
+    cleanupTestDefaults(defaults, suite: suite)
     return (defaults, suite)
 }
 
@@ -644,7 +644,7 @@ struct PadHostServerTrustTests {
             func close() { closed = true }
         }
         let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
         let executor = RecordingExecutor()
         let server = PadLANServer(executor: executor, defaults: defaults, hostNameProvider: { "Mac" },
                                   observeWorkspace: false, commandScheduler: { $0() })
@@ -700,7 +700,7 @@ struct PadHostServerTrustTests {
         }
         let route = Route()
         let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
         let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults,
                                   hostNameProvider: { "Mac" }, observeWorkspace: false)
         server.makeMicrophoneRoute = { route }
@@ -736,7 +736,7 @@ struct PadHostServerTrustTests {
     @MainActor
     func rejectsProtocolMismatch() {
         let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let executor = RecordingExecutor()
         let server = PadLANServer(
@@ -772,7 +772,7 @@ struct PadHostServerTrustTests {
     @MainActor
     func reminderEnrollment() throws {
         let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
         let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults,
                                   hostNameProvider: { "TestMac" }, observeWorkspace: false,
                                   commandScheduler: { $0() })
@@ -813,7 +813,7 @@ struct PadHostServerTrustTests {
     @MainActor
     func isolatesUntrustedDevice() async throws {
         let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let executor = RecordingExecutor()
         let server = PadLANServer(
@@ -927,7 +927,7 @@ struct PadHostServerTrustTests {
     @MainActor
     func pendingReplacementAndSessionLimit() {
         let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let server = PadLANServer(
             executor: RecordingExecutor(),
@@ -968,7 +968,7 @@ struct PadHostServerTrustTests {
     @MainActor
     func persistenceAndRevocation() {
         let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let executor = RecordingExecutor()
         let server1 = PadLANServer(
@@ -1006,7 +1006,7 @@ struct PadHostServerTrustTests {
         #expect(server2.pendingDevice == nil)
         #expect(server2.connectedClientID == "iphone-000111")
         #expect(t2.sentCommands.contains { command in
-            if case .helloAck(true, .authorized, _, _, nil) = command { return true }
+            if case .helloAck(true, .authorized, _, _, nil, _, _) = command { return true }
             return false
         })
 
@@ -1021,7 +1021,7 @@ struct PadHostServerTrustTests {
     @MainActor
     func rejectsCommandBeforeHello() {
         let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let executor = RecordingExecutor()
         let server = PadLANServer(
@@ -1044,7 +1044,7 @@ struct PadHostServerTrustTests {
     @MainActor
     func approvalPushAndReleaseTransientState() throws {
         let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let executor = RecordingExecutor()
         let server = PadLANServer(
@@ -1156,7 +1156,7 @@ struct PadHostServerTrustTests {
 @Test @MainActor
 func bufferedMotionPreservesOrderAndAuthorization() throws {
     let (defaults, suite) = makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     let executor = RecordingExecutor()
     let server = PadLANServer(
         executor: executor, defaults: defaults, hostNameProvider: { "TestMac" },
@@ -1192,7 +1192,7 @@ private func recoversFromBonjourFailureUntilStopped() async throws {
                               commandScheduler: { $0() })
     defer {
         server.stop()
-        defaults.removePersistentDomain(forName: suite)
+        cleanupTestDefaults(defaults, suite: suite)
     }
     func waitForListener() async throws {
         for _ in 0..<300 {
@@ -1224,7 +1224,7 @@ private func loopbackMotion() async throws {
     defer {
         client.disconnect()
         server.stop()
-        defaults.removePersistentDomain(forName: suite)
+        cleanupTestDefaults(defaults, suite: suite)
     }
     func eventually(_ check: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         for _ in 0..<500 {
@@ -1399,7 +1399,7 @@ struct PadHostMediaKeyTests {
     @MainActor
     func serverMediaKeyAuthorization() {
         let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let executor = RecordingExecutor()
         let server = PadLANServer(
@@ -1630,7 +1630,7 @@ struct PadHostScreenCaptureTests {
     @MainActor
     func serverCaptureLifecycle() async throws {
         let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let image = makeFourQuadrantImage(width: 160, height: 120)
         let provider = MockScreenCaptureProvider(permission: false, image: image)
@@ -2021,8 +2021,8 @@ struct PadHostLiveViewTests {
     @MainActor
     func serverLiveViewLifecycle() async throws {
         let suite = "fun.yunle.pad.tests.liveview.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeInMemoryTestDefaults(suite: suite)
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let executor = RecordingLiveViewExecutor()
         let provider = MockLiveViewProvider(permitted: false)
@@ -2172,8 +2172,8 @@ struct PadHostLiveViewTests {
     @MainActor
     func pendingStartCancellationAndGenerationOrdering() async throws {
         let suite = "fun.yunle.pad.tests.liveview.races.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeInMemoryTestDefaults(suite: suite)
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         final class Gate: @unchecked Sendable {
             private let lock = NSLock()
@@ -2408,8 +2408,8 @@ struct PadHostLiveViewTests {
     @MainActor
     func serverAppSwitcherLifecycle() async throws {
         let suite = "fun.yunle.pad.tests.appswitcher.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeInMemoryTestDefaults(suite: suite)
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let executor = RecordingLiveViewExecutor()
         let oversizedIcon = Data(repeating: 1, count: 20_000)
@@ -2500,7 +2500,7 @@ struct PadHostLiveViewTests {
 #if os(macOS)
 @Test @MainActor func codexOpenRequiresPairingAndListedThread() {
     let (defaults, suite) = makeIsolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults,
                               hostNameProvider: { "Mac" }, observeWorkspace: false)
     let transport = FakeHostTransport(), session = UUID()
@@ -2524,5 +2524,52 @@ struct PadHostLiveViewTests {
     server.handleIncomingCommand(.codexList(request: UUID(), more: false), from: unpaired)
     #expect(stranger.isClosed)
     #expect(!stranger.sentCommands.contains { if case .codexPage = $0 { return true }; return false })
+}
+
+final class InMemoryTestDefaults: UserDefaults, @unchecked Sendable {
+    private let lock = NSLock()
+    private var store: [String: Any] = [:]
+
+    override init?(suiteName suitename: String?) {
+        super.init(suiteName: suitename)
+    }
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.withLock { store[defaultName] }
+    }
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.withLock { store[defaultName] = value }
+    }
+
+    override func set(_ value: Bool, forKey defaultName: String) {
+        lock.withLock { store[defaultName] = value }
+    }
+
+    override func set(_ value: Int, forKey defaultName: String) {
+        lock.withLock { store[defaultName] = value }
+    }
+
+    override func set(_ value: Double, forKey defaultName: String) {
+        lock.withLock { store[defaultName] = value }
+    }
+
+    override func removeObject(forKey defaultName: String) {
+        _ = lock.withLock { store.removeValue(forKey: defaultName) }
+    }
+
+    override func removePersistentDomain(forName domainName: String) {
+        lock.withLock { store.removeAll() }
+    }
+
+    override func synchronize() -> Bool { true }
+}
+
+func makeInMemoryTestDefaults(suite: String) -> UserDefaults {
+    InMemoryTestDefaults(suiteName: suite)!
+}
+
+func cleanupTestDefaults(_ defaults: UserDefaults, suite: String) {
+    defaults.removePersistentDomain(forName: suite)
 }
 #endif

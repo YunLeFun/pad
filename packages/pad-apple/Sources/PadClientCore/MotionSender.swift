@@ -47,20 +47,20 @@ final class MotionSender {
     }
 
     /// Place the exact pre-click position and the next interval in the same TCP write.
-    func ordered(_ frame: Data) -> Data {
-        guard active else { return frame }
+    func ordered(_ command: PadCommand, encode: (PadCommand) throws -> Data) throws -> Data {
+        guard active else { return try encode(command) }
+        // Validate command payload size before mutating epoch or advancing the channel nonce.
+        _ = try PadFrameCodec.encodePayload(command)
         var result = Data()
-        if sample.sequence > 0, let sync = try? PadFrameCodec.encode(.motionSync(sample)) {
-            result.append(sync)
+        if sample.sequence > 0 {
+            result.append(try encode(.motionSync(sample)))
         }
-        result.append(frame)
+        result.append(try encode(command))
         // TCP covers every outstanding delta in this epoch, even if the host
         // rejects an overtaken datagram and never echoes it.
         waitingSince = nil
         sample = PadMotionSnapshot(epoch: sample.epoch + 1)
-        if let start = try? PadFrameCodec.encode(.motionStart(epoch: sample.epoch)) {
-            result.append(start)
-        }
+        result.append(try encode(.motionStart(epoch: sample.epoch)))
         return result
     }
 

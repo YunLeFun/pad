@@ -9,12 +9,22 @@ struct QuickAction: Identifiable {
     let tint: Color
 
     private static func categoryColor(_ id: String) -> Color {
-        switch id {
-        case "interrupt", "close-tab": .red
-        case "paste", "copy", "cut", "redo", "undo-voice": .teal
-        case "bare-shift", "shift-return", "spotlight", "tab", "shift-tab": .indigo
-        case "find", "save": .orange
-        default: .blue
+        switch PadActionColorToken.categoryColor(for: id) {
+        case .red: .red
+        case .teal: .teal
+        case .indigo: .indigo
+        case .orange: .orange
+        case .green: .green
+        case .pink: .pink
+        case .purple: .purple
+        case .gray: .gray
+        case .accent: .accentColor
+        case .primary: .primary
+        case .blue: .blue
+        case .hex(let rgb):
+            Color(.sRGB, red: Double(rgb >> 16) / 255,
+                  green: Double((rgb >> 8) & 255) / 255,
+                  blue: Double(rgb & 255) / 255)
         }
     }
     let supported: Bool

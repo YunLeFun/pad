@@ -7,19 +7,61 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		02A9EE268EACA490F26534F0 /* ShortcutEditorPanelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1828145AE308FA793ADB88F /* ShortcutEditorPanelController.swift */; };
+		187AECB4BC0CD71060494964 /* YunPadPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB6AC18208A2EF1B208E0AD6 /* YunPadPopover.swift */; };
 		1CF8D7736114F21C0B1CD802 /* YunPadMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537E36F66C777B673A62D00A /* YunPadMacApp.swift */; };
 		24D7DC2B28F1A60B08F04C90 /* PadProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 16E5A0F99C75990EB8DBE9C7 /* PadProtocol */; };
+		355B56375924D75F5E4CA6B0 /* ApprovalPanelLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42E31A4311A98C9057C63D12 /* ApprovalPanelLayout.swift */; };
+		35B7D6EB3EBC542C8C640D2B /* ConnectionPulse.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E85D27C9E508410F79FDA50 /* ConnectionPulse.swift */; };
+		54F426EA734B3FC28A936639 /* FloatingPadStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96D169E7631B1A90FA9ACE3A /* FloatingPadStore.swift */; };
+		5E7F3E33B7B128C0783FC694 /* ConnectionHero.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8768438F8140D6A298B10028 /* ConnectionHero.swift */; };
+		6A63F3E88A35C818A8AA5567 /* YunPadTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52BD1A168BBEC7962E8386FC /* YunPadTheme.swift */; };
+		6F55A73885EAB64CDD8823C1 /* MenuBarStatusIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DCC50F5CB9C6204394ADA8F /* MenuBarStatusIcon.swift */; };
+		827ED4C1E6AB70397A3AE8D0 /* FloatingPadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5671FE45316CA3A0A2927C3 /* FloatingPadView.swift */; };
+		8D8B886B8E69A669C299818A /* FloatingPadController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B57BF4CD7EA5B0FB0D86F1B /* FloatingPadController.swift */; };
+		9072D434BCD6C2B71A101527 /* ApprovalPanelControllers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 791F06E8D99C99582C47A3FD /* ApprovalPanelControllers.swift */; };
+		943402227E60B0C8820D144C /* DiagnosticsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A497E00D99C9B899349BC37 /* DiagnosticsSection.swift */; };
+		99A89AA299405AAA904341B3 /* TrustedDevicesSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 764CFAC7BDDB29282D30A8BF /* TrustedDevicesSection.swift */; };
+		A70D842FE8DC29EABF452D36 /* PermissionStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9FF286BDCB747C5C9D36DE /* PermissionStrip.swift */; };
+		A8187401D63D8DAED52D00AE /* PopoverHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AD3BC34239D01849C8ED496 /* PopoverHeader.swift */; };
 		AAE63AA46CC3C936B05A5CFF /* PadHostCore in Frameworks */ = {isa = PBXBuildFile; productRef = 743C2FD4993CA922B1D3EC82 /* PadHostCore */; };
+		B5BA39B3A3F415533F9F2601 /* YunPadMacAppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD2B56998C4723EAA7644AAA /* YunPadMacAppDelegate.swift */; };
 		CC67055CE7E5B35C1150BC6B /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 24DFEB37F2AF4432AC1FC217 /* AppIcon.icon */; };
+		D29E168F9B8AAF1CFDD62E86 /* PermissionMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F51CB8FA3475D4A8408E550 /* PermissionMonitor.swift */; };
+		E4FAA26D9CA8CB484B8A0A29 /* PadKeyStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A10F38018FFB7C036FB3A7 /* PadKeyStyle.swift */; };
+		EC26938480C433800510E0B1 /* WeTypeVoiceSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9543CB74FE00BFBFE94D39D /* WeTypeVoiceSupport.swift */; };
+		F06274F2519C2671D29D3112 /* PopoverFooter.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC44CB61C83A0821432B6880 /* PopoverFooter.swift */; };
+		F0B0242DB7A3C601CABE02B7 /* QuickActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9F2CA13D71DD1C0157E7EFE /* QuickActions.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		24DFEB37F2AF4432AC1FC217 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		2723A42F8F829EA112E31002 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
+		2AD3BC34239D01849C8ED496 /* PopoverHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PopoverHeader.swift; sourceTree = "<group>"; };
+		2F51CB8FA3475D4A8408E550 /* PermissionMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionMonitor.swift; sourceTree = "<group>"; };
+		42E31A4311A98C9057C63D12 /* ApprovalPanelLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalPanelLayout.swift; sourceTree = "<group>"; };
+		4A497E00D99C9B899349BC37 /* DiagnosticsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsSection.swift; sourceTree = "<group>"; };
+		4E85D27C9E508410F79FDA50 /* ConnectionPulse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionPulse.swift; sourceTree = "<group>"; };
+		52BD1A168BBEC7962E8386FC /* YunPadTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YunPadTheme.swift; sourceTree = "<group>"; };
 		537E36F66C777B673A62D00A /* YunPadMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YunPadMacApp.swift; sourceTree = "<group>"; };
+		5B57BF4CD7EA5B0FB0D86F1B /* FloatingPadController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingPadController.swift; sourceTree = "<group>"; };
+		764CFAC7BDDB29282D30A8BF /* TrustedDevicesSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrustedDevicesSection.swift; sourceTree = "<group>"; };
+		791F06E8D99C99582C47A3FD /* ApprovalPanelControllers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalPanelControllers.swift; sourceTree = "<group>"; };
+		7DCC50F5CB9C6204394ADA8F /* MenuBarStatusIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarStatusIcon.swift; sourceTree = "<group>"; };
 		86B3EAE2A2BD52B803066ED4 /* Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Debug.xcconfig; sourceTree = "<group>"; };
+		8768438F8140D6A298B10028 /* ConnectionHero.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionHero.swift; sourceTree = "<group>"; };
+		96D169E7631B1A90FA9ACE3A /* FloatingPadStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingPadStore.swift; sourceTree = "<group>"; };
+		B1A10F38018FFB7C036FB3A7 /* PadKeyStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadKeyStyle.swift; sourceTree = "<group>"; };
+		BC44CB61C83A0821432B6880 /* PopoverFooter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PopoverFooter.swift; sourceTree = "<group>"; };
 		C712213BAE301C301BEA9390 /* YunPadMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YunPadMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CB6AC18208A2EF1B208E0AD6 /* YunPadPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YunPadPopover.swift; sourceTree = "<group>"; };
+		CC9FF286BDCB747C5C9D36DE /* PermissionStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionStrip.swift; sourceTree = "<group>"; };
+		D9543CB74FE00BFBFE94D39D /* WeTypeVoiceSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeTypeVoiceSupport.swift; sourceTree = "<group>"; };
+		E5671FE45316CA3A0A2927C3 /* FloatingPadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingPadView.swift; sourceTree = "<group>"; };
+		E9F2CA13D71DD1C0157E7EFE /* QuickActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickActions.swift; sourceTree = "<group>"; };
 		EFA211895E01D6D1918951C2 /* pad-apple */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "pad-apple"; path = "../../packages/pad-apple"; sourceTree = SOURCE_ROOT; };
+		F1828145AE308FA793ADB88F /* ShortcutEditorPanelController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutEditorPanelController.swift; sourceTree = "<group>"; };
+		FD2B56998C4723EAA7644AAA /* YunPadMacAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YunPadMacAppDelegate.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -35,6 +77,23 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		1060C0114C637896AF7BB530 /* MenuBar */ = {
+			isa = PBXGroup;
+			children = (
+				8768438F8140D6A298B10028 /* ConnectionHero.swift */,
+				4E85D27C9E508410F79FDA50 /* ConnectionPulse.swift */,
+				4A497E00D99C9B899349BC37 /* DiagnosticsSection.swift */,
+				7DCC50F5CB9C6204394ADA8F /* MenuBarStatusIcon.swift */,
+				CC9FF286BDCB747C5C9D36DE /* PermissionStrip.swift */,
+				BC44CB61C83A0821432B6880 /* PopoverFooter.swift */,
+				2AD3BC34239D01849C8ED496 /* PopoverHeader.swift */,
+				E9F2CA13D71DD1C0157E7EFE /* QuickActions.swift */,
+				764CFAC7BDDB29282D30A8BF /* TrustedDevicesSection.swift */,
+				CB6AC18208A2EF1B208E0AD6 /* YunPadPopover.swift */,
+			);
+			path = MenuBar;
+			sourceTree = "<group>";
+		};
 		33E8C02AAB25DC0227E67511 /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -74,8 +133,24 @@
 			isa = PBXGroup;
 			children = (
 				537E36F66C777B673A62D00A /* YunPadMacApp.swift */,
+				FD2B56998C4723EAA7644AAA /* YunPadMacAppDelegate.swift */,
+				EA74FEAF3755C91BE1596C6F /* Approvals */,
+				955665FAA1C66A5E004497CE /* FloatingPad */,
+				1060C0114C637896AF7BB530 /* MenuBar */,
+				E4E93D90FB0A3AB866741D23 /* Support */,
 			);
 			path = Sources;
+			sourceTree = "<group>";
+		};
+		955665FAA1C66A5E004497CE /* FloatingPad */ = {
+			isa = PBXGroup;
+			children = (
+				5B57BF4CD7EA5B0FB0D86F1B /* FloatingPadController.swift */,
+				96D169E7631B1A90FA9ACE3A /* FloatingPadStore.swift */,
+				E5671FE45316CA3A0A2927C3 /* FloatingPadView.swift */,
+				F1828145AE308FA793ADB88F /* ShortcutEditorPanelController.swift */,
+			);
+			path = FloatingPad;
 			sourceTree = "<group>";
 		};
 		B1C32BFC7B760C1501C59C08 /* assets */ = {
@@ -93,6 +168,26 @@
 			);
 			name = pad;
 			path = ../..;
+			sourceTree = "<group>";
+		};
+		E4E93D90FB0A3AB866741D23 /* Support */ = {
+			isa = PBXGroup;
+			children = (
+				B1A10F38018FFB7C036FB3A7 /* PadKeyStyle.swift */,
+				2F51CB8FA3475D4A8408E550 /* PermissionMonitor.swift */,
+				D9543CB74FE00BFBFE94D39D /* WeTypeVoiceSupport.swift */,
+				52BD1A168BBEC7962E8386FC /* YunPadTheme.swift */,
+			);
+			path = Support;
+			sourceTree = "<group>";
+		};
+		EA74FEAF3755C91BE1596C6F /* Approvals */ = {
+			isa = PBXGroup;
+			children = (
+				791F06E8D99C99582C47A3FD /* ApprovalPanelControllers.swift */,
+				42E31A4311A98C9057C63D12 /* ApprovalPanelLayout.swift */,
+			);
+			path = Approvals;
 			sourceTree = "<group>";
 		};
 		F5039CC26C6F9B7D0AE98123 /* Config */ = {
@@ -181,7 +276,28 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9072D434BCD6C2B71A101527 /* ApprovalPanelControllers.swift in Sources */,
+				355B56375924D75F5E4CA6B0 /* ApprovalPanelLayout.swift in Sources */,
+				5E7F3E33B7B128C0783FC694 /* ConnectionHero.swift in Sources */,
+				35B7D6EB3EBC542C8C640D2B /* ConnectionPulse.swift in Sources */,
+				943402227E60B0C8820D144C /* DiagnosticsSection.swift in Sources */,
+				8D8B886B8E69A669C299818A /* FloatingPadController.swift in Sources */,
+				54F426EA734B3FC28A936639 /* FloatingPadStore.swift in Sources */,
+				827ED4C1E6AB70397A3AE8D0 /* FloatingPadView.swift in Sources */,
+				6F55A73885EAB64CDD8823C1 /* MenuBarStatusIcon.swift in Sources */,
+				E4FAA26D9CA8CB484B8A0A29 /* PadKeyStyle.swift in Sources */,
+				D29E168F9B8AAF1CFDD62E86 /* PermissionMonitor.swift in Sources */,
+				A70D842FE8DC29EABF452D36 /* PermissionStrip.swift in Sources */,
+				F06274F2519C2671D29D3112 /* PopoverFooter.swift in Sources */,
+				A8187401D63D8DAED52D00AE /* PopoverHeader.swift in Sources */,
+				F0B0242DB7A3C601CABE02B7 /* QuickActions.swift in Sources */,
+				02A9EE268EACA490F26534F0 /* ShortcutEditorPanelController.swift in Sources */,
+				99A89AA299405AAA904341B3 /* TrustedDevicesSection.swift in Sources */,
+				EC26938480C433800510E0B1 /* WeTypeVoiceSupport.swift in Sources */,
 				1CF8D7736114F21C0B1CD802 /* YunPadMacApp.swift in Sources */,
+				B5BA39B3A3F415533F9F2601 /* YunPadMacAppDelegate.swift in Sources */,
+				187AECB4BC0CD71060494964 /* YunPadPopover.swift in Sources */,
+				6A63F3E88A35C818A8AA5567 /* YunPadTheme.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

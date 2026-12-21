@@ -26,9 +26,17 @@ public final class BluetoothReminderHost: NSObject, @preconcurrency CBPeripheral
     private var readSnapshot = Data()
     private var waiting = false
     private var polling: Task<Void, Never>?
+    @ObservationIgnored private var sleepTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var appObserver: NSObjectProtocol?
     private var lastPrompt: PadDialogPrompt?
     private var replying = false
     var onDisable: (() -> Void)?
+
+    deinit {
+        if let appObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appObserver)
+        }
+    }
 
     init(owner: String, device: String, link: ReminderLink, allowed: @escaping @MainActor () -> Bool) {
         self.owner = owner
@@ -62,6 +70,12 @@ public final class BluetoothReminderHost: NSObject, @preconcurrency CBPeripheral
     private func clearSubscriber() {
         polling?.cancel()
         polling = nil
+        sleepTask?.cancel()
+        sleepTask = nil
+        if let appObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appObserver)
+            self.appObserver = nil
+        }
         central = nil
         subscription = nil
         lastPrompt = nil
@@ -171,6 +185,17 @@ public final class BluetoothReminderHost: NSObject, @preconcurrency CBPeripheral
     }
 
     private func observe(_ nonce: UUID) {
+        if appObserver == nil {
+            appObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.sleepTask?.cancel()
+                }
+            }
+        }
         polling = Task { @MainActor [weak self] in
             var initial = true
             while !Task.isCancelled {
@@ -190,7 +215,14 @@ public final class BluetoothReminderHost: NSObject, @preconcurrency CBPeripheral
                         self.notify()
                     }
                 }
-                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                // Adaptive polling: faster while a dialog is visible, slower when idle; app switches wake immediately.
+                let intervalMs = self.lastPrompt == nil ? 3000 : 1500
+                let sleeper = Task<Void, Never> {
+                    try? await Task.sleep(for: .milliseconds(intervalMs))
+                }
+                self.sleepTask = sleeper
+                _ = await sleeper.value
+                self.sleepTask = nil
             }
         }
     }

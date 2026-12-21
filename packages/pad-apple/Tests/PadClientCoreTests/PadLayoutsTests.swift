@@ -5,8 +5,8 @@ import PadClientCore
 
 @Test func namedLayoutsPreserveLegacyAndIsolateEdits() throws {
     let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeInMemoryTestDefaults(suite: suite)
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     let original = PadActionLayout(order: ["save", "paste"], hidden: ["save"])
     defaults.set(try JSONEncoder().encode(original), forKey: "yunpad.moreLayout")
     var layouts = PadLayouts.load(from: defaults, defaultName: "Default")
@@ -75,8 +75,8 @@ import PadClientCore
 
 @Test func touchpadToolsMigrateReorderAndRemainAccessibleWhenUnpinned() throws {
     let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeInMemoryTestDefaults(suite: suite)
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     var old = PadLayouts(name: "Old")
     old.current.more.hidden.insert("cut")
     old.save(to: defaults)
@@ -116,8 +116,8 @@ import PadClientCore
 
 @Test func mainPanelMigratesAndPersistsPerLayout() throws {
     let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeInMemoryTestDefaults(suite: suite)
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     let old = PadLayouts(name: "Old")
     old.save(to: defaults)
     var layouts = PadLayouts.load(from: defaults, defaultName: "Default")
@@ -150,8 +150,8 @@ import PadClientCore
 
 @Test func codexLayoutRestoresManualChoiceAndPreservesEdits() throws {
     let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeInMemoryTestDefaults(suite: suite)
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     var layouts = PadLayouts(name: "Default")
     layouts.duplicate(name: "Codex")
     let manual = layouts.current
@@ -223,8 +223,8 @@ import PadClientCore
     layouts.activate(.paseo)
     #expect(layouts.current == paseo)
     let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = makeInMemoryTestDefaults(suite: suite)
+    defer { cleanupTestDefaults(defaults, suite: suite) }
     layouts.save(to: defaults)
     var restored = PadLayouts.load(from: defaults, defaultName: "Default")
     #expect(restored.current == original)

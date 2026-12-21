@@ -145,8 +145,8 @@ struct FocusNavigationTests {
     @MainActor
     func serverFocusNavigationLifecycle() {
         let suite = "fun.yunle.pad.focusnav.test.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = makeInMemoryTestDefaults(suite: suite)
+        defer { cleanupTestDefaults(defaults, suite: suite) }
 
         let provider = FakeFocusNavigationProvider()
         let server = PadLANServer(

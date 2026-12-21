@@ -7,13 +7,18 @@ public enum PadFrameError: Error, Equatable, Sendable {
 
 /// Encodes and decodes 4-byte big-endian length-prefixed JSON frames.
 public enum PadFrameCodec {
-    public static func encode(_ command: PadCommand) throws -> Data {
+    public static func encodePayload(_ command: PadCommand) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         let payload = try encoder.encode(command)
         guard payload.count <= PadServiceConstants.maxFrameSize else {
             throw PadFrameError.frameTooLarge(size: payload.count, limit: PadServiceConstants.maxFrameSize)
         }
+        return payload
+    }
+
+    public static func encode(_ command: PadCommand) throws -> Data {
+        let payload = try encodePayload(command)
         var length = UInt32(payload.count).bigEndian
         var frame = Data(capacity: 4 + payload.count)
         withUnsafeBytes(of: &length) { frame.append(contentsOf: $0) }
@@ -39,34 +44,43 @@ public struct PadFrameBuffer: Sendable {
         self.maxFrameSize = maxFrameSize
     }
 
-    /// Appends incoming stream bytes and returns every complete decoded command.
-    public mutating func append(_ chunk: Data) throws -> [PadCommand] {
+    /// Appends raw incoming bytes for incremental framing via `nextRawPayload(maxLength:)`.
+    public mutating func appendBytes(_ chunk: Data) {
         storage.append(chunk)
-        var commands: [PadCommand] = []
+    }
 
-        while storage.count >= 4 {
-            let lengthBytes = storage.prefix(4)
-            let length = lengthBytes.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-            let frameLength = Int(length)
+    /// Returns the next complete length-prefixed raw payload without decoding JSON.
+    public mutating func nextRawPayload(maxLength: Int? = nil) throws -> Data? {
+        let limit = maxLength ?? maxFrameSize
+        guard storage.count >= 4 else { return nil }
+        let lengthBytes = storage.prefix(4)
+        let length = lengthBytes.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        let frameLength = Int(length)
 
-            guard frameLength <= maxFrameSize else {
-                storage.removeAll(keepingCapacity: false)
-                throw PadFrameError.frameTooLarge(size: frameLength, limit: maxFrameSize)
-            }
-
-            let totalNeeded = 4 + frameLength
-            guard storage.count >= totalNeeded else {
-                break
-            }
-
-            let start = storage.index(storage.startIndex, offsetBy: 4)
-            let end = storage.index(start, offsetBy: frameLength)
-            let payload = Data(storage[start..<end])
-            storage.removeSubrange(storage.startIndex..<end)
-
-            commands.append(try PadFrameCodec.decodePayload(payload))
+        guard frameLength <= limit else {
+            storage.removeAll(keepingCapacity: false)
+            throw PadFrameError.frameTooLarge(size: frameLength, limit: limit)
         }
 
+        let totalNeeded = 4 + frameLength
+        guard storage.count >= totalNeeded else {
+            return nil
+        }
+
+        let start = storage.index(storage.startIndex, offsetBy: 4)
+        let end = storage.index(start, offsetBy: frameLength)
+        let payload = Data(storage[start..<end])
+        storage.removeSubrange(storage.startIndex..<end)
+        return payload
+    }
+
+    /// Appends incoming stream bytes and returns every complete decoded command.
+    public mutating func append(_ chunk: Data) throws -> [PadCommand] {
+        appendBytes(chunk)
+        var commands: [PadCommand] = []
+        while let payload = try nextRawPayload() {
+            commands.append(try PadFrameCodec.decodePayload(payload))
+        }
         return commands
     }
 }

@@ -15,15 +15,16 @@ let package = Package(
             name: "PadProtocol"
         ),
         .target(name: "PadReminderTransport", dependencies: ["PadProtocol"]),
+        .target(name: "PadControlTransport", dependencies: ["PadProtocol"]),
         .target(name: "PadMotionTransport", dependencies: ["PadProtocol"]),
         .target(name: "PadLiveViewTransport", dependencies: ["PadProtocol"]),
         .target(
             name: "PadHostCore",
-            dependencies: ["PadProtocol", "PadMotionTransport", "PadLiveViewTransport", "PadReminderTransport"]
+            dependencies: ["PadProtocol", "PadControlTransport", "PadMotionTransport", "PadLiveViewTransport", "PadReminderTransport"]
         ),
         .target(
             name: "PadClientCore",
-            dependencies: ["PadProtocol", "PadMotionTransport", "PadLiveViewTransport", "PadReminderTransport"]
+            dependencies: ["PadProtocol", "PadControlTransport", "PadMotionTransport", "PadLiveViewTransport", "PadReminderTransport"]
         ),
         .testTarget(
             name: "PadProtocolTests",
@@ -31,11 +32,11 @@ let package = Package(
         ),
         .testTarget(
             name: "PadHostCoreTests",
-            dependencies: ["PadProtocol", "PadHostCore", "PadClientCore", "PadMotionTransport", "PadLiveViewTransport", "PadReminderTransport"]
+            dependencies: ["PadProtocol", "PadHostCore", "PadClientCore", "PadControlTransport", "PadMotionTransport", "PadLiveViewTransport", "PadReminderTransport"]
         ),
         .testTarget(
             name: "PadClientCoreTests",
-            dependencies: ["PadProtocol", "PadClientCore", "PadLiveViewTransport"]
+            dependencies: ["PadProtocol", "PadClientCore", "PadControlTransport", "PadLiveViewTransport"]
         ),
     ]
 )

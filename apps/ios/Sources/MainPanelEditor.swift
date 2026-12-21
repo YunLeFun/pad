@@ -1,4 +1,5 @@
 import PadClientCore
+import PadProtocol
 import SwiftUI
 
 /// Edit only local preferences. No command handlers are mounted on these keys.

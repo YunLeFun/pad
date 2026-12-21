@@ -27,6 +27,17 @@ public enum PadQueueShortcut: String, CaseIterable, Sendable {
 }
 
 public extension PadQueueShortcut {
+    var displayName: String {
+        switch self {
+        case .enter: "回车"
+        case .shiftEnter: "Shift + 回车"
+        case .commandEnter: "Command + 回车"
+        case .optionEnter: "Option + 回车"
+        case .commandShiftEnter: "Command + Shift + 回车"
+        case .tab: "Tab"
+        }
+    }
+
     /// Always keep plain Return reachable when the primary action is customized.
     func alternatives(pinned: Self) -> [Self] {
         ([Self.enter] + pinned.longPressChoices).filter { $0 != self }

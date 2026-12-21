@@ -77,5 +77,7 @@ apps/ios/ (YunPad, fun.yunle.pad)
 
 ## 8. 安全边界（V1 → V2）
 
-- V1 聚焦个人局域网 / AWDL 极速联调与自用；
-- V2 对外发布前将增加基于 **6 位 PIN / 二维码** 的 TLS-PSK / 配对令牌校验，防止同局域网其他设备未授权注入键鼠事件。
+- 新版客户端与 Mac 宿主通过可选的 **Ed25519 长期身份公钥 + 临时 X25519 密钥协商 + `ChaCha20-Poly1305` 双向帧加密** 保护控制通道：
+  - 客户端在 `.hello` 中附带 `identityPublicKey` 与 `ephemeralPublicKey`；Mac 返回 `.challengeRequired`（含服务端临时公钥与 32 字节随机挑战）后，双方立即切换为严格递增 nonce 的 AEAD 密文帧；
+  - 客户端在密文信道上发送对转录摘要的 `.authProof` 签名，Mac 验签通过并在人工确认后将公钥固定到 `trustedDevices`；后续重连拒绝公钥不匹配及向明文 `.hello` 的降级攻击；
+  - 未携带密钥且尚未绑定公钥的旧版 v2 客户端仍保持兼容，确保平滑过渡。

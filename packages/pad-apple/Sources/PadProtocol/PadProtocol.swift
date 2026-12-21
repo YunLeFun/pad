@@ -124,6 +124,7 @@ public enum PadHandshakeStatus: String, Codable, Equatable, Sendable {
     case pendingApproval
     case rejected
     case protocolMismatch
+    case challengeRequired
 }
 
 /// Deterministic human-verifiable pairing code derived from a device identifier.
@@ -148,7 +149,8 @@ public enum PadDialogAction: String, Codable, Sendable {
 
 /// Wire command exchanged between the iOS controller and macOS host.
 public enum PadCommand: Codable, Equatable, Sendable {
-    case hello(clientID: String, clientName: String, protocolVersion: Int, motionV1: Bool? = nil)
+    case hello(clientID: String, clientName: String, protocolVersion: Int, motionV1: Bool? = nil, identityPublicKey: Data? = nil, ephemeralPublicKey: Data? = nil)
+    case authProof(signature: Data)
     case microphoneStart(id: UUID, publicKey: Data)
     case microphoneReady(id: UUID, publicKey: Data)
     case microphoneAudio(id: UUID, packet: Data)
@@ -156,7 +158,7 @@ public enum PadCommand: Codable, Equatable, Sendable {
     case motionOffer(port: UInt16, key: Data)
     case motionStart(epoch: UInt64)
     case motionSync(PadMotionSnapshot)
-    case helloAck(accepted: Bool, status: PadHandshakeStatus, hostName: String, protocolVersion: Int, reason: String?)
+    case helloAck(accepted: Bool, status: PadHandshakeStatus, hostName: String, protocolVersion: Int, reason: String?, ephemeralPublicKey: Data? = nil, challenge: Data? = nil)
     case ping(id: UUID)
     case pong(id: UUID)
     case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, bracketKeys: Bool? = nil, composerFocus: Bool? = nil, voiceInputActive: Bool? = nil, appSwitcher: Bool? = nil, codexThreads: Bool? = nil, phoneMicrophone: Bool? = nil, codexSelection: Bool? = nil, focusNavigation: Bool? = nil, filePaste: Bool? = nil, codexArchive: Bool? = nil, smartAction: Bool? = nil, dialogPrompts: Bool? = nil, bluetoothReminders: Bool? = nil)
@@ -228,11 +230,13 @@ public enum PadCommand: Codable, Equatable, Sendable {
             return "iPhone 麦克风"
         case .motionOffer, .motionStart, .motionSync:
             return "运动通道同步"
-        case let .hello(clientID, clientName, version, _):
+        case let .hello(clientID, clientName, version, _, _, _):
             return "hello(\(clientName) [\(PadDeviceIdentity.shortCode(for: clientID))], v\(version))"
+        case .authProof:
+            return "authProof"
         case .ping: return "ping"
         case .pong: return "pong"
-        case let .helloAck(accepted, status, hostName, version, _):
+        case let .helloAck(accepted, status, hostName, version, _, _, _):
             return "helloAck(\(hostName), \(status.rawValue), accepted=\(accepted), v\(version))"
         case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
             return "hostState(\(hostName): \(appName))"
