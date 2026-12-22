@@ -2247,3 +2247,44 @@ func standaloneWakeDoesNotReconnect() async throws {
     #expect(client.activeSessionID != nil)
     client.disconnect()
 }
+
+@Test @MainActor func codexNavigationFetchesPreviousTailWithoutOpeningPicker() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { cleanupTestDefaults(defaults, suite: suite) }
+    let transport = FakeClientTransport()
+    let client = PadLANClient(clientName: "Phone", defaults: defaults, transportFactory: { _ in transport },
+                              browserFactory: { FakeDiscoveryBrowser() })
+    client.connect(to: makeHost("Mac"))
+    try transport.emitIncoming(.helloAck(accepted: true, status: .authorized, hostName: "Mac",
+                                          protocolVersion: PadServiceConstants.protocolVersion, reason: nil))
+    try transport.emitIncoming(.hostState(hostName: "Mac", appName: "Codex", bundleIdentifier: "com.openai.codex",
+                                          codexThreads: true, codexSelection: true))
+    try await requireEventually { client.supportsCodexSelection }
+    let browser = client.codexBrowser
+    let a = UUID(), b = UUID()
+    func row(_ project: UUID, _ time: Double) -> PadCodexThread {
+        PadCodexThread(id: UUID(), projectID: project, project: "P", title: "\(time)",
+                       updatedAt: Date(timeIntervalSince1970: time))
+    }
+    func requests(_ project: UUID?) -> [UUID] {
+        transport.sentCommands.compactMap {
+            guard case let .codexList(token, _, scope) = $0, scope == project else { return nil }
+            return token
+        }
+    }
+    let a1 = row(a, 50), b1 = row(b, 40), b2 = row(b, 30), a2 = row(a, 10)
+    let token = try #require(browser.beginSelection())
+    try transport.emitIncoming(.codexSelection(request: token, thread: b1))
+    try await requireEventually { !requests(nil).isEmpty && !requests(b).isEmpty }
+    let list = try #require(requests(nil).first)
+    let current = try #require(requests(b).first)
+    try transport.emitIncoming(.codexPage(request: list, threads: [a1, b1, b2], hasMore: true, error: nil))
+    try transport.emitIncoming(.codexPage(request: current, threads: [b1, b2], hasMore: false, error: nil))
+    try await requireEventually { !requests(a).isEmpty }
+    let previous = try #require(requests(a).first)
+    try transport.emitIncoming(.codexPage(request: previous, threads: [a1, a2], hasMore: false, error: nil))
+    try await requireEventually { browser.neighbor(.up) == a2 }
+    #expect(browser.neighbor(.down) == b2)
+    #expect(requests(nil).count == 1)
+    client.disconnect()
+}

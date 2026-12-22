@@ -630,7 +630,7 @@ struct CodexChatSwitcher: View {
                         ToolbarItem(placement: .topBarLeading) {
                             Button("刷新会话列表", systemImage: "arrow.clockwise") {
                                 client.requestCodexThreads(session: session)
-                            }.disabled(busy)
+                            }.disabled(busy || browser.loadingProject)
                         }
                         ToolbarItem(placement: .confirmationAction) {
                             Button("完成") { dismiss() }

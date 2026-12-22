@@ -10,6 +10,7 @@ public final class PadCodexBrowser {
     public var position: PadCodexThread? { current ?? recent.first }
     public private(set) var loadingProject = false
     private var snapshots: [UUID: [PadCodexThread]] = [:]
+    private var receivedList = false
     private var projectRequest: UUID?
     private var projectID: UUID?
     private var projectRows: [PadCodexThread] = []
@@ -81,7 +82,52 @@ public final class PadCodexBrowser {
         let rows = projectThreads
         guard let index = rows.firstIndex(where: { $0.id == position.id }) else { return nil }
         let destination = index + direction.rawValue
-        return rows.indices.contains(destination) ? rows[destination] : nil
+        if rows.indices.contains(destination) { return rows[destination] }
+
+        guard let project = adjacentProject(direction) else { return nil }
+        if direction == .down { return project.threads.first }
+        // A global page may contain only the newest rows of the preceding project.
+        guard !hasMore || snapshots[project.id] != nil else { return nil }
+        return project.threads.last
+    }
+
+    private func adjacentProject(_ direction: Direction) -> PadCodexProject? {
+        guard let position else { return nil }
+        // Scoped snapshots can be older than the global cursor. Don't skip unseen projects.
+        let rows = hasMore ? threads : displayedThreads
+        let projects = PadCodexProject.groups(rows, matching: "")
+        guard let index = projects.firstIndex(where: { $0.id == position.projectID }) else { return nil }
+        let adjacent = index + direction.rawValue
+        guard projects.indices.contains(adjacent) else { return nil }
+        let project = projects[adjacent]
+        if let snapshot = snapshots[project.id] {
+            return PadCodexProject(id: project.id, name: project.name, threads: snapshot)
+        }
+        return project
+    }
+
+    var needsNavigationPage: Bool {
+        guard let position, request == nil, error == nil else { return false }
+        if !receivedList { return true }
+        guard hasMore, !loadingProject else { return false }
+        let rows = projectThreads
+        if rows.first?.id == position.id && !threads.contains(where: { $0.projectID == position.projectID }) {
+            return true
+        }
+        return rows.last?.id == position.id && adjacentProject(.down) == nil
+    }
+
+    var previousProjectToLoad: UUID? {
+        guard hasMore, request == nil, !loadingProject, error == nil,
+              let position, projectThreads.first?.id == position.id,
+              let previous = adjacentProject(.up), snapshots[previous.id] == nil,
+              failedProject != previous.id else { return nil }
+        return previous.id
+    }
+
+    func beginPreviousProject() -> PadCommand? {
+        guard let project = previousProjectToLoad else { return nil }
+        return startProject(project)
     }
 
     public enum Direction: Int { case up = -1, down = 1 }
@@ -93,6 +139,10 @@ public final class PadCodexBrowser {
             guard failedProject != project, snapshots[project]?.contains(where: { $0.id == anchor.id }) != true else { return nil }
         }
         failedProject = nil
+        return startProject(project)
+    }
+
+    private func startProject(_ project: UUID) -> PadCommand {
         projectID = project
         projectRows = []
         loadingProject = true
@@ -118,7 +168,9 @@ public final class PadCodexBrowser {
         guard error == nil else { endProject(error); return nil }
         var seen = Set(projectRows.map(\.id))
         projectRows.append(contentsOf: page.filter { $0.projectID == project && seen.insert($0.id).inserted })
-        if more && position?.projectID == project { return projectPage(project, more: true) }
+        if more && (position?.projectID == project || adjacentProject(.up)?.id == project) {
+            return projectPage(project, more: true)
+        }
         if !more {
             snapshots[project] = projectRows.sorted(by: PadCodexProject.precedes)
             if let position, position.projectID == project, !seen.contains(position.id) {
@@ -160,6 +212,12 @@ public final class PadCodexBrowser {
     func receive(_ id: UUID, threads page: [PadCodexThread], more: Bool, error: String?) {
         guard id == request, loading else { return }
         if error == nil {
+            if receivedList && !appending {
+                // The current project has its own refresh request. Other snapshots
+                // must not mask new timestamps or resurrect removed projects.
+                snapshots = snapshots.filter { $0.key == position?.projectID }
+            }
+            receivedList = true
             var combined = appending ? threads : []
             var seen = Set(combined.map(\.id))
             combined.append(contentsOf: page.filter { seen.insert($0.id).inserted })
@@ -229,6 +287,7 @@ public final class PadCodexBrowser {
         threads = []
         recent = []
         hasMore = false
+        receivedList = false
         lastArchiveRequest = nil
         lastOpenRequest = nil
     }

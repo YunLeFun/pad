@@ -1139,6 +1139,7 @@ public final class PadLANClient {
             } else {
                 codexBrowser.receive(id, threads: threads, more: more, error: message)
             }
+            loadNavigationPage(session: sessionID)
         case let .codexArchived(id, message):
             codexBrowser.archived(id, error: message)
         case let .codexOpened(id, message):

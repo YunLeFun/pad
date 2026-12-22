@@ -139,16 +139,33 @@ extension PadLANClient {
     }
 
     func loadCurrentProject(session: UUID, refresh: Bool = false) {
-        guard supportsCodexSelection, isConnected, activeSessionID == session,
-              hostFrontmostBundleID == PadAppProfile.codexBundleID,
+        guard isConnected, activeSessionID == session, hostFrontmostBundleID == PadAppProfile.codexBundleID,
               pendingApprovalRequest == nil else { return }
-        sendProjectPage(codexBrowser.beginProject(refresh: refresh), session: session)
+        if supportsCodexSelection {
+            sendProjectPage(codexBrowser.beginProject(refresh: refresh), session: session)
+        }
+        if !refresh { loadNavigationPage(session: session) }
+    }
+
+    func loadNavigationPage(session: UUID) {
+        guard session == activeSessionID, isConnected, supportsCodexThreads,
+              hostFrontmostBundleID == PadAppProfile.codexBundleID, pendingApprovalRequest == nil else { return }
+        // Older hosts only support global pages, so read through the previous project's tail.
+        if codexBrowser.needsNavigationPage || (!supportsCodexSelection && codexBrowser.previousProjectToLoad != nil) {
+            sendCodexList(session: session, more: codexBrowser.hasMore, refreshProject: false)
+        } else if supportsCodexSelection {
+            sendProjectPage(codexBrowser.beginPreviousProject(), session: session)
+        }
     }
 
     public func requestCodexThreads(session: UUID, more: Bool = false) {
+        sendCodexList(session: session, more: more, refreshProject: !more)
+    }
+
+    private func sendCodexList(session: UUID, more: Bool, refreshProject: Bool) {
         guard session == activeSessionID, supportsCodexThreads, isConnected,
               pendingApprovalRequest == nil, let id = codexBrowser.begin(more: more) else { return }
-        if !more { loadCurrentProject(session: session, refresh: true) }
+        if refreshProject { loadCurrentProject(session: session, refresh: true) }
         if !sendRaw(.codexList(request: id, more: more), sessionID: session) {
             codexBrowser.finish("无法加载会话，请检查连接。")
         }

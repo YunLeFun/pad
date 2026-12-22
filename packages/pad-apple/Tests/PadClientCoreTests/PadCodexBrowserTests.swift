@@ -69,7 +69,7 @@ import PadProtocol
     #expect(browser.current == nil && browser.previous == nil)
 }
 
-@Test @MainActor func projectStepsIgnoreOtherFoldersAndKeepTheSameOrderAcrossOpens() throws {
+@Test @MainActor func projectStepsCrossFoldersOnlyAtBoundaries() throws {
     let browser = PadCodexBrowser()
     let project = UUID()
     func row(_ title: String, _ time: Double, folder: UUID) -> PadCodexThread {
@@ -104,12 +104,17 @@ import PadProtocol
         let groups = PadCodexProject.groups(browser.displayedThreads, matching: "", currentID: target.id)
         #expect(groups.first?.threads == [a,b,c])
         if target == a { #expect(browser.neighbor(.up) == nil) }
-        if target == c { #expect(browser.neighbor(.down) == nil) }
+        if target == c { #expect(browser.neighbor(.down) == other) }
     }
     #expect(browser.previous == c)
     let failed = try #require(browser.begin(target: a))
     browser.opened(failed, error: "failed")
     #expect(browser.position == b)
+    let cross = try #require(browser.begin(target: other))
+    browser.opened(cross, error: nil)
+    #expect(browser.neighbor(.up) == c)
+    #expect(browser.neighbor(.down) == nil)
+    #expect(browser.needsNavigationPage)
     browser.reset()
     #expect(browser.projectThreads.isEmpty)
 }
@@ -136,4 +141,76 @@ import PadProtocol
     #expect(browser.position == nil)
     #expect(browser.displayedThreads.isEmpty)
     #expect(!browser.beginArchive(UUID(), thread: row.id))
+}
+
+@Test @MainActor func codexNavigationLoadsProjectsWithoutOpeningPicker() throws {
+    let browser = PadCodexBrowser()
+    let first = PadCodexThread(id: UUID(), projectID: UUID(), project: "A", title: "One", updatedAt: .now)
+    let second = PadCodexThread(id: UUID(), projectID: UUID(), project: "B", title: "Two", updatedAt: .distantPast)
+    let sample = try #require(browser.beginSelection())
+    browser.selected(sample, thread: first)
+    #expect(browser.needsNavigationPage)
+    let list = try #require(browser.begin())
+    #expect(!browser.needsNavigationPage)
+    browser.receive(list, threads: [first], more: true, error: nil)
+    #expect(browser.needsNavigationPage)
+    let next = try #require(browser.begin(more: true))
+    browser.receive(next, threads: [second], more: false, error: nil)
+    #expect(!browser.needsNavigationPage)
+    #expect(browser.neighbor(.down) == second)
+}
+
+@Test @MainActor func reverseNavigationReadsPreviousProjectThroughItsLastPage() throws {
+    let browser = PadCodexBrowser()
+    let a = UUID(), b = UUID()
+    func row(_ project: UUID, _ time: Double) -> PadCodexThread {
+        PadCodexThread(id: UUID(), projectID: project, project: "Same name", title: "\(time)",
+                       updatedAt: Date(timeIntervalSince1970: time))
+    }
+    let a1 = row(a, 50), b1 = row(b, 40), b2 = row(b, 30), a2 = row(a, 10)
+    let list = try #require(browser.begin())
+    browser.receive(list, threads: [a1, b1, b2], more: true, error: nil)
+    let sample = try #require(browser.beginSelection())
+    browser.selected(sample, thread: b1)
+    guard case let .codexList(current, false, _) = browser.beginProject() else {
+        Issue.record("Expected current project"); return
+    }
+    _ = browser.receiveProject(current, page: [b1, b2], more: false, error: nil)
+    #expect(browser.neighbor(.up) == nil)
+    #expect(browser.neighbor(.down) == b2)
+    #expect(!browser.needsNavigationPage)
+    guard case let .codexList(first, false, project) = browser.beginPreviousProject(),
+          case let .codexList(next, true, _) = browser.receiveProject(first, page: [a1], more: true, error: nil) else {
+        Issue.record("Expected both pages of previous project"); return
+    }
+    #expect(project == a)
+    _ = browser.receiveProject(next, page: [a2], more: false, error: nil)
+    #expect(browser.neighbor(.up) == a2)
+    let open = try #require(browser.begin(target: a2))
+    browser.opened(open, error: nil)
+    #expect(browser.neighbor(.down) == b1)
+    let refresh = try #require(browser.begin())
+    let newest = row(b, 100)
+    browser.receive(refresh, threads: [newest, a1, b1, b2, a2], more: false, error: nil)
+    #expect(browser.displayedThreads.contains(newest))
+    #expect(browser.neighbor(.down) == nil)
+}
+
+@Test @MainActor func navigationWaitsForGlobalCursorToReachOlderSelection() throws {
+    let browser = PadCodexBrowser()
+    func row(_ time: Double) -> PadCodexThread {
+        PadCodexThread(id: UUID(), projectID: UUID(), project: "P", title: "T",
+                       updatedAt: Date(timeIntervalSince1970: time))
+    }
+    let newer = row(50), middle = row(40), current = row(30), older = row(20)
+    let sample = try #require(browser.beginSelection())
+    browser.selected(sample, thread: current)
+    let first = try #require(browser.begin())
+    browser.receive(first, threads: [newer], more: true, error: nil)
+    #expect(browser.neighbor(.up) == nil)
+    #expect(browser.needsNavigationPage)
+    let next = try #require(browser.begin(more: true))
+    browser.receive(next, threads: [middle, current, older], more: false, error: nil)
+    #expect(browser.neighbor(.up) == middle)
+    #expect(browser.neighbor(.down) == older)
 }
