@@ -16,3 +16,8 @@ DerivedData/
 
 # Local signing secrets
 **/Config/Local.xcconfig
+
+# Node / VitePress
+node_modules/
+apps/site/.vitepress/dist/
+apps/site/.vitepress/cache/

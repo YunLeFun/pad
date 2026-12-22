@@ -1,0 +1,335 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  font-family: var(--yun-font);
+  color: var(--yun-ink);
+}
+
+body {
+  min-height: 100svh;
+  background: var(--yun-bg);
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+  overflow-x: clip;
+}
+
+/* Harmonized VitePress documentation shell */
+.VPNav {
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border-bottom: 1px solid #ffffffa8;
+}
+
+.VPNavBarTitle .logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: linear-gradient(145deg, #249fff, #034dff);
+  box-shadow: inset 0 1px 2px #fff9, 0 4px 12px #0876fa2e;
+  padding: 2px;
+}
+
+.VPNavBarTitle .title {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.VPSidebar {
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  border-right: 1px solid #dbe7f7;
+}
+
+.VPDoc .container .content-container {
+  max-width: 880px;
+}
+
+.VPNavBar .content-body {
+  background: transparent;
+}
+
+.VPNavBar.has-sidebar .divider-line {
+  background-color: #dbe7f7;
+}
+
+.vp-doc h1 {
+  letter-spacing: -0.03em;
+  font-weight: 800;
+}
+
+.vp-doc h2 {
+  border-top-color: #d7e4f5;
+  letter-spacing: -0.02em;
+}
+
+.vp-doc a {
+  text-underline-offset: 3px;
+}
+
+.vp-doc code:not(pre code) {
+  background: #e4f0ff;
+  color: #0b419b;
+}
+
+.vp-doc table {
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid #d5e3f5;
+  background: #ffffffd6;
+}
+
+.vp-doc tr:nth-child(2n) {
+  background: #f3f8ff;
+}
+
+/* Global dialog scroll lock */
+html:has(dialog[open]) {
+  overflow: hidden;
+}
+
+/* Shared demo buttons & inputs inside dialogs and DocDemoCard */
+.yun-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  border-radius: 22px;
+  padding: 7px 14px;
+  background: #fff;
+  color: #134b9e;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  border: 0;
+  cursor: pointer;
+  box-shadow: 0 2px 6px #16447814, inset 0 0 0 1px #2755921c;
+  transition: transform 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
+}
+
+.yun-btn:hover {
+  background: #ecf6ff;
+  color: var(--yun-blue);
+}
+
+.yun-btn:active {
+  transform: scale(0.96);
+}
+
+.yun-btn:disabled {
+  opacity: 0.52;
+  cursor: default;
+  transform: none;
+}
+
+.yun-btn:focus-visible {
+  outline: 3px solid var(--yun-blue);
+  outline-offset: 2px;
+}
+
+.yun-btn-primary,
+.yun-btn[aria-pressed='true'] {
+  background: linear-gradient(var(--yun-blue-bright), var(--yun-blue));
+  color: #fff;
+  box-shadow: inset 0 1px 2px #ffffff7a, 0 5px 12px #0053dc26;
+}
+
+.yun-btn-primary:hover,
+.yun-btn[aria-pressed='true']:hover {
+  color: #fff;
+  background: linear-gradient(var(--yun-blue-bright), var(--yun-blue));
+  filter: brightness(0.95);
+}
+
+.yun-btn-sm {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.yun-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 26%;
+  background: linear-gradient(145deg, #21aaff, #0041ed);
+  box-shadow: var(--yun-edge);
+  flex-shrink: 0;
+}
+
+.yun-digits {
+  font: 700 18px var(--yun-mono);
+  color: var(--yun-blue);
+  letter-spacing: 0.04em;
+}
+
+.yun-cursor {
+  position: absolute;
+  width: 20px;
+  height: 25px;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 2px #14325950);
+  z-index: 4;
+}
+
+.yun-sheet {
+  width: 78%;
+  background: #fffffff2;
+  border: 1px solid #fff;
+  box-shadow: 0 9px 22px #17367530;
+  border-radius: 13px;
+  padding: 12px;
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  color: var(--yun-ink);
+}
+
+.yun-landscape {
+  position: relative;
+  overflow: hidden;
+  width: 82%;
+  height: 80%;
+  border-radius: 9px;
+  color: #163570;
+  text-align: center;
+  background: radial-gradient(ellipse at 90% 110%, #134aad 0 39%, transparent 40%),
+    radial-gradient(ellipse at 6% 116%, #226ec6 0 43%, transparent 44%),
+    radial-gradient(circle at 62% 46%, #fffbd6 0 10%, transparent 11%),
+    linear-gradient(#68cfff, #ffdeb9 59%, #8ad2fb 60%, #4275eb);
+  box-shadow: 0 4px 10px #07275e44;
+}
+
+.yun-landscape b {
+  display: block;
+  margin-top: 7px;
+  font-size: 12px;
+}
+
+.yun-streaming .yun-landscape::before,
+.yun-mirror .yun-landscape::before {
+  content: '';
+  position: absolute;
+  top: 32%;
+  left: 10%;
+  width: 18%;
+  height: 6%;
+  background: #fff;
+  border-radius: 100%;
+  box-shadow: 6px -3px 0 #fff;
+  animation: yun-drift 6s ease-in-out infinite alternate;
+}
+
+.yun-mirror.is-frozen .yun-landscape::before {
+  animation-play-state: paused;
+}
+
+@keyframes yun-drift {
+  to {
+    left: 68%;
+  }
+}
+
+@keyframes yun-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(9px) scale(0.976);
+  }
+}
+
+@keyframes yun-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes yun-travel {
+  to {
+    stroke-dashoffset: -252;
+  }
+}
+
+@keyframes yun-packet {
+  to {
+    left: calc(100% - 12px);
+  }
+}
+
+@keyframes yun-ripple {
+  50% {
+    outline: 8px solid #ffffff68;
+  }
+}
+
+@keyframes yun-voice {
+  to {
+    transform: scaleY(0.22);
+  }
+}
+
+@keyframes yun-send {
+  to {
+    transform: translate(26px, -44px) scale(0.5);
+    opacity: 0;
+  }
+}
+
+/* Shared stage directional cross-fade */
+.yun-slide-next-enter-active,
+.yun-slide-next-leave-active,
+.yun-slide-prev-enter-active,
+.yun-slide-prev-leave-active {
+  transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1), transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.yun-slide-next-enter-from {
+  opacity: 0;
+  transform: translateX(12px);
+}
+
+.yun-slide-next-leave-to {
+  opacity: 0;
+  transform: translateX(-12px);
+}
+
+.yun-slide-prev-enter-from {
+  opacity: 0;
+  transform: translateX(-12px);
+}
+
+.yun-slide-prev-leave-to {
+  opacity: 0;
+  transform: translateX(12px);
+}
+
+.yun-fade-enter-active,
+.yun-fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.yun-fade-enter-from,
+.yun-fade-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .VPNav,
+  .VPSidebar {
+    background: #fff;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}

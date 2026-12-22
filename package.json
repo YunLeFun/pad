@@ -16,6 +16,10 @@
     "generate": "pnpm mac:generate && pnpm ios:generate",
     "release:mac": "bash scripts/release-mac.sh",
     "export:ios": "bash scripts/export-ios.sh",
+    "site:dev": "pnpm --filter @yunlefun/pad-site dev",
+    "site:build": "pnpm --filter @yunlefun/pad-site build",
+    "site:preview": "pnpm --filter @yunlefun/pad-site preview",
+    "site:typecheck": "pnpm --filter @yunlefun/pad-site typecheck",
     "check": "pnpm apple:test && pnpm generate && pnpm mac:build && pnpm ios:build"
   }
 }

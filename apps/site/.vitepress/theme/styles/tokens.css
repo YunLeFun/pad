@@ -1,0 +1,42 @@
+:root {
+  --yun-blue: #0053dc;
+  --yun-blue-bright: #1478f8;
+  --yun-ink: #08142a;
+  --yun-muted: #394e69;
+  --yun-subtle: #4f6480;
+  --yun-glass: linear-gradient(145deg, #ffffffc4, #f2f8ff82);
+  --yun-glass-solid: #f7fbffeb;
+  --yun-edge: inset 0 1px 1px #fff, inset 0 -1px 1px #4e89d222, 0 10px 28px #254e9514;
+  --yun-shadow-lg: 0 30px 100px #0e336a42, inset 0 1px #fff;
+  --yun-border: #ffffffd6;
+  --yun-divider: #cadbef;
+  --yun-emerald: #008762;
+  --yun-bg: radial-gradient(ellipse at 82% 24%, #c0f0ff 0%, transparent 45%),
+    radial-gradient(ellipse at 70% 80%, #c2ccff 0%, transparent 46%),
+    linear-gradient(142deg, #f6fbff 15%, #dfefff 52%, #f8faff 90%);
+  --yun-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --yun-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Harmonize VitePress default theme tokens with YunPad liquid-glass aesthetic */
+  --vp-font-family-base: var(--yun-font);
+  --vp-font-family-mono: var(--yun-mono);
+  --vp-c-brand-1: #0053dc;
+  --vp-c-brand-2: #1269f3;
+  --vp-c-brand-3: #0043b8;
+  --vp-c-brand-soft: #e2efff;
+  --vp-c-bg: #f6faff;
+  --vp-c-bg-alt: #edf4ff;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #e9f2fe;
+  --vp-c-text-1: #08142a;
+  --vp-c-text-2: #344761;
+  --vp-c-text-3: #566b87;
+  --vp-c-divider: #d4e2f4;
+  --vp-c-gutter: #dbe7f7;
+  --vp-nav-bg-color: rgba(246, 250, 255, 0.78);
+  --vp-sidebar-bg-color: rgba(241, 247, 255, 0.72);
+  --vp-layout-max-width: 1560px;
+  --vp-custom-block-tip-bg: #e8f3ff;
+  --vp-custom-block-tip-border: #9bc4fa;
+  --vp-custom-block-info-bg: #eef5ff;
+}
