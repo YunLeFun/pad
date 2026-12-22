@@ -636,7 +636,7 @@ extension PadLANServer {
             composerFocus: true,
             voiceInputActive: voiceInputActive,
             appSwitcher: true, codexThreads: true, phoneMicrophone: true, codexSelection: true,
-            focusNavigation: true, filePaste: true, codexArchive: true, smartAction: true, dialogPrompts: true, bluetoothReminders: true
+            focusNavigation: true, filePaste: true, codexArchive: true, smartAction: true, dialogPrompts: true, bluetoothReminders: true, wakeDisplay: true, sleepControl: true
         )
         send(command, to: session)
     }

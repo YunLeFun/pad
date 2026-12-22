@@ -311,8 +311,8 @@ extension ContentView {
                         pendingTool = (tool, session)
                         showMore = false
                     }) { button in
-            showMore = false
             perform(button)
+            showMore = false
         } volume: {
             volumeSection
         } gestures: {

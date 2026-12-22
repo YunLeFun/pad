@@ -227,6 +227,8 @@ public final class PadLANClient {
 
     public internal(set) var voiceInputActive = false
     public internal(set) var supportsComposerFocus = false
+    public private(set) var supportsSleepControl = false
+    public private(set) var supportsWakeDisplay = false
     public internal(set) var supportsBluetoothReminders = false
     @ObservationIgnored public var onReminderOffer: (@MainActor (UUID, UUID, Data) -> Void)?
     @ObservationIgnored public var onReminderStop: (@MainActor (UUID) -> Void)?
@@ -429,6 +431,7 @@ public final class PadLANClient {
     }
 
     deinit {
+        wakeTask?.cancel()
         probeTimeout?.cancel()
         reconnectTask?.cancel()
         browserRetryTask?.cancel()
@@ -500,6 +503,7 @@ public final class PadLANClient {
 
     /// Recreate the browser and transport with the selected interface policy.
     public func reloadNetworkPreference() {
+        cancelWake()
         stopBrowsing()
         terminateConnection(reason: .switchingHost, expectedSessionID: activeSessionID)
         startBrowsing()
@@ -559,13 +563,72 @@ public final class PadLANClient {
         }
     }
 
+    public private(set) var wakeAttempt: Int?
+    public private(set) var wakeError: String?
+    @ObservationIgnored private var wakeTask: Task<Void, Never>?
+    @ObservationIgnored private var wakeDisplaySession: UUID?
+    @ObservationIgnored var networkWake: @MainActor (String) async throws -> Void = requestNetworkWake
+
+    public var canWakeMac: Bool {
+        guard wakeAttempt == nil, pendingApprovalRequest == nil else { return false }
+        switch connectionState {
+        case .connected: return supportsWakeDisplay
+        case .connecting(let name): return name == lastConnectedHostName
+        case .disconnected, .failed: return lastConnectedHostName != nil
+        case .awaitingApproval: return false
+        }
+    }
+
+    public func wakeMac() {
+        guard canWakeMac else { return }
+        if isConnected {
+            send(.wakeDisplay)
+            return
+        }
+        guard let name = lastConnectedHostName else { return }
+        wakeError = nil
+        pendingLiveResume = nil
+        wakeAttempt = 1
+        startBrowsing()
+        wakeTask = Task { @MainActor [weak self, networkWake] in
+            for attempt in 1...3 {
+                guard !Task.isCancelled else { return }
+                self?.startWakeAttempt(name, attempt: attempt)
+                do { try await networkWake(name) } catch { break }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.disconnect()
+            self.wakeError = "未能连接到 \(name)。请检查同一局域网和 Mac 的「唤醒以供网络访问」设置。"
+        }
+    }
+
+    private func startWakeAttempt(_ name: String, attempt: Int) {
+        wakeAttempt = attempt
+        let host = discoveredHosts.first { $0.name == name } ?? PadDiscoveredHost(
+            name: name, endpoint: .service(name: name, type: PadServiceConstants.bonjourTCPType,
+                                         domain: "local.", interface: nil)
+        )
+        beginConnection(to: host)
+    }
+
+    private func cancelWake() {
+        wakeTask?.cancel()
+        wakeTask = nil
+        wakeAttempt = nil
+        wakeDisplaySession = nil
+        wakeError = nil
+    }
+
     public func clearRememberedHost() {
+        if wakeAttempt != nil { disconnect() }
+        cancelWake()
         lastConnectedHostName = nil
         intendedHostName = nil
         defaults.removeObject(forKey: Self.lastHostNameKey)
     }
 
     public func connect(to host: PadDiscoveredHost) {
+        cancelWake()
         pendingLiveResume = nil
         beginConnection(to: host)
     }
@@ -630,6 +693,7 @@ public final class PadLANClient {
     }
 
     public func disconnect() {
+        cancelWake()
         terminateConnection(reason: .userInitiated, expectedSessionID: activeSessionID)
     }
 
@@ -740,6 +804,9 @@ public final class PadLANClient {
         stopPhoneMicrophone()
         voiceInputActive = false
         supportsComposerFocus = false
+        wakeDisplaySession = nil
+        supportsSleepControl = false
+        supportsWakeDisplay = false
         supportsBluetoothReminders = false
         supportsDialogPrompts = false
         dialogObserver = nil
@@ -797,6 +864,7 @@ public final class PadLANClient {
                 connectionState = .disconnected
             }
         case let .rejectedOrIncompatible(message):
+            cancelWake()
             pendingLiveResume = nil
             cancelScheduledReconnect()
             suppressAutoReconnect = true
@@ -922,12 +990,17 @@ public final class PadLANClient {
                 _ = sendRaw(.authProof(signature: signature), sessionID: sessionID)
             case .authorized where accepted:
                 pendingHandshake = nil
+                if wakeAttempt != nil {
+                    cancelWake()
+                    wakeDisplaySession = sessionID
+                }
                 rememberHost(displayHost)
                 lastAutoReconnectAttempt = nil
                 connectionIssue = nil
                 connectionState = .connected(hostName: displayHost)
             case .pendingApproval:
                 pendingHandshake = nil
+                cancelWake()
                 connectionState = .awaitingApproval(hostName: displayHost, deviceCode: deviceShortCode)
             case .rejected, .protocolMismatch, .authorized:
                 terminateConnection(
@@ -935,7 +1008,7 @@ public final class PadLANClient {
                     expectedSessionID: sessionID
                 )
             }
-        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, voiceInputActive, appSwitcher, codexThreads, phoneMicrophone, codexSelection, focusNavigation, filePaste, codexArchive, smartAction, dialogPrompts, bluetoothReminders):
+        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, voiceInputActive, appSwitcher, codexThreads, phoneMicrophone, codexSelection, focusNavigation, filePaste, codexArchive, smartAction, dialogPrompts, bluetoothReminders, wakeDisplay, sleepControl):
             supportsPhoneMicrophone = phoneMicrophone == true
             supportsFilePaste = filePaste == true
             supportsImagePaste = imagePaste == true
@@ -950,6 +1023,12 @@ public final class PadLANClient {
             supportsFocusNavigation = focusNavigation == true
             if !supportsFocusNavigation {
                 focusNavState = .inactive
+            }
+            supportsSleepControl = sleepControl == true
+            supportsWakeDisplay = wakeDisplay == true
+            if wakeDisplaySession == sessionID, isConnected {
+                wakeDisplaySession = nil
+                if supportsWakeDisplay { send(.wakeDisplay) }
             }
             supportsBluetoothReminders = bluetoothReminders == true
             supportsDialogPrompts = dialogPrompts == true
@@ -1130,7 +1209,7 @@ public final class PadLANClient {
 
     private func attemptAutoReconnectIfNeeded() {
         let targetHostName = intendedHostName ?? lastConnectedHostName
-        guard autoReconnectEnabled, !userDisconnected, !suppressAutoReconnect, canAutoReconnect,
+        guard wakeAttempt == nil, autoReconnectEnabled, !userDisconnected, !suppressAutoReconnect, canAutoReconnect,
               let targetHostName,
               let match = discoveredHosts.first(where: { $0.name == targetHostName }) else {
             cancelScheduledReconnect()

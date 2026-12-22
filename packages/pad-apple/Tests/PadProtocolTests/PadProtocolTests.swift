@@ -35,6 +35,7 @@ struct PadProtocolTests {
             .keyTap(keyCode: .tab, modifiers: [.shift], emitModifierFlagsChanged: true),
             .keyState(keyCode: .leftShift, modifiers: [.shift], isDown: true),
             .modifierTap(keyCode: .leftShift),
+            .sleepDisplay, .sleepMac, .wakeDisplay,
             .mediaKey(.volumeUp),
             .mediaKey(.volumeDown),
             .mediaKey(.mute),
@@ -189,7 +190,7 @@ struct PadProtocolTests {
     let withMedia = PadCommand.hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: nil, extendedKeys: true, mediaKeys: true)
     let mediaDecoded = try buffer.append(PadFrameCodec.encode(withMedia))
     #expect(mediaDecoded == [withMedia])
-    if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _) = try PadFrameCodec.decodePayload(legacy) {
+    if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _, _, _) = try PadFrameCodec.decodePayload(legacy) {
         #expect(mediaKeys == nil)
         #expect(imagePaste == nil)
         #expect(screenCapture == nil)
@@ -511,7 +512,7 @@ func liveViewProtocolRoundTrip() throws {
     {"hostState":{"hostName":"OldMac","appName":"Finder","bundleIdentifier":"com.apple.finder"}}
     """
     let legacyCommand = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
-    if case let .hostState(hostName, appName, bundleID, _, _, _, _, _, liveView, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _) = legacyCommand {
+    if case let .hostState(hostName, appName, bundleID, _, _, _, _, _, liveView, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _, _, _) = legacyCommand {
         #expect(hostName == "OldMac")
         #expect(appName == "Finder")
         #expect(bundleID == "com.apple.finder")
@@ -582,7 +583,7 @@ func appSwitcherProtocolRoundTrip() throws {
 
     let legacyJSON = #"{"hostState":{"hostName":"OldMac","appName":"Finder"}}"#
     let legacy = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
-    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _) = legacy {
+    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _, _, _) = legacy {
         #expect(appSwitcher == nil)
     } else {
         Issue.record("Expected legacy hostState")
@@ -647,7 +648,7 @@ func focusNavigationProtocolRoundTrip() throws {
 
     let legacyJSON = #"{"hostState":{"hostName":"OldMac","appName":"Finder"}}"#
     let legacy = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
-    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, focusNavigation, _, _, _, _, _) = legacy {
+    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, focusNavigation, _, _, _, _, _, _, _) = legacy {
         #expect(focusNavigation == nil)
     } else {
         Issue.record("Expected legacy hostState")

@@ -207,6 +207,71 @@ private func requireEventually(
 
 @Suite("PadClientCore")
 struct PadClientCoreTests {
+    @Test("Wake reconnects only the remembered service and waits for authorization and host capability")
+    @MainActor
+    func networkWakeReconnect() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("StudioMac", forKey: PadLANClient.lastHostNameKey)
+        let transports = Box<[FakeClientTransport]>([])
+        let client = PadLANClient(
+            clientName: "Test", defaults: defaults,
+            transportFactory: { host in
+                #expect(host.name == "StudioMac")
+                let transport = FakeClientTransport()
+                transports.update { $0.append(transport) }
+                return transport
+            },
+            browserFactory: { FakeDiscoveryBrowser() }
+        )
+        client.autoReconnectEnabled = false
+        client.networkWake = { name in
+            #expect(name == "StudioMac")
+            if transports.get().count > 1 { try await Task.sleep(for: .seconds(5)) }
+        }
+        client.wakeMac()
+        client.wakeMac()
+        try await requireEventually { client.wakeAttempt == 2 }
+        let transport = try #require(transports.get().last)
+        #expect(transports.get().first?.isCancelled == true)
+        try transport.emitIncoming(.helloAck(accepted: true, status: .authorized, hostName: "StudioMac",
+                                              protocolVersion: PadServiceConstants.protocolVersion, reason: nil))
+        try await requireEventually { client.isConnected }
+        #expect(client.wakeAttempt == nil)
+        #expect(!transport.sentCommands.contains(.wakeDisplay))
+        let state = PadCommand.hostState(hostName: "StudioMac", appName: "Finder", bundleIdentifier: nil, wakeDisplay: true)
+        try transport.emitIncoming(state)
+        try transport.emitIncoming(state)
+        try await requireEventually { transport.sentCommands.contains(.wakeDisplay) }
+        #expect(transport.sentCommands.filter { $0 == .wakeDisplay }.count == 1)
+        client.disconnect()
+    }
+
+    @Test("Wake stops after three attempts and respects cancellation and forgetting")
+    @MainActor
+    func networkWakeTimeout() async throws {
+        let (defaults, suite) = makeClientDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("StudioMac", forKey: PadLANClient.lastHostNameKey)
+        let client = PadLANClient(clientName: "Test", defaults: defaults,
+                                  transportFactory: { _ in FakeClientTransport() },
+                                  browserFactory: { FakeDiscoveryBrowser() })
+        var attempts = 0
+        client.networkWake = { _ in attempts += 1 }
+        client.wakeMac()
+        try await requireEventually { client.wakeError != nil }
+        #expect(attempts == 3)
+        #expect(client.activeSessionID == nil)
+        client.networkWake = { _ in try await Task.sleep(for: .seconds(5)) }
+        client.wakeMac()
+        try await requireEventually { client.activeSessionID != nil }
+        client.disconnect()
+        #expect(client.wakeAttempt == nil)
+        #expect(client.wakeError == nil)
+        client.clearRememberedHost()
+        #expect(!client.canWakeMac)
+    }
+
     @Test("Foreground probes ignore stale replies and restore live view only after a healthy session")
     @MainActor
     func foregroundRecovery() async throws {
@@ -1163,10 +1228,23 @@ struct PadClientMediaVolumeTests {
         try transport.emitIncoming(.pasteResult(requestID: id, ok: true, message: nil))
         try await requireEventually { result == true }
 
+        #expect(!client.send(.sleepDisplay))
+        #expect(!client.send(.sleepMac))
+        #expect(!client.send(.wakeDisplay))
+        try transport.emitIncoming(.hostState(hostName: "StudioMac", appName: "Music",
+                                              bundleIdentifier: "com.apple.Music", wakeDisplay: true, sleepControl: true))
+        try await requireEventually { client.supportsWakeDisplay }
+        #expect(client.send(.sleepDisplay))
+        #expect(client.send(.sleepMac))
+        #expect(client.send(.wakeDisplay))
+        #expect(transport.sentCommands.last == .wakeDisplay)
+
         #expect(!client.supportsFilePaste)
         try transport.emitIncoming(.hostState(hostName: "StudioMac", appName: "Music",
                                               bundleIdentifier: "com.apple.Music", filePaste: true))
         try await requireEventually { client.supportsFilePaste }
+        #expect(!client.send(.wakeDisplay))
+        #expect(!client.send(.sleepMac))
         result = nil
         let file = Data(repeating: 1, count: PadFileChunk.chunkBytes + 1)
         client.sendPasteFile(name: "test.pdf", data: file, sessionID: session, targetBundleID: "com.apple.Music",

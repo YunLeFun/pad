@@ -85,6 +85,8 @@ struct ContentView: View {
     @AppStorage(PadActionButtonAction.storageKey) var actionButtonAction = PadActionButtonAction.voice
     private let actionBridge = YunPadActionBridge.shared
     @State private var showImageRelay = false
+    @State private var sleepRequest: (button: PadDeckButton, session: UUID)?
+    @State private var confirmSleep = false
     @State var showMore = false
     @State private var archiveSucceeded = false
     @State private var archiveCandidate: PadCodexThread?
@@ -403,6 +405,7 @@ struct ContentView: View {
                            showAirMouse: layouts.current.tools.visible.contains(PadTouchpadTool.airMouse.rawValue))
         }
         .sheet(isPresented: $showMore, onDismiss: {
+            if sleepRequest != nil { confirmSleep = true }
             defer { pendingTool = nil }
             if let pendingTool, pendingTool.session == client.activeSessionID {
                 presentTool(pendingTool.tool)
@@ -411,6 +414,16 @@ struct ContentView: View {
             moreFunctions
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+        }
+        .alert("让 \(connectedHostName ?? "Mac") 进入睡眠？", isPresented: $confirmSleep) {
+            Button("取消", role: .cancel) { sleepRequest = nil }
+            Button("睡眠", role: .destructive) {
+                defer { sleepRequest = nil }
+                guard let request = sleepRequest, request.session == client.activeSessionID else { return }
+                perform(request.button, sleepConfirmed: true)
+            }
+        } message: {
+            Text("整机睡眠会暂停运行中的任务，云板连接可能断开。只想关闭显示器，请选「熄屏」。")
         }
         .sheet(item: approvalBinding) { request in
             ApprovalSheet(client: client, request: request)
@@ -560,6 +573,8 @@ struct ContentView: View {
             if failed { authenticationError = "未能聚焦输入，请确认 Codex 在前台并打开一个会话。" }
         }
         .onChange(of: client.activeSessionID) { _, newSessionID in
+            sleepRequest = nil
+            confirmSleep = false
             dismissKeyMenus()
             authenticationError = nil
             isCaretSelecting = false
@@ -661,7 +676,7 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var inlineNotice: some View {
-        let error = authenticationError ?? draftController.errorMessage
+        let error = authenticationError ?? client.wakeError ?? draftController.errorMessage
         if let message = error ?? draftController.warningMessage ?? (archiveSucceeded ? "会话已归档" : nil) {
             HStack(spacing: 6) {
                 Image(systemName: error == nil ? "info.circle.fill" : "exclamationmark.triangle.fill")
@@ -677,6 +692,7 @@ struct ContentView: View {
 
     private var shortcutGrid: some View {
         let actions = QuickAction.catalog(deck: activeDeck, terminal: isTerminal, extended: client.supportsExtendedKeys,
+                                          connected: client.isConnected, wakeDisplay: client.canWakeMac, sleepControl: client.supportsSleepControl,
                                           frontmostBundleID: client.hostFrontmostBundleID, shortcuts: shortcuts)
         let ids = layouts.current.gridIDs(available: actions.map(\.id))
         let catalog = Dictionary(actions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -691,12 +707,10 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: accessible ? 150 : 82), spacing: 8)], spacing: 8) {
-                        ForEach(ids, id: \.self) { id in
-                            if let item = catalog[id] {
-                                deckButtonView(item, height: accessible ? 84 : 66, hero: false)
-                                    .disabled(!item.supported || client.pendingApprovalRequest != nil)
-                            }
+                    QuickActionGrid(ids: ids, minimum: accessible ? 150 : 82, spacing: 8) { id in
+                        if let item = catalog[id] {
+                            deckButtonView(item, height: accessible ? 84 : 66, hero: false)
+                                .disabled(!item.supported || client.pendingApprovalRequest != nil)
                         }
                     }
                     .padding(.vertical, 4)
@@ -1205,6 +1219,9 @@ struct ContentView: View {
                 Label(client.discoveryIssue?.title ?? "局域网暂未发现云板 Mac", systemImage: "desktopcomputer")
             }
             Divider()
+            if !client.isConnected, client.canWakeMac, let name = client.lastConnectedHostName {
+                Button("唤醒 \(name)", systemImage: "sun.max.fill") { client.wakeMac() }
+            }
             Button("重新搜索 Mac", systemImage: "arrow.clockwise") {
                 client.retryDiscovery()
             }
@@ -1308,6 +1325,7 @@ struct ContentView: View {
 
     private var panelActions: [QuickAction] {
         QuickAction.mainPanel(deck: activeDeck, terminal: isTerminal, extended: client.supportsExtendedKeys,
+                              connected: client.isConnected, wakeDisplay: client.canWakeMac, sleepControl: client.supportsSleepControl,
                               bundle: client.hostFrontmostBundleID, shortcuts: shortcuts)
     }
 
@@ -1771,7 +1789,11 @@ struct ContentView: View {
                               style: .destructive))
     }
 
-    func perform(_ button: PadDeckButton) {
+    func perform(_ button: PadDeckButton, sleepConfirmed: Bool = false) {
+        if button.command == .wakeDisplay, !client.isConnected {
+            client.wakeMac()
+            return
+        }
         if button.id == "voice-f6", phoneDictation || client.phoneMicrophoneActive {
             client.togglePhoneMicrophone()
             HapticEngine.shared.play(.voiceTrigger)
@@ -1782,6 +1804,11 @@ struct ContentView: View {
         authenticationError = nil
         guard client.supportsKeyCode(in: button.command) else {
             authenticationError = "请更新 Mac 端云板以使用此快捷键。"
+            return
+        }
+        if button.command == .sleepMac, !sleepConfirmed {
+            sleepRequest = (button, session)
+            if !showMore { confirmSleep = true }
             return
         }
         guard requireBiometricForSensitiveKeys, button.style == .destructive else {

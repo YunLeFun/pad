@@ -270,3 +270,17 @@ import PadClientCore
     #expect(layout.gridIDs(available: ids + ["custom-a"]) == ["custom-a", "cut"])
     #expect(layout.gridIDs(available: ["save", "paste"]) == [])
 }
+
+@Test func actionGroupsFollowVisibleOrderAndOmitEmptyCategories() {
+    let layout = PadActionLayout(order: ["sleep-mac", "save", "new-tab", "lock-screen", "custom-a", "paste"],
+                                 hidden: ["new-tab"])
+    let ids = layout.resolved(available: ["paste", "new-tab", "save", "lock-screen", "sleep-mac",
+                                         "custom-a", "context-key", "wake-display", "sleep-display"]).visible
+    let groups = PadActionCategory.groups(for: ids)
+    #expect(groups.map(\.id) == [.system, .editing, .custom, .input])
+    #expect(groups.map(\.items) == [["sleep-mac", "lock-screen", "wake-display", "sleep-display"],
+                                   ["save", "paste"], ["custom-a"], ["context-key"]])
+    #expect(PadActionCategory(actionID: PadStripItem.focusButton.id) == .tabs)
+    #expect(PadActionCategory.groups(for: []).isEmpty)
+    #expect(ids == ["sleep-mac", "save", "lock-screen", "custom-a", "paste", "context-key", "wake-display", "sleep-display"])
+}

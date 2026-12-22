@@ -36,6 +36,39 @@ public struct PadActionLayout: Codable, Equatable, Sendable {
     }
 }
 
+/// Group the already resolved IDs, leaving the stored order and visibility intact.
+public enum PadActionCategory: String, Sendable {
+    case editing, input, tabs, system, custom
+
+    public init(actionID: String) {
+        switch actionID {
+        case "paste", "cut", "redo", "find", "save": self = .editing
+        case "new-chat", "new-tab", "restore-tab", "close-tab", "focus-composer": self = .tabs
+        case "spotlight", "lock-screen", "sleep-display", "sleep-mac", "wake-display": self = .system
+        default: self = actionID.hasPrefix("custom-") ? .custom : .input
+        }
+    }
+
+    public struct Group: Identifiable, Equatable, Sendable {
+        public let id: PadActionCategory
+        public fileprivate(set) var items: [String]
+    }
+
+    /// The first visible key determines each group's position.
+    public static func groups(for ids: [String]) -> [Group] {
+        var groups: [Group] = []
+        for id in ids {
+            let category = Self(actionID: id)
+            if let index = groups.firstIndex(where: { $0.id == category }) {
+                groups[index].items.append(id)
+            } else {
+                groups.append(Group(id: category, items: [id]))
+            }
+        }
+        return groups
+    }
+}
+
 public enum PadTouchpadTool: String, CaseIterable, Sendable {
     case liveView, capture, airMouse
 

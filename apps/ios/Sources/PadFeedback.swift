@@ -291,6 +291,8 @@ struct TouchpadConnectionStage: View {
             let ultraCompact = proxy.size.height < 145
             Group {
                 switch client.connectionState {
+                case _ where client.wakeAttempt != nil:
+                    connectingView(hostName: client.lastConnectedHostName ?? "Mac", compact: compact)
                 case let .awaitingApproval(hostName, deviceCode):
                     pairingView(hostName: hostName, deviceCode: deviceCode, compact: compact)
                 case let .connecting(hostName):
@@ -360,7 +362,7 @@ struct TouchpadConnectionStage: View {
             ProgressView()
                 .controlSize(.regular)
 
-            Text("正在连接 \(hostName)…")
+            Text(client.wakeAttempt.map { "正在唤醒并连接 \(hostName) · \($0)/3" } ?? "正在连接 \(hostName)…")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
@@ -513,7 +515,13 @@ struct TouchpadConnectionStage: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
-            if !compact {
+            if client.canWakeMac, let name = client.lastConnectedHostName {
+                Button("唤醒 \(name)", systemImage: "sun.max.fill") { client.wakeMac() }
+                    .lineLimit(1)
+                    .controlSize(.small)
+                    .padButtonStyle()
+                    .buttonBorderShape(.capsule)
+            } else if !compact {
                 Text("请确认 Mac 端云板已打开")
                     .font(.caption)
                     .foregroundStyle(.tertiary)

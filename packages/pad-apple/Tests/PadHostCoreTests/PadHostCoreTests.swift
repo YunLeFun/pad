@@ -1420,8 +1420,8 @@ struct PadHostMediaKeyTests {
         server.approvePendingDevice()
 
         let advertisedMediaKeys = trustedTransport.sentCommands.contains { command in
-            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, _, appSwitcher, _, _, _, _, _, _, _, _, _) = command {
-                return mediaKeys == true && imagePaste == true && screenCapture == true && liveView == true && bracketKeys == true && composerFocus == true && appSwitcher == true
+            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, _, appSwitcher, _, _, _, _, _, _, _, _, _, wakeDisplay, sleepControl) = command {
+                return sleepControl == true && wakeDisplay == true && mediaKeys == true && imagePaste == true && screenCapture == true && liveView == true && bracketKeys == true && composerFocus == true && appSwitcher == true
             }
             return false
         }
@@ -1434,11 +1434,16 @@ struct PadHostMediaKeyTests {
             .hello(clientID: "media-rogue-456", clientName: "Rogue Phone", protocolVersion: PadServiceConstants.protocolVersion),
             from: rogueID
         )
+        server.handleIncomingCommand(.sleepDisplay, from: rogueID)
+        server.handleIncomingCommand(.sleepMac, from: rogueID)
         server.handleIncomingCommand(.mediaKey(.mute), from: rogueID)
         #expect(executor.commands.isEmpty)
 
         server.handleIncomingCommand(.mediaKey(.volumeUp), from: trustedID)
         #expect(executor.commands == [.mediaKey(.volumeUp)])
+        server.handleIncomingCommand(.sleepDisplay, from: trustedID)
+        server.handleIncomingCommand(.sleepMac, from: trustedID)
+        #expect(executor.commands.suffix(2) == [.sleepDisplay, .sleepMac])
     }
 }
 

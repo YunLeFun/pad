@@ -374,7 +374,7 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
     @discardableResult
     public func execute(_ command: PadCommand) -> PadCommandExecutionResult {
         switch command {
-        case .reminderPair, .reminderOffer, .reminderStop, .dialogProbe, .dialogState, .dialogReply,
+        case .wakeDisplay, .reminderPair, .reminderOffer, .reminderStop, .dialogProbe, .dialogState, .dialogReply,
              .ping, .pong, .microphoneStart, .microphoneReady, .microphoneAudio, .microphoneStop, .motionOffer, .motionStart, .motionSync, .hello, .authProof, .helloAck, .hostState, .pasteResult, .composerFocusFailed, .smartActionFailed,
              .focusNavStart, .focusNavStop, .focusNavRefresh, .focusNavMove, .focusNavJumpToInput, .focusNavActivate, .focusNavState,
              .codexSelectionRequest, .codexSelection, .codexList, .codexPage, .codexOpen, .codexOpened, .codexArchive, .codexArchived,
@@ -403,6 +403,20 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
         case let .modifierTap(keyCode):
             let ok = modifierTap(keyCode: keyCode)
             return PadCommandExecutionResult(ok: ok, message: ok ? nil : "Mac 修饰键事件创建失败")
+        case .sleepDisplay, .sleepMac:
+            // Run on the serial command queue. Only fixed, one-shot actions are allowed.
+            let displayOnly = command == .sleepDisplay
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+            process.arguments = [displayOnly ? "displaysleepnow" : "sleepnow"]
+            do {
+                try process.run()
+                process.waitUntilExit()
+                if process.terminationStatus == 0 { return .init(ok: true) }
+            } catch {
+                return .init(ok: false, message: "无法启动 Mac 电源管理工具。")
+            }
+            return .init(ok: false, message: displayOnly ? "Mac 无法熄屏。" : "Mac 无法进入睡眠。")
         case let .mediaKey(key):
             let ok = mediaKeyTap(key)
             return PadCommandExecutionResult(ok: ok, message: ok ? nil : "Mac 媒体键事件创建失败")

@@ -36,7 +36,7 @@ struct QuickAction: Identifiable {
         self.supported = supported
     }
 
-    static func catalog(deck: [PadDeckButton], terminal: Bool, extended: Bool,
+    static func catalog(deck: [PadDeckButton], terminal: Bool, extended: Bool, connected: Bool, wakeDisplay: Bool, sleepControl: Bool,
                         frontmostBundleID: String?, shortcuts: [PadShortcut]) -> [Self] {
         func chord(_ id: String, _ title: String, _ symbol: String,
                    _ key: PadKeyCode, _ modifiers: PadModifierFlags = .command,
@@ -65,7 +65,17 @@ struct QuickAction: Identifiable {
             chord("new-tab", "新建标签", "plus.square.on.square", .t),
             chord("restore-tab", "恢复标签", "clock.arrow.circlepath", .t, [.command, .shift]),
             Self(PadDeckProfile.closeTab, supported: PadDeckProfile.isSupported(PadDeckProfile.closeTab, extendedKeys: extended)),
-            chord("spotlight", "聚焦搜索", "sparkle.magnifyingglass", .space)
+            chord("spotlight", "聚焦搜索", "sparkle.magnifyingglass", .space),
+            chord("lock-screen", "锁屏", "lock.fill", .q, [.control, .command], sensitive: true),
+            Self(PadDeckButton(id: "sleep-display", title: "熄屏", subtitle: "仅显示器",
+                               systemImage: "display", command: .sleepDisplay),
+                 tint: .indigo, supported: sleepControl),
+            Self(PadDeckButton(id: "sleep-mac", title: "睡眠", subtitle: "整台 Mac",
+                               systemImage: "moon.fill", command: .sleepMac, style: .destructive),
+                 tint: .purple, supported: sleepControl),
+            Self(PadDeckButton(id: "wake-display", title: connected ? "亮屏" : "唤醒 Mac", subtitle: connected ? "点亮屏幕" : "唤醒并重连",
+                               systemImage: "sun.max.fill", command: .wakeDisplay),
+                 tint: .orange, supported: wakeDisplay)
         ]
         if frontmostBundleID?.lowercased() == PadAppProfile.codexBundleID {
             items.append(Self(PadStripItem.focusButton))
@@ -80,7 +90,7 @@ struct QuickAction: Identifiable {
         return items
     }
 
-    static func mainPanel(deck: [PadDeckButton], terminal: Bool, extended: Bool,
+    static func mainPanel(deck: [PadDeckButton], terminal: Bool, extended: Bool, connected: Bool, wakeDisplay: Bool, sleepControl: Bool,
                           bundle: String?, shortcuts: [PadShortcut]) -> [Self] {
         let primary = PadMainPanel.defaults.compactMap { slot -> Self? in
             let id = switch slot {
@@ -91,7 +101,7 @@ struct QuickAction: Identifiable {
             guard let button = deck.first(where: { $0.id == id }) else { return nil }
             return Self(button, slot: slot)
         }
-        return primary + catalog(deck: deck, terminal: terminal, extended: extended,
+        return primary + catalog(deck: deck, terminal: terminal, extended: extended, connected: connected, wakeDisplay: wakeDisplay, sleepControl: sleepControl,
                                  frontmostBundleID: bundle, shortcuts: shortcuts)
     }
 
@@ -103,6 +113,70 @@ struct QuickAction: Identifiable {
                                                  emitModifierFlagsChanged: true),
                                 style: sensitive ? .destructive : .standard)
         self.init(key, tint: id.hasPrefix("custom-") ? shortcut.displayColor : nil, supported: shortcut.command(extendedKeys: extended) != nil)
+    }
+}
+
+private extension PadActionCategory {
+    var title: String {
+        switch self {
+        case .editing: "文本编辑"
+        case .input: "输入与控制"
+        case .tabs: "会话与标签"
+        case .system: "Mac 系统"
+        case .custom: "自定义"
+        }
+    }
+}
+
+struct QuickActionGrid<Cell: View>: View {
+    let ids: [String]
+    let minimum: CGFloat
+    let spacing: CGFloat
+    @ViewBuilder let cell: (String) -> Cell
+
+    @AppStorage("yunpad.groupQuickActions") private var grouped = true
+    @State private var collapsed: Set<PadActionCategory> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if grouped {
+            VStack(alignment: .leading, spacing: spacing) {
+                ForEach(PadActionCategory.groups(for: ids)) { group in
+                    let closed = collapsed.contains(group.id)
+                    VStack(spacing: 2) {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                                if closed { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(group.id.title).font(.subheadline.weight(.semibold))
+                                Text(group.items.count, format: .number)
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.bold()).foregroundStyle(.secondary)
+                                    .rotationEffect(.degrees(closed ? 0 : 90))
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityValue(closed ? "已收起" : "已展开")
+                        .accessibilityIdentifier("yunpad.category.\(group.id.rawValue)")
+                        if !closed { grid(group.items) }
+                    }
+                }
+            }
+        } else {
+            grid(ids)
+        }
+    }
+
+    private func grid(_ items: [String]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: spacing)], spacing: spacing) {
+            ForEach(items, id: \.self) { id in cell(id) }
+        }
     }
 }
 
@@ -186,11 +260,13 @@ struct MoreActions<Gestures: View, Volume: View>: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage("yunpad.groupQuickActions") private var grouped = true
     @State private var editing = false
     @State private var draft = PadActionLayout()
 
     var body: some View {
         let actions = QuickAction.catalog(deck: deck, terminal: terminal, extended: extendedKeys,
+                                          connected: client.isConnected, wakeDisplay: client.canWakeMac, sleepControl: client.supportsSleepControl,
                                           frontmostBundleID: frontmostBundleID, shortcuts: shortcuts)
         let ids = actions.map(\.id)
         let activeIDs = Set(ids)
@@ -203,7 +279,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                 if editing {
                     editor(ids: ids, catalog: byID)
                 } else {
-                    panel(layout.visible.compactMap { byID[$0] })
+                    panel(layout.visible, catalog: byID)
                 }
             }
             .navigationTitle(editing ? "排列快捷操作" : "更多功能")
@@ -234,7 +310,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
         }
     }
 
-    private func panel(_ actions: [QuickAction]) -> some View {
+    private func panel(_ ids: [String], catalog: [String: QuickAction]) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("触控板工具").font(.subheadline.weight(.semibold))
@@ -256,18 +332,25 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                         }
                     }
                 }
-                if actions.isEmpty {
+                if ids.isEmpty {
                     ContentUnavailableView("快捷操作已隐藏", systemImage: "eye.slash",
                                            description: Text("点左上角「编辑」重新显示。"))
                 } else {
                     HStack {
-                        Text("快捷操作").font(.subheadline.weight(.semibold))
+                        Button {
+                            grouped.toggle()
+                        } label: {
+                            Label(grouped ? "按分类" : "平铺", systemImage: grouped ? "rectangle.3.group" : "square.grid.3x3")
+                                .font(.subheadline.weight(.medium))
+                                .frame(minHeight: 44)
+                        }
+                        .accessibilityHint(grouped ? "切换到平铺视图" : "按分类显示快捷操作")
+                        .accessibilityIdentifier("yunpad.more.grouping")
                         Spacer()
                         Text("长按固定到主面板").font(.caption).foregroundStyle(.secondary)
                     }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 200 : 100),
-                                                spacing: 10)], spacing: 10) {
-                        ForEach(actions) { item in
+                    QuickActionGrid(ids: ids, minimum: typeSize.isAccessibilitySize ? 200 : 100, spacing: 10) { id in
+                        if let item = catalog[id] {
                             let pinned = mainPanel.order.contains(item.id)
                             tile(item)
                                 .overlay(alignment: .topTrailing) {
@@ -288,8 +371,8 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                         }
                     }
                     if !connected {
-                        Text("连接 Mac 后可使用快捷操作。").font(.footnote).foregroundStyle(.secondary)
-                    } else if actions.contains(where: { !$0.supported }) {
+                        Text(client.canWakeMac ? "可尝试唤醒上次连接的 Mac。其他操作需先连接。" : "连接 Mac 后可使用快捷操作。").font(.footnote).foregroundStyle(.secondary)
+                    } else if ids.contains(where: { catalog[$0]?.supported == false }) {
                         Text("部分按键需要更新 Mac 端云板。").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -333,8 +416,8 @@ struct MoreActions<Gestures: View, Volume: View>: View {
 
     private func tile(_ item: QuickAction) -> some View {
         let key = item.button
+        let enabled = item.supported && (connected || key.command == .wakeDisplay)
         return Button {
-            guard connected, item.supported else { return }
             run(key)
         } label: {
             VStack(spacing: 5) {
@@ -352,7 +435,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PadPressStyle())
-        .disabled(!connected || !item.supported)
+        .disabled(!enabled)
         .opacity(connected && !item.supported ? 0.5 : 1)
         .accessibilityLabel("\(key.title)，\(key.subtitle)")
         .accessibilityIdentifier("yunpad.deck.\(key.id)")
@@ -385,6 +468,10 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                             Text(item.button.title)
                                 .foregroundStyle(hidden ? .secondary : .primary)
                             Spacer()
+                            if grouped {
+                                Text(PadActionCategory(actionID: id).title)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -392,7 +479,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
             } header: {
                 Text("拖动右侧手柄排序，点眼睛显示或隐藏")
             } footer: {
-                Text("仅调整「更多功能」。隐藏不会删除快捷键。")
+                Text(grouped ? "每组的第一个可见按键决定分组顺序。组内按此列表排列。隐藏不会删除快捷键。" : "排序和隐藏同步到按键网格。隐藏不会删除快捷键。")
             }
             Button("恢复默认排列") {
                 toolDraft = PadTouchpadTool.defaults

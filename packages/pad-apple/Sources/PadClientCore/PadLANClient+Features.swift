@@ -174,6 +174,8 @@ extension PadLANClient {
     public func supportsKeyCode(in command: PadCommand) -> Bool {
         switch command {
         case .codexArchive: return supportsCodexArchive
+        case .sleepDisplay, .sleepMac: return supportsSleepControl && pendingApprovalRequest == nil
+        case .wakeDisplay: return supportsWakeDisplay && pendingApprovalRequest == nil
         case .reminderPair, .reminderStop: return supportsBluetoothReminders
         case .dialogProbe, .dialogReply: return supportsDialogPrompts
         case .smartAction: return supportsSmartAction
@@ -187,6 +189,7 @@ extension PadLANClient {
     @discardableResult
     public func send(_ command: PadCommand) -> Bool {
         guard supportsKeyCode(in: command) else { return false }
+        if command == .sleepMac || command == .sleepDisplay { smartActionError = nil }
         guard isConnected, let sessionID = activeSessionID else {
             return false
         }

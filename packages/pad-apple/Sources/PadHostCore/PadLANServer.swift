@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import IOKit.pwr_mgt
 import Foundation
 import Network
 import Observation
@@ -149,6 +150,7 @@ public final class PadLANServer {
     @ObservationIgnored let hostNameProvider: @Sendable () -> String
     @ObservationIgnored let commandScheduler: @Sendable (@escaping @Sendable () -> Void) -> Void
     @ObservationIgnored let networkQueue = DispatchQueue(label: "fun.yunle.pad.server", qos: .userInteractive)
+    @ObservationIgnored private var displayActivityID: IOPMAssertionID = 0
     @ObservationIgnored private let executorQueue = DispatchQueue(label: "fun.yunle.pad.injector", qos: .userInteractive)
     @ObservationIgnored private var motionListener: MotionListener?
     @ObservationIgnored private var listener: NWListener?
@@ -1052,6 +1054,15 @@ public final class PadLANServer {
              .screenCaptureFrame, .screenCaptureError, .screenCaptureCommitResult,
              .liveViewTargetsResponse, .liveViewOffer, .liveViewState, .liveViewError:
             break
+        case .wakeDisplay:
+            guard pendingApproval == nil else { return }
+            // Refresh the same timed assertion without injecting input into the active app.
+            let result = IOPMAssertionDeclareUserActivity(
+                "YunPad wake display" as CFString, kIOPMUserActiveLocal, &displayActivityID
+            )
+            if result != kIOReturnSuccess {
+                send(.smartActionFailed(message: "Mac 无法唤醒显示器。"), to: session)
+            }
         case let .reminderPair(request, key):
             requestReminder(request: request, key: key, session: session)
         case let .reminderStop(service):
@@ -1220,7 +1231,10 @@ public final class PadLANServer {
                 renewHeldButtonLease(for: session.id)
             }
             enqueue(command)
-        case .focusCodexComposer, .smartAction:
+        case .focusCodexComposer, .smartAction, .sleepDisplay, .sleepMac:
+            if command == .sleepDisplay || command == .sleepMac {
+                guard pendingApproval == nil else { return }
+            }
             let executor = executor
             let sessionID = session.id
             commandScheduler { [weak self] in

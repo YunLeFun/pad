@@ -161,7 +161,7 @@ public enum PadCommand: Codable, Equatable, Sendable {
     case helloAck(accepted: Bool, status: PadHandshakeStatus, hostName: String, protocolVersion: Int, reason: String?, ephemeralPublicKey: Data? = nil, challenge: Data? = nil)
     case ping(id: UUID)
     case pong(id: UUID)
-    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, bracketKeys: Bool? = nil, composerFocus: Bool? = nil, voiceInputActive: Bool? = nil, appSwitcher: Bool? = nil, codexThreads: Bool? = nil, phoneMicrophone: Bool? = nil, codexSelection: Bool? = nil, focusNavigation: Bool? = nil, filePaste: Bool? = nil, codexArchive: Bool? = nil, smartAction: Bool? = nil, dialogPrompts: Bool? = nil, bluetoothReminders: Bool? = nil)
+    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, bracketKeys: Bool? = nil, composerFocus: Bool? = nil, voiceInputActive: Bool? = nil, appSwitcher: Bool? = nil, codexThreads: Bool? = nil, phoneMicrophone: Bool? = nil, codexSelection: Bool? = nil, focusNavigation: Bool? = nil, filePaste: Bool? = nil, codexArchive: Bool? = nil, smartAction: Bool? = nil, dialogPrompts: Bool? = nil, bluetoothReminders: Bool? = nil, wakeDisplay: Bool? = nil, sleepControl: Bool? = nil)
     case reminderPair(request: UUID, publicKey: Data)
     case reminderOffer(request: UUID, service: UUID, publicKey: Data)
     case reminderStop(service: UUID)
@@ -193,6 +193,9 @@ public enum PadCommand: Codable, Equatable, Sendable {
     case keyTap(keyCode: PadKeyCode, modifiers: PadModifierFlags, emitModifierFlagsChanged: Bool)
     case keyState(keyCode: PadKeyCode, modifiers: PadModifierFlags, isDown: Bool)
     case modifierTap(keyCode: PadKeyCode)
+    case sleepDisplay
+    case sleepMac
+    case wakeDisplay
     case mediaKey(PadMediaKey)
     case pasteFile(requestID: String, chunk: PadFileChunk)
     case pasteImage(requestID: String, data: Data, targetBundleID: String)
@@ -238,7 +241,7 @@ public enum PadCommand: Codable, Equatable, Sendable {
         case .pong: return "pong"
         case let .helloAck(accepted, status, hostName, version, _, _, _):
             return "helloAck(\(hostName), \(status.rawValue), accepted=\(accepted), v\(version))"
-        case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
+        case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
             return "hostState(\(hostName): \(appName))"
         case .reminderPair: return "reminderPair"
         case .reminderOffer: return "reminderOffer"
@@ -277,6 +280,9 @@ public enum PadCommand: Codable, Equatable, Sendable {
             return "keyState(\(keyCode), down=\(isDown))"
         case let .modifierTap(keyCode):
             return "modifierTap(\(keyCode))"
+        case .sleepDisplay: return "sleepDisplay"
+        case .sleepMac: return "sleepMac"
+        case .wakeDisplay: return "wakeDisplay"
         case let .mediaKey(key):
             return "mediaKey(\(key.rawValue))"
         case let .pasteFile(_, chunk):

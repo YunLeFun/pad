@@ -68,7 +68,7 @@ public enum PadActionColorToken: Equatable, Hashable, Sendable {
             .red
         case "paste", "copy", "cut", "redo", "undo-voice", "clear-line":
             .teal
-        case "bare-shift", "shift-return", "spotlight", "tab", "shift-tab":
+        case "bare-shift", "shift-return", "spotlight", "tab", "shift-tab", "lock-screen":
             .indigo
         case "find", "save", "archive-chat":
             .orange
