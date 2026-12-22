@@ -292,7 +292,7 @@ struct TouchpadConnectionStage: View {
             Group {
                 switch client.connectionState {
                 case _ where client.wakeAttempt != nil:
-                    connectingView(hostName: client.lastConnectedHostName ?? "Mac", compact: compact)
+                    connectingView(hostName: client.wakeTargetName ?? "Mac", compact: compact)
                 case let .awaitingApproval(hostName, deviceCode):
                     pairingView(hostName: hostName, deviceCode: deviceCode, compact: compact)
                 case let .connecting(hostName):
@@ -562,5 +562,123 @@ struct CloudBadge: View {
         .buttonStyle(.plain)
         .accessibilityLabel(taps == 5 ? "今晚，云朵替你值班" : "云板图标")
         .accessibilityIdentifier("yunpad.about.cloud")
+    }
+}
+
+enum HostSelection {
+    case connect(PadDiscoveredHost)
+    case wake(PadSavedHost)
+}
+
+struct HostPicker: View {
+    let client: PadLANClient
+    let layoutName: String
+    let select: (HostSelection) -> Void
+    let disconnect: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var removing: PadSavedHost?
+
+    private var nearby: [PadDiscoveredHost] {
+        let names = Set(client.savedHosts.map(\.name))
+        return client.discoveredHosts.filter { !names.contains($0.name) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !client.savedHosts.isEmpty {
+                    Section {
+                        ForEach(client.savedHosts) { host in
+                            savedRow(host)
+                                .swipeActions {
+                                    Button("移除", role: .destructive) { removing = host }
+                                }
+                        }
+                    } header: {
+                        Text("常用设备")
+                    } footer: {
+                        if let notice = client.standaloneWakeNotice { Text(notice) }
+                        Text("每台 Mac 分别保存按键布局。长按首页电脑图标可快速切换，左滑可移除记录。")
+                    }
+                }
+                Section("附近的 Mac") {
+                    ForEach(nearby) { host in
+                        Button { select(.connect(host)) } label: {
+                            Label(host.name, systemImage: hostSymbol(host.name))
+                        }
+                    }
+                    if nearby.isEmpty {
+                        Text(client.discoveryIssue?.title ?? "暂未发现其他 Mac").foregroundStyle(.secondary)
+                    }
+                    Button("重新搜索", systemImage: "arrow.clockwise") { client.retryDiscovery() }
+                }
+                if client.activeSessionID != nil || client.wakeAttempt != nil {
+                    Button(client.isConnected ? "断开连接" : "取消连接", role: .destructive) {
+                        disconnect()
+                    }
+                }
+            }
+            .navigationTitle("连接 Mac")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .alert("移除常用设备？", isPresented: Binding(
+                get: { removing != nil }, set: { if !$0 { removing = nil } }
+            ), presenting: removing) { host in
+                Button("移除", role: .destructive) {
+                    if client.isConnected, client.layoutHostID == host.id { disconnect() }
+                    client.forget(host)
+                }
+                Button("取消", role: .cancel) {}
+            } message: { host in
+                Text("将从这台 iPhone 移除 \(host.name) 的连接记录并断开与它的连接。Mac 端的信任设置不变。")
+            }
+        }
+    }
+
+    private func savedRow(_ host: PadSavedHost) -> some View {
+        let current = client.isConnected && client.layoutHostID == host.id
+        let live = client.discoveredHosts.first { $0.name == host.name }
+        let waking = client.standaloneWakeID == host.id || client.wakeTargetName == host.name
+        return HStack(spacing: 12) {
+            Image(systemName: hostSymbol(host.name))
+                .font(.title3).foregroundStyle(current ? Color.accentColor : .secondary)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(host.name).font(.body.weight(.medium))
+                Text(current ? "已连接 · \(layoutName)" : waking ? "正在唤醒…" : live == nil ? "离线" : "已发现")
+                    .font(.caption).foregroundStyle(.secondary)
+                if current, let app = client.hostFrontmostApp {
+                    Text("前台应用 · " + app).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if current {
+                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+            } else {
+                if let live {
+                    Button(client.isConnected ? "切换" : "连接") { select(.connect(live)) }
+                        .buttonStyle(.bordered)
+                }
+                Menu {
+                    Button("仅唤醒", systemImage: "sun.max") { client.wakeOnly(host) }
+                        .disabled(client.standaloneWakeID != nil || client.wakeAttempt != nil)
+                    Button("唤醒并连接", systemImage: "bolt.horizontal") { select(.wake(host)) }
+                } label: {
+                    if live == nil {
+                        Label("唤醒", systemImage: "sun.max")
+                    } else {
+                        Image(systemName: "sun.max").frame(minWidth: 32, minHeight: 32)
+                    }
+                }
+                .accessibilityLabel("唤醒 \(host.name)")
+                .buttonStyle(.bordered)
+                .disabled(client.wakeTargetName == host.name)
+            }
+        }
+        .controlSize(.small)
+        .padding(.vertical, 3)
+        .accessibilityIdentifier("yunpad.host.\(host.id)")
     }
 }

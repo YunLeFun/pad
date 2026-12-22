@@ -70,12 +70,12 @@ struct QuickAction: Identifiable {
             Self(PadDeckButton(id: "sleep-display", title: "熄屏", subtitle: "仅显示器",
                                systemImage: "display", command: .sleepDisplay),
                  tint: .indigo, supported: sleepControl),
-            Self(PadDeckButton(id: "sleep-mac", title: "睡眠", subtitle: "整台 Mac",
-                               systemImage: "moon.fill", command: .sleepMac, style: .destructive),
-                 tint: .purple, supported: sleepControl),
             Self(PadDeckButton(id: "wake-display", title: connected ? "亮屏" : "唤醒 Mac", subtitle: connected ? "点亮屏幕" : "唤醒并重连",
                                systemImage: "sun.max.fill", command: .wakeDisplay),
-                 tint: .orange, supported: wakeDisplay)
+                 tint: .orange, supported: wakeDisplay),
+            Self(PadDeckButton(id: "sleep-mac", title: "睡眠", subtitle: "整台 Mac",
+                               systemImage: "moon.fill", command: .sleepMac, style: .destructive),
+                 tint: .purple, supported: sleepControl)
         ]
         if frontmostBundleID?.lowercased() == PadAppProfile.codexBundleID {
             items.append(Self(PadStripItem.focusButton))
@@ -130,13 +130,23 @@ private extension PadActionCategory {
 
 struct QuickActionGrid<Cell: View>: View {
     let ids: [String]
-    let minimum: CGFloat
-    let spacing: CGFloat
+    private let spacing: CGFloat = 8
     @ViewBuilder let cell: (String) -> Cell
 
     @AppStorage("yunpad.groupQuickActions") private var grouped = true
     @State private var collapsed: Set<PadActionCategory> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var columns: [GridItem] {
+        if UIDevice.current.userInterfaceIdiom == .phone, verticalSizeClass != .compact {
+            let count = typeSize.isAccessibilitySize ? 2 : (typeSize > .large ? 3 : 4)
+            return Array(repeating: GridItem(.flexible(minimum: 44), spacing: spacing), count: count)
+        }
+        let minimum: CGFloat = typeSize.isAccessibilitySize ? 160 : (typeSize > .large ? 112 : 88)
+        return [GridItem(.adaptive(minimum: minimum), spacing: spacing)]
+    }
 
     var body: some View {
         if grouped {
@@ -174,7 +184,7 @@ struct QuickActionGrid<Cell: View>: View {
     }
 
     private func grid(_ items: [String]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: spacing)], spacing: spacing) {
+        LazyVGrid(columns: columns, spacing: spacing) {
             ForEach(items, id: \.self) { id in cell(id) }
         }
     }
@@ -349,7 +359,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                         Spacer()
                         Text("长按固定到主面板").font(.caption).foregroundStyle(.secondary)
                     }
-                    QuickActionGrid(ids: ids, minimum: typeSize.isAccessibilitySize ? 200 : 100, spacing: 10) { id in
+                    QuickActionGrid(ids: ids) { id in
                         if let item = catalog[id] {
                             let pinned = mainPanel.order.contains(item.id)
                             tile(item)
@@ -420,15 +430,16 @@ struct MoreActions<Gestures: View, Volume: View>: View {
         return Button {
             run(key)
         } label: {
-            VStack(spacing: 5) {
+            VStack(spacing: 3) {
                 glyph(item)
                 Text(key.title).font(.subheadline.weight(.medium))
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(0.8)
                 Text(key.subtitle.replacingOccurrences(of: "↩", with: "⏎"))
                     .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(0.75)
             }
             .foregroundStyle(.primary)
-            .frame(maxWidth: .infinity, minHeight: 86)
+            .frame(maxWidth: .infinity, minHeight: typeSize.isAccessibilitySize ? 86 : 76)
             .padding(.vertical, 4)
             .padding(.horizontal, 3)
             .panelCard()

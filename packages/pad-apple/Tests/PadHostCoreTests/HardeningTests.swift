@@ -351,7 +351,7 @@ struct ControlChannelHardeningTests {
         let ackFrame = try #require(badTransport.sentRawFrames.first)
         var buf = PadFrameBuffer()
         let cmds = try buf.append(ackFrame)
-        guard case let .helloAck(_, .challengeRequired, _, _, _, serverEph?, challenge?) = cmds.first else {
+        guard case let .helloAck(_, .challengeRequired, _, _, _, serverEph?, challenge?, _) = cmds.first else {
             Issue.record("Expected challengeRequired ack")
             return
         }

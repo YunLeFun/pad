@@ -16,8 +16,9 @@ func requestNetworkWake(_ name: String) async throws {
     defer {
         if status == kDNSServiceErr_NoError, let resolver { DNSServiceRefDeallocate(resolver) }
     }
-    if status == kDNSServiceErr_NoError, let resolver {
-        DNSServiceSetDispatchQueue(resolver, .main)
+    guard status == kDNSServiceErr_NoError, let resolver,
+          DNSServiceSetDispatchQueue(resolver, .main) == kDNSServiceErr_NoError else {
+        throw URLError(.cannotFindHost)
     }
     try await Task.sleep(for: .seconds(8))
 }

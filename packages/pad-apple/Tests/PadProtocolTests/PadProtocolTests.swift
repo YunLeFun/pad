@@ -732,3 +732,20 @@ func actionAppearanceAndCatalog() {
     #expect(PadQueueShortcut.enter.displayName == "回车")
     #expect(PadQueueShortcut.shiftEnter.displayName == "Shift + 回车")
 }
+
+@Test func installationIdentityIsOptionalAcrossHandshakeVersions() throws {
+    enum Legacy: Codable, Equatable {
+        case helloAck(accepted: Bool, status: PadHandshakeStatus, hostName: String,
+                      protocolVersion: Int, reason: String?, ephemeralPublicKey: Data?, challenge: Data?)
+    }
+    let version = PadServiceConstants.protocolVersion
+    let legacy = Legacy.helloAck(accepted: true, status: .authorized, hostName: "Mac",
+                                 protocolVersion: version, reason: nil, ephemeralPublicKey: nil, challenge: nil)
+    let current = PadCommand.helloAck(accepted: true, status: .authorized, hostName: "Mac",
+                                      protocolVersion: version, reason: nil, hostID: UUID())
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    #expect(try decoder.decode(Legacy.self, from: encoder.encode(current)) == legacy)
+    #expect(try decoder.decode(PadCommand.self, from: encoder.encode(legacy)) ==
+        .helloAck(accepted: true, status: .authorized, hostName: "Mac", protocolVersion: version, reason: nil))
+}

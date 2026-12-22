@@ -44,7 +44,8 @@ public enum PadActionCategory: String, Sendable {
         switch actionID {
         case "paste", "cut", "redo", "find", "save": self = .editing
         case "new-chat", "new-tab", "restore-tab", "close-tab", "focus-composer": self = .tabs
-        case "spotlight", "lock-screen", "sleep-display", "sleep-mac", "wake-display": self = .system
+        case "spotlight": self = .input
+        case "lock-screen", "sleep-display", "sleep-mac", "wake-display": self = .system
         default: self = actionID.hasPrefix("custom-") ? .custom : .input
         }
     }
@@ -305,10 +306,14 @@ public struct PadLayouts: Codable, Equatable, Sendable {
         select(items.first { Preset.matching($0.id) == nil }!.id)
     }
 
-    public static func load(from defaults: UserDefaults = .standard, defaultName: String) -> Self {
+    private static func storageKey(_ hostID: UUID?) -> String {
+        hostID.map { "yunpad.layouts." + $0.uuidString } ?? "yunpad.layouts"
+    }
+
+    public static func load(from defaults: UserDefaults = .standard, defaultName: String, hostID: UUID? = nil) -> Self {
         let decoder = JSONDecoder()
         var result: Self
-        if let data = defaults.data(forKey: "yunpad.layouts"),
+        if let data = defaults.data(forKey: storageKey(hostID)) ?? defaults.data(forKey: "yunpad.layouts"),
            let saved = try? decoder.decode(Self.self, from: data), !saved.items.isEmpty {
             result = saved
         } else {
@@ -325,11 +330,11 @@ public struct PadLayouts: Codable, Equatable, Sendable {
         return result
     }
 
-    public func save(to defaults: UserDefaults = .standard) {
+    public func save(to defaults: UserDefaults = .standard, hostID: UUID? = nil) {
         // Automatic selection lasts only while the current Mac app is active.
         var snapshot = self
         snapshot.activate(nil)
-        if let data = try? JSONEncoder().encode(snapshot) { defaults.set(data, forKey: "yunpad.layouts") }
+        if let data = try? JSONEncoder().encode(snapshot) { defaults.set(data, forKey: Self.storageKey(hostID)) }
     }
 }
 

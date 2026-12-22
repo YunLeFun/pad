@@ -2130,3 +2130,120 @@ func makeInMemoryTestDefaults(suite: String) -> UserDefaults {
 func cleanupTestDefaults(_ defaults: UserDefaults, suite: String) {
     defaults.removePersistentDomain(forName: suite)
 }
+
+@Test("Saved Macs migrate after authorization, follow renames and reject unexpected replacements")
+@MainActor
+func savedHostIdentity() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { cleanupTestDefaults(defaults, suite: suite) }
+    defaults.set("Office", forKey: PadLANClient.lastHostNameKey)
+    let transports = Box<[FakeClientTransport]>([])
+    func makeClient() -> PadLANClient {
+        PadLANClient(clientName: "Test", defaults: defaults, transportFactory: { _ in
+            let t = FakeClientTransport()
+            transports.update { $0.append(t) }
+            return t
+        }, browserFactory: { FakeDiscoveryBrowser() })
+    }
+    let client = makeClient()
+    let legacy = try #require(client.savedHosts.first)
+    #expect(client.layoutHostID == legacy.id)
+    let macID = UUID()
+    func authorize(_ name: String, _ id: UUID) throws {
+        client.connect(to: makeHost(name))
+        let transport = try #require(transports.get().last)
+        try transport.emitIncoming(.helloAck(accepted: true, status: .authorized, hostName: name,
+                                              protocolVersion: PadServiceConstants.protocolVersion, reason: nil, hostID: id))
+    }
+    try authorize("Office", macID)
+    try await requireEventually { client.isConnected }
+    #expect(client.layoutHostID == legacy.id)
+    client.connect(to: makeHost("Other"))
+    try #require(transports.get().last).emitIncoming(.helloAck(accepted: false, status: .pendingApproval,
+        hostName: "Other", protocolVersion: PadServiceConstants.protocolVersion, reason: nil))
+    try await requireEventually { if case .awaitingApproval = client.connectionState { true } else { false } }
+    #expect(client.savedHosts.map(\.name) == ["Office"])
+    try authorize("Renamed", macID)
+    try await requireEventually { client.isConnected }
+    #expect(client.layoutHostID == legacy.id)
+    #expect(client.savedHosts.map(\.name) == ["Renamed"])
+    try authorize("Renamed", UUID())
+    try await requireEventually { if case .failed = client.connectionState { true } else { false } }
+    #expect(client.savedHosts.first?.installationID == macID)
+    #expect(makeClient().savedHosts == client.savedHosts)
+}
+
+@Test("Targeted wake preserves the current session unless switching is explicitly requested")
+@MainActor
+func wakeAnotherMac() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { cleanupTestDefaults(defaults, suite: suite) }
+    defaults.set("Home", forKey: PadLANClient.lastHostNameKey)
+    let transports = Box<[FakeClientTransport]>([])
+    let client = PadLANClient(clientName: "Test", defaults: defaults, transportFactory: { _ in
+        let t = FakeClientTransport()
+        transports.update { $0.append(t) }
+        return t
+    }, browserFactory: { FakeDiscoveryBrowser() })
+    let home = try #require(client.savedHosts.first)
+    client.connect(to: makeHost("Work"))
+    let workTransport = try #require(transports.get().last)
+    try workTransport.emitIncoming(.helloAck(accepted: true, status: .authorized, hostName: "Work",
+        protocolVersion: PadServiceConstants.protocolVersion, reason: nil))
+    try await requireEventually { client.isConnected }
+    let work = try #require(client.savedHosts.first)
+    #expect(client.savedHosts.map(\.name) == ["Work", "Home"])
+    var names: [String] = []
+    client.networkWake = { names.append($0) }
+    let session = client.activeSessionID
+    client.wakeOnly(home)
+    try await requireEventually { client.standaloneWakeID == nil }
+    #expect(names == ["Home"])
+    #expect(client.activeSessionID == session && client.isConnected)
+    #expect(client.layoutHostID == work.id)
+    #expect(!workTransport.sentCommands.contains(.wakeDisplay))
+    client.networkWake = { name in
+        names.append(name)
+        try await Task.sleep(for: .seconds(10))
+    }
+    client.wakeAndConnect(to: home)
+    try await requireEventually { names.count == 2 }
+    #expect(names == ["Home", "Home"])
+    #expect(client.wakeTargetName == "Home")
+    #expect(workTransport.isCancelled)
+    #expect(client.layoutHostID == work.id)
+    let homeTransport = try #require(transports.get().last)
+    try homeTransport.emitIncoming(.helloAck(accepted: true, status: .authorized, hostName: "Home",
+        protocolVersion: PadServiceConstants.protocolVersion, reason: nil))
+    try await requireEventually { client.isConnected && client.layoutHostID == home.id }
+    #expect(client.savedHosts.map(\.name) == ["Home", "Work"])
+    client.forget(work)
+    #expect(client.isConnected && client.savedHosts == [home])
+    client.forget(home)
+    #expect(!client.isConnected && client.savedHosts.isEmpty)
+    #expect(defaults.string(forKey: PadLANClient.lastHostNameKey) == nil)
+    client.wakeOnly(home)
+    client.wakeAndConnect(to: work)
+    #expect(client.standaloneWakeID == nil && client.wakeAttempt == nil)
+}
+
+@Test("Wake-only discovery cannot silently reconnect the last Mac")
+@MainActor
+func standaloneWakeDoesNotReconnect() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { cleanupTestDefaults(defaults, suite: suite) }
+    defaults.set("Office", forKey: PadLANClient.lastHostNameKey)
+    let browser = FakeDiscoveryBrowser()
+    let client = PadLANClient(clientName: "Test", defaults: defaults,
+                              transportFactory: { _ in FakeClientTransport() }, browserFactory: { browser })
+    let host = try #require(client.savedHosts.first)
+    client.startBrowsing()
+    client.networkWake = { name in browser.emitHosts([makeHost(name), makeHost(name)]) }
+    client.wakeOnly(host)
+    try await requireEventually { client.standaloneWakeID == nil && !client.discoveredHosts.isEmpty }
+    #expect(client.discoveredHosts.count == 1)
+    #expect(client.activeSessionID == nil)
+    client.connect(to: makeHost("Office"))
+    #expect(client.activeSessionID != nil)
+    client.disconnect()
+}

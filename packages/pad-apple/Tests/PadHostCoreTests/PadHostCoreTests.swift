@@ -988,6 +988,8 @@ struct PadHostServerTrustTests {
         )
         server1.approvePendingDevice()
 
+        let firstID = defaults.string(forKey: "yunpad.hostInstallationID")
+        #expect(firstID != nil)
         // New server instance loads trusted device and authorizes automatically.
         let server2 = PadLANServer(
             executor: executor,
@@ -1006,7 +1008,7 @@ struct PadHostServerTrustTests {
         #expect(server2.pendingDevice == nil)
         #expect(server2.connectedClientID == "iphone-000111")
         #expect(t2.sentCommands.contains { command in
-            if case .helloAck(true, .authorized, _, _, nil, _, _) = command { return true }
+            if case let .helloAck(true, .authorized, _, _, nil, _, _, hostID?) = command { return hostID.uuidString == firstID }
             return false
         })
 

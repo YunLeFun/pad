@@ -261,6 +261,10 @@ public final class PadLANClient {
     public internal(set) var hostAppIcon: Data?
     public internal(set) var hostFrontmostApp: String?
     public internal(set) var hostFrontmostBundleID: String?
+    public private(set) var savedHosts: [PadSavedHost]
+    public var layoutHostID: UUID? {
+        savedHosts.first { $0.name == lastConnectedHostName }?.id
+    }
     public internal(set) var lastConnectedHostName: String?
     public internal(set) var activeSessionID: UUID?
     public internal(set) var pendingApprovalRequest: PadPendingApprovalRequest?
@@ -418,7 +422,9 @@ public final class PadLANClient {
         self.now = now
         self.identity = identity
         self.liveViewReceiverFactory = liveViewReceiverFactory
-        self.lastConnectedHostName = defaults.string(forKey: Self.lastHostNameKey)
+        let lastName = defaults.string(forKey: Self.lastHostNameKey)
+        self.lastConnectedHostName = lastName
+        self.savedHosts = PadSavedHost.load(from: defaults, lastName: lastName)
 
         if let savedID = defaults.string(forKey: Self.clientIDKey),
            !savedID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -431,6 +437,7 @@ public final class PadLANClient {
     }
 
     deinit {
+        standaloneWakeTask?.cancel()
         wakeTask?.cancel()
         probeTimeout?.cancel()
         reconnectTask?.cancel()
@@ -470,7 +477,9 @@ public final class PadLANClient {
                     guard let self, let current = self.browser, ObjectIdentifier(current) == browserToken else {
                         return
                     }
-                    self.discoveredHosts = hosts
+                    // Bonjour may report the same instance on Wi-Fi and AWDL.
+                    var seen = Set<String>()
+                    self.discoveredHosts = hosts.filter { seen.insert($0.name).inserted }
                     self.attemptAutoReconnectIfNeeded()
                 }
             },
@@ -563,6 +572,44 @@ public final class PadLANClient {
         }
     }
 
+    public private(set) var standaloneWakeID: UUID?
+    public private(set) var standaloneWakeNotice: String?
+    @ObservationIgnored private var standaloneWakeTask: Task<Void, Never>?
+
+    /// Resolve a single saved service without changing control sessions or reconnect intent.
+    public func wakeOnly(_ host: PadSavedHost) {
+        guard savedHosts.contains(host), standaloneWakeID == nil, wakeAttempt == nil,
+              pendingApprovalRequest == nil else { return }
+        if isConnected, host.id == layoutHostID {
+            if supportsWakeDisplay { send(.wakeDisplay) }
+            return
+        }
+        // Discovery triggered by a wake-only request must not reconnect this Mac.
+        if canAutoReconnect, (intendedHostName ?? lastConnectedHostName) == host.name {
+            cancelScheduledReconnect()
+            userDisconnected = true
+        }
+        standaloneWakeID = host.id
+        standaloneWakeNotice = nil
+        standaloneWakeTask = Task { @MainActor [weak self, networkWake] in
+            defer {
+                if self?.standaloneWakeID == host.id {
+                    self?.standaloneWakeID = nil
+                    self?.standaloneWakeTask = nil
+                }
+            }
+            do {
+                try await networkWake(host.name)
+                if !Task.isCancelled {
+                    self?.standaloneWakeNotice = "已请求唤醒 \(host.name)，实际状态以设备列表为准。"
+                }
+            } catch {
+                if !Task.isCancelled { self?.standaloneWakeNotice = "无法请求唤醒 \(host.name)，请检查局域网连接。" }
+            }
+        }
+    }
+
+    public private(set) var wakeTargetName: String?
     public private(set) var wakeAttempt: Int?
     public private(set) var wakeError: String?
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
@@ -585,16 +632,35 @@ public final class PadLANClient {
             send(.wakeDisplay)
             return
         }
-        guard let name = lastConnectedHostName else { return }
-        wakeError = nil
+        guard let host = savedHosts.first(where: { $0.name == lastConnectedHostName }) else { return }
+        wakeAndConnect(to: host)
+    }
+
+    public func wakeAndConnect(to host: PadSavedHost) {
+        guard savedHosts.contains(host), pendingApprovalRequest == nil else { return }
+        if isConnected, host.id == layoutHostID {
+            if supportsWakeDisplay { send(.wakeDisplay) }
+            return
+        }
+        cancelWake()
+        if standaloneWakeID == host.id { standaloneWakeTask?.cancel() }
+        let name = host.name
+        wakeTargetName = name
         pendingLiveResume = nil
         wakeAttempt = 1
         startBrowsing()
+        startWakeAttempt(name, attempt: 1)
         wakeTask = Task { @MainActor [weak self, networkWake] in
             for attempt in 1...3 {
                 guard !Task.isCancelled else { return }
-                self?.startWakeAttempt(name, attempt: attempt)
-                do { try await networkWake(name) } catch { break }
+                if attempt > 1 { self?.startWakeAttempt(name, attempt: attempt) }
+                do {
+                    try await networkWake(name)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    // A resolver failure must not abort a working TCP connection.
+                    try? await Task.sleep(for: .seconds(8))
+                }
             }
             guard !Task.isCancelled, let self else { return }
             self.disconnect()
@@ -614,17 +680,27 @@ public final class PadLANClient {
     private func cancelWake() {
         wakeTask?.cancel()
         wakeTask = nil
+        wakeTargetName = nil
         wakeAttempt = nil
         wakeDisplaySession = nil
         wakeError = nil
     }
 
+    public func forget(_ host: PadSavedHost) {
+        guard savedHosts.contains(host) else { return }
+        if standaloneWakeID == host.id { standaloneWakeTask?.cancel() }
+        standaloneWakeNotice = nil
+        if intendedHostName == host.name || wakeTargetName == host.name { disconnect() }
+        if lastConnectedHostName == host.name {
+            lastConnectedHostName = nil
+            defaults.removeObject(forKey: Self.lastHostNameKey)
+        }
+        savedHosts.removeAll { $0.id == host.id }
+        PadSavedHost.save(savedHosts, to: defaults)
+    }
+
     public func clearRememberedHost() {
-        if wakeAttempt != nil { disconnect() }
-        cancelWake()
-        lastConnectedHostName = nil
-        intendedHostName = nil
-        defaults.removeObject(forKey: Self.lastHostNameKey)
+        if let host = savedHosts.first(where: { $0.name == lastConnectedHostName }) { forget(host) }
     }
 
     public func connect(to host: PadDiscoveredHost) {
@@ -958,7 +1034,7 @@ public final class PadLANClient {
             guard probeID == id else { return }
             cancelProbe()
             resumeLiveViewIfReady()
-        case let .helloAck(accepted, status, hostName, _, reason, serverEphemeralKey, challenge):
+        case let .helloAck(accepted, status, hostName, _, reason, serverEphemeralKey, challenge, hostID):
             let displayHost = connectingHostName ?? hostName
             switch status {
             case .challengeRequired:
@@ -990,11 +1066,17 @@ public final class PadLANClient {
                 _ = sendRaw(.authProof(signature: signature), sessionID: sessionID)
             case .authorized where accepted:
                 pendingHandshake = nil
+                if let known = savedHosts.first(where: { $0.name == displayHost })?.installationID,
+                   known != hostID {
+                    terminateConnection(reason: .rejectedOrIncompatible(message: "同名 Mac 的设备标识已变化，请核对后移除旧记录再连接。"),
+                                        expectedSessionID: sessionID)
+                    return
+                }
                 if wakeAttempt != nil {
                     cancelWake()
                     wakeDisplaySession = sessionID
                 }
-                rememberHost(displayHost)
+                rememberHost(displayHost, installationID: hostID)
                 lastAutoReconnectAttempt = nil
                 connectionIssue = nil
                 connectionState = .connected(hostName: displayHost)
@@ -1146,7 +1228,10 @@ public final class PadLANClient {
         }
     }
 
-    private func rememberHost(_ name: String) {
+    private func rememberHost(_ name: String, installationID: UUID?) {
+        standaloneWakeNotice = nil
+        savedHosts = PadSavedHost.authorized(name, installationID: installationID, in: savedHosts)
+        PadSavedHost.save(savedHosts, to: defaults)
         lastConnectedHostName = name
         defaults.set(name, forKey: Self.lastHostNameKey)
     }

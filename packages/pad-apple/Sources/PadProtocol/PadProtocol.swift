@@ -158,7 +158,7 @@ public enum PadCommand: Codable, Equatable, Sendable {
     case motionOffer(port: UInt16, key: Data)
     case motionStart(epoch: UInt64)
     case motionSync(PadMotionSnapshot)
-    case helloAck(accepted: Bool, status: PadHandshakeStatus, hostName: String, protocolVersion: Int, reason: String?, ephemeralPublicKey: Data? = nil, challenge: Data? = nil)
+    case helloAck(accepted: Bool, status: PadHandshakeStatus, hostName: String, protocolVersion: Int, reason: String?, ephemeralPublicKey: Data? = nil, challenge: Data? = nil, hostID: UUID? = nil)
     case ping(id: UUID)
     case pong(id: UUID)
     case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, bracketKeys: Bool? = nil, composerFocus: Bool? = nil, voiceInputActive: Bool? = nil, appSwitcher: Bool? = nil, codexThreads: Bool? = nil, phoneMicrophone: Bool? = nil, codexSelection: Bool? = nil, focusNavigation: Bool? = nil, filePaste: Bool? = nil, codexArchive: Bool? = nil, smartAction: Bool? = nil, dialogPrompts: Bool? = nil, bluetoothReminders: Bool? = nil, wakeDisplay: Bool? = nil, sleepControl: Bool? = nil)
@@ -239,7 +239,7 @@ public enum PadCommand: Codable, Equatable, Sendable {
             return "authProof"
         case .ping: return "ping"
         case .pong: return "pong"
-        case let .helloAck(accepted, status, hostName, version, _, _, _):
+        case let .helloAck(accepted, status, hostName, version, _, _, _, _):
             return "helloAck(\(hostName), \(status.rawValue), accepted=\(accepted), v\(version))"
         case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
             return "hostState(\(hostName): \(appName))"

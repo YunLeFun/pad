@@ -284,3 +284,43 @@ import PadClientCore
     #expect(PadActionCategory.groups(for: []).isEmpty)
     #expect(ids == ["sleep-mac", "save", "lock-screen", "custom-a", "paste", "context-key", "wake-display", "sleep-display"])
 }
+
+@Test func spotlightGroupsWithInputAndLeavesFourSystemActions() {
+    let system = ["lock-screen", "sleep-display", "wake-display", "sleep-mac"]
+    let groups = PadActionCategory.groups(for: ["bare-shift", "spotlight"] + system)
+    #expect(groups.map(\.id) == [.input, .system])
+    #expect(groups.map(\.items) == [["bare-shift", "spotlight"], system])
+}
+
+@Test func eachMacKeepsItsOwnManualLayoutAndInheritsLegacySettings() throws {
+    let suite = "layouts-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let a = UUID()
+    let b = UUID()
+    var legacy = PadLayouts(name: "My layout")
+    legacy.current.more.hidden.insert("cut")
+    legacy.save(to: defaults)
+    var first = PadLayouts.load(from: defaults, defaultName: "Default", hostID: a)
+    #expect(first == legacy)
+    first.installLibrary()
+    first.duplicate(name: "Work")
+    let manual = first.selected
+    first.current.panel.toggle("sleep-display")
+    first.current.strip.order = ["custom-a"]
+    first.current.tools.hidden.remove("capture")
+    first.activate(.codex)
+    first.save(to: defaults, hostID: a)
+    var second = PadLayouts.load(from: defaults, defaultName: "Default", hostID: b)
+    #expect(second == legacy)
+    second.current.more.hidden.remove("cut")
+    second.save(to: defaults, hostID: b)
+    let restored = PadLayouts.load(from: defaults, defaultName: "Default", hostID: a)
+    #expect(restored.selected == manual)
+    #expect(restored.current.panel.order.contains("sleep-display"))
+    #expect(restored.current.strip.order == ["custom-a"])
+    #expect(restored.current.tools.visible.contains("capture"))
+    #expect(restored.current.more.hidden == ["cut"])
+    #expect(PadLayouts.load(from: defaults, defaultName: "Default", hostID: b) == second)
+    #expect(PadLayouts.load(from: defaults, defaultName: "Default") == legacy)
+}

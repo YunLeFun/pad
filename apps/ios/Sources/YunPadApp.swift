@@ -124,6 +124,8 @@ struct ContentView: View {
     @AppStorage("yunpad.shortcuts") var shortcutData = Data()
     @State var showVoiceChoices = false
     @State private var showConnectionStatus = false
+    @State private var showHosts = false
+    @State private var layoutHostID: UUID?
     @State private var connectionPulse = false
     @State private var connectionPulseTask: Task<Void, Never>?
     private enum HardwareVolumeToast: Equatable {
@@ -357,12 +359,34 @@ struct ContentView: View {
             showReturnChoices = false
             activeSecondaryButtonID = nil
         }
+        .onChange(of: client.layoutHostID, initial: true) { _, id in
+            guard layoutHostID != id else { return }
+            // Never apply a draft or temporary foreground preset to another Mac.
+            editingPanel = false
+            editingStrip = false
+            showMore = false
+            showSettings = false
+            layoutHostID = id
+            var restored = PadLayouts.load(defaultName: "默认", hostID: id)
+            restored.installLibrary()
+            lastLayoutActivation = nil
+            if case .following(let preset) = layoutActivation {
+                restored.activate(preset)
+                lastLayoutActivation = preset
+            }
+            layouts = restored
+        }
         .onChange(of: layoutActivation, initial: true) { _, activation in
             guard case .following(let active) = activation, active != lastLayoutActivation else { return }
             lastLayoutActivation = active
             layouts.activate(active)
         }
-        .onChange(of: layouts) { _, value in value.save() }
+        .onChange(of: layouts) { _, value in value.save(hostID: layoutHostID) }
+        .sheet(isPresented: $showHosts) {
+            HostPicker(client: client, layoutName: layouts.current.name, select: selectHost,
+                       disconnect: disconnectHost)
+                .presentationDetents([.medium, .large])
+        }
         .sheet(item: $chatSession, onDismiss: {
             defer { pendingChatView = nil }
             if let pendingChatView, pendingChatView == client.activeSessionID, isCodex {
@@ -446,6 +470,7 @@ struct ContentView: View {
         }
         .onChange(of: client.pendingApprovalRequest) { _, request in
             if request != nil {
+                showHosts = false
                 dismissKeyMenus()
                 chatSession = nil
                 showMore = false
@@ -707,9 +732,9 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    QuickActionGrid(ids: ids, minimum: accessible ? 150 : 82, spacing: 8) { id in
+                    QuickActionGrid(ids: ids) { id in
                         if let item = catalog[id] {
-                            deckButtonView(item, height: accessible ? 84 : 66, hero: false)
+                            deckButtonView(item, height: accessible ? 84 : 62, hero: false)
                                 .disabled(!item.supported || client.pendingApprovalRequest != nil)
                         }
                     }
@@ -859,16 +884,9 @@ struct ContentView: View {
                 TouchpadConnectionStage(
                     client: client,
                     reserveGrip: reserveGrip,
-                    onConnectHost: { host in
-                        touchpadHandle.reset()
-                        client.connect(to: host)
-                    },
+                    onConnectHost: { selectHost(.connect($0)) },
                     onRetry: { client.retryDiscovery() },
-                    onDisconnect: {
-                        touchpadHandle.reset()
-                        if reminders.enabled { reminders.disable(client) }
-                        client.disconnect()
-                    }
+                    onDisconnect: disconnectHost
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
@@ -1165,10 +1183,7 @@ struct ContentView: View {
             ConnectionStatusPopover(
                 client: client,
                 onRetry: { client.retryDiscovery() },
-                onConnectHost: { host in
-                    touchpadHandle.reset()
-                    client.connect(to: host)
-                },
+                onConnectHost: { selectHost(.connect($0)) },
                 onDismiss: { showConnectionStatus = false }
             )
             .presentationCompactAdaptation(.popover)
@@ -1183,65 +1198,61 @@ struct ContentView: View {
         return nil
     }
 
+    private func disconnectHost() {
+        touchpadHandle.reset()
+        if reminders.enabled { reminders.disable(client) }
+        client.disconnect()
+    }
+
+    private func selectHost(_ target: HostSelection) {
+        guard client.pendingApprovalRequest == nil else { return }
+        touchpadHandle.reset()
+        let name = switch target {
+        case .connect(let host): host.name
+        case .wake(let host): host.name
+        }
+        if reminders.enabled, name != client.lastConnectedHostName { reminders.disable(client) }
+        showHosts = false
+        switch target {
+        case .connect(let host): client.connect(to: host)
+        case .wake(let host): client.wakeAndConnect(to: host)
+        }
+    }
+
     private var hostMenu: some View {
         Menu {
             if let connectedHostName {
-                Section("已连接") {
-                    Label("✓ " + connectedHostName, systemImage: hostSymbol(connectedHostName))
-                        .accessibilityLabel("已连接，" + connectedHostName)
-                    if let appName = client.hostFrontmostApp, !appName.isEmpty {
-                        Label {
-                            Text("前台应用 · " + appName)
-                        } icon: {
-                            if let appIcon {
-                                Image(uiImage: appIcon).renderingMode(.original)
+                Label(connectedHostName, systemImage: "checkmark")
+                if let app = client.hostFrontmostApp {
+                    Label("前台应用 · " + app, systemImage: "app.dashed")
+                        .accessibilityIdentifier("yunpad.hostMenu.frontmostApp")
+                }
+            }
+            if client.savedHosts.contains(where: { $0.name != connectedHostName }) {
+                Section("快速切换") {
+                    ForEach(client.savedHosts) { host in
+                        if host.name != connectedHostName {
+                            if let live = client.discoveredHosts.first(where: { $0.name == host.name }) {
+                                Button(host.name, systemImage: hostSymbol(host.name)) { selectHost(.connect(live)) }
                             } else {
-                                Image(systemName: "app.dashed")
+                                Button("唤醒并连接 \(host.name)", systemImage: "sun.max") { selectHost(.wake(host)) }
                             }
                         }
-                        .accessibilityIdentifier("yunpad.hostMenu.frontmostApp")
                     }
                 }
             }
-            let otherHosts = client.discoveredHosts.filter { $0.name != connectedHostName }
-            if !otherHosts.isEmpty {
-                Section("可用设备") {
-                    ForEach(otherHosts) { host in
-                        Button {
-                            touchpadHandle.reset()
-                            client.connect(to: host)
-                        } label: {
-                            Label(host.name, systemImage: hostSymbol(host.name))
-                        }
-                    }
-                }
-            } else if connectedHostName == nil {
-                Label(client.discoveryIssue?.title ?? "局域网暂未发现云板 Mac", systemImage: "desktopcomputer")
-            }
-            Divider()
-            if !client.isConnected, client.canWakeMac, let name = client.lastConnectedHostName {
-                Button("唤醒 \(name)", systemImage: "sun.max.fill") { client.wakeMac() }
-            }
-            Button("重新搜索 Mac", systemImage: "arrow.clockwise") {
-                client.retryDiscovery()
-            }
-            if client.lastConnectedHostName != nil {
-                Button("清除记住的主机", systemImage: "eraser") {
-                    client.clearRememberedHost()
-                }
-            }
-            if client.activeSessionID != nil {
-                Divider()
-                Button("断开连接", systemImage: "xmark.circle", role: .destructive) {
-                    touchpadHandle.reset()
-                    if reminders.enabled { reminders.disable(client) }
-                    client.disconnect()
-                }
+            Button("所有设备", systemImage: "desktopcomputer") { showHosts = true }
+            Button("重新搜索 Mac", systemImage: "arrow.clockwise") { client.retryDiscovery() }
+            if client.activeSessionID != nil || client.wakeAttempt != nil {
+                Button("断开连接", systemImage: "xmark.circle", role: .destructive, action: disconnectHost)
             }
         } label: {
             Label(connectedHostName ?? "连接 Mac", systemImage: hostSymbol(connectedHostName ?? ""))
                 .labelStyle(.iconOnly)
+        } primaryAction: {
+            showHosts = true
         }
+        .accessibilityHint("轻点查看所有设备，长按快速切换常用 Mac")
         .accessibilityIdentifier("yunpad.hostMenu")
     }
 
@@ -1948,6 +1959,7 @@ struct ContentView: View {
 
     private func dismissBlockingOverlays(includeScreenCapture: Bool, includeLiveView: Bool) -> Bool {
         let hadModal = showSettings
+            || showHosts
             || showMore
             || showAppSwitcher
             || showImageRelay
@@ -1955,6 +1967,7 @@ struct ContentView: View {
             || (includeScreenCapture && showScreenCapture)
             || (includeLiveView && showLiveView)
         dismissKeyMenus()
+        showHosts = false
         showSettings = false
         showMore = false
         showAppSwitcher = false

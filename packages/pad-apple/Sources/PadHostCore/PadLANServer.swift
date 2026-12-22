@@ -954,6 +954,15 @@ public final class PadLANServer {
         )
     }
 
+    // Expose the installation identifier only to approved clients, never in Bonjour.
+    private var installationID: UUID {
+        let key = "yunpad.hostInstallationID"
+        if let value = defaults.string(forKey: key), let id = UUID(uuidString: value) { return id }
+        let id = UUID()
+        defaults.set(id.uuidString, forKey: key)
+        return id
+    }
+
     private func promoteSessionToAuthorized(_ session: ClientSession, clientID: String, clientName: String) {
         if let previousID = authorizedSessionID, previousID != session.id {
             removeAndCloseSession(previousID)
@@ -971,7 +980,7 @@ public final class PadLANServer {
                 status: .authorized,
                 hostName: hostNameProvider(),
                 protocolVersion: PadServiceConstants.protocolVersion,
-                reason: nil
+                reason: nil, hostID: installationID
             ),
             to: session
         )
