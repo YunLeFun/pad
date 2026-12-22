@@ -3,7 +3,7 @@
 云板完全支持**个人 Apple Developer Program 账号（\$99/年）**独立打包、公证、测试与上架。双端发布路线如下：
 
 - **iOS 端（`fun.yunle.pad`）**：通过 **TestFlight**（内部/公开测试）与 **App Store** 正式上架。
-- **macOS 伴侣端（`fun.yunle.pad.mac`）**：由于需要非沙盒（`ENABLE_APP_SANDBOX: NO`）调用辅助功能注入全局键鼠事件，**不走 Mac App Store**；采用个人账号的 **Developer ID Application** 签名 + Apple 公证（Notarize）+ DMG 分发（GitHub Releases / `www.yunle.fun/apps/pad/` / Homebrew Cask）。
+- **macOS 伴侣端（`fun.yunle.pad.mac`）**：由于需要非沙盒（`ENABLE_APP_SANDBOX: NO`）调用辅助功能注入全局键鼠事件，**不走 Mac App Store**；采用个人账号的 **Developer ID Application** 签名 + Apple 公证（Notarize）+ DMG 分发（GitHub Releases / `pad.yunle.fun` / Homebrew Cask）。
 
 ---
 
@@ -63,7 +63,7 @@ pnpm release:mac --notarize-asc
      url "https://github.com/YunLeFun/pad/releases/download/v#{version}/YunPadMac-#{version}.dmg"
      name "YunPad"
      desc "Local LAN/AWDL companion host for YunPad iPhone trackpad"
-     homepage "https://www.yunle.fun/apps/pad/"
+     homepage "https://pad.yunle.fun/"
      app "YunPadMac.app"
    end
    ```
@@ -94,13 +94,13 @@ pnpm release:mac --notarize-asc
 
 3. **App Store Connect 填写清单**
    - **Bundle ID**：`fun.yunle.pad`
-   - **隐私政策 URL**：`https://www.yunle.fun/apps/pad/privacy.html`（对应 [apps/site/privacy.html](../apps/site/privacy.html)）
-   - **技术支持 URL**：`https://www.yunle.fun/apps/pad/` 或 `https://github.com/YunLeFun/pad/issues`
+   - **隐私政策 URL**：`https://pad.yunle.fun/privacy`（对应 [apps/site/privacy.html](../apps/site/privacy.html)）
+   - **技术支持 URL**：`https://pad.yunle.fun/` 或 `https://github.com/YunLeFun/pad/issues`
    - **App 隐私营养标签**：选择「不从此 App 收集数据」（与 `apps/ios/Resources/PrivacyInfo.xcprivacy` 一致）
    - **屏幕截图**：准备 iPhone 6.7"/6.9" 真实无隐私数据截图（建议包含主触控板、长按组合键、随身看屏）
 
 4. **App Review 审核备注模板（规避 Guideline 2.1 / 4.2 打回）**
-   > 云板（YunPad）是一款无需登录、纯本地局域网/AWDL 的 iPhone 无线触控板与随身看屏工具，需配合免费的 macOS 菜单栏伴侣端（`YunPadMac`，下载地址：`https://www.yunle.fun/apps/pad/`）使用。
+   > 云板（YunPad）是一款无需登录、纯本地局域网/AWDL 的 iPhone 无线触控板与随身看屏工具，需配合免费的 macOS 菜单栏伴侣端（`YunPadMac`，下载地址：`https://pad.yunle.fun/`）使用。
    >
    > 由于审核环境可能无法直接配对局域网 Mac，我们已附上真机实拍操作演示视频（演示首次 6 位设备码配对、单指移动/双指滚动/右键、语音与文本直传、自定义快捷键及按需随身看屏）：`<在此填写视频链接>`。
    >
@@ -108,13 +108,13 @@ pnpm release:mac --notarize-asc
 
 ---
 
-## 4. 上架与更新 `www.yunle.fun/apps/pad/`
+## 4. 上架与更新 `pad.yunle.fun`
 
-1. **部署静态目录**：将 `apps/site/` 下全部文件部署到 `www.yunle.fun/apps/pad/`：
+1. **自动部署**：`apps/site/` 已通过 Cloudflare Pages 项目 `pad-yunle-fun` 绑定 GitHub 仓库 `YunLeFun/pad`（`main` 分支），输出目录为 `apps/site`，推送到 `main` 后自动构建并发布到 `https://pad.yunle.fun/`：
    - `index.html`、`privacy.html`、`site.css`、`wave.svg`、`yunpad.webp`、`duo-outer.webp`、`duo-inner.webp`、`return.webp`
-2. **尾斜杠 301 重定向（必做）**：确保访问 `/apps/pad` 自动 **301 重定向到 `/apps/pad/`**，否则相对路径 `site.css` / `wave.svg` / `*.webp` 会解析错误。
-3. **上线后追加下载地址**：
-   打开 [apps/site/index.html](../apps/site/index.html)，在 `<dialog id="download">` 中找到两处 `TODO` 注释，把占位 `.dl-badge` 替换为真实的 `.dl-link`（TestFlight 公开链接 & Mac DMG Release 链接），重新部署 `apps/site/` 即可。
+2. **自定义域名与 DNS**：Cloudflare Zone `yunle.fun` 已配置 DNS only CNAME `pad` → `pad-yunle-fun.pages.dev`，并在 Pages 项目绑定 `pad.yunle.fun`。
+3. **更新下载地址**：
+   打开 [apps/site/index.html](../apps/site/index.html)，更新 `<dialog id="download">` 中的 TestFlight / Mac DMG 下载链接后提交并推送至 `main`，即可自动更新站点。
 
 ---
 

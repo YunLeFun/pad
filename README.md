@@ -15,7 +15,7 @@
 | `packages/pad-apple/` | Apple 共享 Swift Package（`PadProtocol`、`PadMotionTransport`、`PadLiveViewTransport`、`PadHostCore`、`PadClientCore`），支持脱离 Xcode 独立运行 `swift test` |
 | `apps/mac/` | macOS 菜单栏伴侣端（`YunPadMac`，`fun.yunle.pad.mac`），负责 Bonjour 广播、首次配对授权、前台 App 感知与 `CGEvent` 注入 |
 | `apps/ios/` | iOS 原生遥控端（`YunPad`，`fun.yunle.pad`），提供 120Hz 多指触控板、Core Haptics 震动、语音/文本直传、前台感知按键面板与按需看屏/截屏 |
-| `apps/site/` | 零依赖静态展示页（部署至 `www.yunle.fun/apps/pad/`） |
+| `apps/site/` | 零依赖静态展示页（部署至 `pad.yunle.fun`） |
 | `docs/mac-voice-trackpad-playbook.md` | 微信输入法 + Magic Trackpad（OpenGestures）实战沉淀手册 |
 | `docs/architecture.md` | 局域网 / AWDL 双通道通信架构设计 |
 | `docs/release.md` | 个人开发者双端发布、公证与 App Store 上架手册 |
