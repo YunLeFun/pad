@@ -17,7 +17,7 @@ export default defineConfig({
     ['meta', { property: 'og:image', content: 'https://pad.yunle.fun/yunpad.webp' }],
     ['meta', { property: 'og:url', content: 'https://pad.yunle.fun/' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
-    ['meta', { name: 'theme-color', content: '#eaf4ff' }],
+    ['meta', { name: 'theme-color', content: '#f7f9fc' }],
   ],
   transformPageData(pageData) {
     const slug = pageData.relativePath
@@ -36,7 +36,6 @@ export default defineConfig({
     logo: '/wave.svg',
     siteTitle: '云板',
     nav: [
-      { text: '首页', link: '/' },
       { text: '使用指南', link: '/guide/', activeMatch: '^/guide/' },
       { text: '研发手记', link: '/notes/', activeMatch: '^/notes/' },
       { text: '通信架构', link: '/architecture/', activeMatch: '^/architecture/' },
@@ -47,7 +46,7 @@ export default defineConfig({
         text: '使用指南',
         items: [
           { text: '快速上手与交互演示', link: '/guide/' },
-          { text: 'Magic Trackpad 语音编程手册', link: '/guide/voice-playbook' },
+          { text: '语音编程手册', link: '/guide/voice-playbook' },
         ],
       },
       {

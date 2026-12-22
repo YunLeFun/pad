@@ -19,14 +19,12 @@ const props = defineProps<Props>()
 
 <style scoped>
 .yun-doc-card {
-  margin: 22px 0;
-  padding: clamp(14px, 2.2vw, 22px);
-  border-radius: 26px;
-  background: var(--yun-glass-solid);
-  border: 1px solid var(--yun-border);
-  box-shadow: var(--yun-edge);
-  backdrop-filter: blur(20px) saturate(140%);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  margin: 28px 0;
+  padding: 20px;
+  border-radius: 20px;
+  background: var(--yun-surface);
+  border: 1px solid var(--yun-hairline);
+  box-shadow: var(--yun-shadow-card);
 }
 
 .yun-doc-card-body :deep(.yun-exhibit) {
@@ -64,14 +62,20 @@ const props = defineProps<Props>()
 .yun-doc-card-caption {
   margin-top: 12px;
   font-size: 13px;
-  color: var(--yun-subtle);
+  color: var(--vp-c-text-3);
   text-align: center;
 }
 
 @media (max-width: 760px) {
   .yun-doc-card {
     padding: 14px;
-    border-radius: 20px;
+    border-radius: 16px;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .yun-doc-card {
+    background: #ffffff;
   }
 }
 </style>
