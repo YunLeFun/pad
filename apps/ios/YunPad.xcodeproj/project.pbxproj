@@ -21,6 +21,7 @@
 		8E1189F1E91ECDD447F82B56 /* ContentView+Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = E57FF8DAA6319D579050F1B0 /* ContentView+Settings.swift */; };
 		97E2F2D9242F506998694B77 /* HapticEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70BCBAFD81FE1CA39809E60 /* HapticEngine.swift */; };
 		A97A6FC3F5E439FC2AB58007 /* AppSwitcherSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 739C06762DFE4214DDC914BC /* AppSwitcherSheet.swift */; };
+		AAF050086019CA1C858747B0 /* MinimalModeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 586BC0E771607FE7AF3B844A /* MinimalModeView.swift */; };
 		B6DE5532A0D4236B313744EC /* ShortcutSymbolPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE2CEAE23E3806313D0351B6 /* ShortcutSymbolPicker.swift */; };
 		BE45E8162B52FA39BDE0C690 /* TouchpadSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = E803E2F6EBBB16C768B5F85E /* TouchpadSurface.swift */; };
 		BFF616CA811C7BB1234943A3 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = C4E98FAE339E2E2A8844F660 /* AppIcon.icon */; };
@@ -40,6 +41,7 @@
 		0A934F3EA744AD5787AD257F /* YunPad.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = YunPad.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		127E8E607A9B522B2CF6D32C /* ShortcutSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutSettings.swift; sourceTree = "<group>"; };
 		4285105006472FAF7436D991 /* HardwareVolumeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardwareVolumeController.swift; sourceTree = "<group>"; };
+		586BC0E771607FE7AF3B844A /* MinimalModeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MinimalModeView.swift; sourceTree = "<group>"; };
 		5D066A02851103EDA708C322 /* ImageRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageRelay.swift; sourceTree = "<group>"; };
 		5F0CA5EBC128E8BEC92477A5 /* SymbolNames.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = SymbolNames.json; sourceTree = "<group>"; };
 		6D1AA06FB940198225607B41 /* FocusNavigationPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusNavigationPad.swift; sourceTree = "<group>"; };
@@ -151,6 +153,7 @@
 				5D066A02851103EDA708C322 /* ImageRelay.swift */,
 				A7DF907B7A613E15AB30243C /* LiveScreenView.swift */,
 				8D60ABA62E29B06D67142F5D /* MainPanelEditor.swift */,
+				586BC0E771607FE7AF3B844A /* MinimalModeView.swift */,
 				9470DD5D5AF3A1686ED6FA3D /* MoreActions.swift */,
 				F0A296DC61A35673F64B824B /* PadFeedback.swift */,
 				BAD1DE997CCEBFB79A652FFD /* ScreenCaptureStudio.swift */,
@@ -273,6 +276,7 @@
 				23AB43DCEDDC86DA3A4C87C2 /* ImageRelay.swift in Sources */,
 				50C0560C81782AEC516197B4 /* LiveScreenView.swift in Sources */,
 				DA4DD6DEAC994EFAE48BECF1 /* MainPanelEditor.swift in Sources */,
+				AAF050086019CA1C858747B0 /* MinimalModeView.swift in Sources */,
 				69174D3B7F06E120B1B8E5B4 /* MoreActions.swift in Sources */,
 				6FD1FF8FE1885C6E271F9CA4 /* PadFeedback.swift in Sources */,
 				CB932A719D8315830CAB03EA /* ScreenCaptureStudio.swift in Sources */,

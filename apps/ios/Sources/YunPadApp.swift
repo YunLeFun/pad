@@ -63,10 +63,10 @@ let fnConflictHint = "微信和微信输入法都用长按 Fn 启动语音时可
 
 struct ContentView: View {
     @Environment(\.scenePhase) var scenePhase
-    @FocusState private var isInputFocused: Bool
+    @FocusState var isInputFocused: Bool
     let reminders = BluetoothReminders.shared
     @State var client = PadLANClient(clientName: UIDevice.current.name)
-    @State private var draftController = PadDraftSubmissionController()
+    @State var draftController = PadDraftSubmissionController()
     @AppStorage("yunpad.pressReturnAfterPaste") var pressReturnAfterPaste = false
     @AppStorage("yunpad.keepAwake") var keepAwakeWhileConnected = true
     @State var pendingTool: (tool: PadTouchpadTool, session: UUID)?
@@ -77,14 +77,14 @@ struct ContentView: View {
     @AppStorage("yunpad.padWidthExpansion") var widthExpansion = 0.0
     @GestureState private var resizeOffset: CGFloat = 0
     @State private var dockHeight: CGFloat = 0
-    @State private var touchpadHandle = TouchpadHandle()
+    @State var touchpadHandle = TouchpadHandle()
     @AppStorage("yunpad.codingGestures") var codingGestures = false
     @AppStorage("yunpad.hardwareVolumeControl") private var hardwareVolumeControl = false
     @AppStorage(PadHardwareVolumeAction.storageKey) private var hardwareVolumeActionRaw = ""
     @State private var volumeVoiceGate = PadVolumeVoiceTriggerGate()
     @AppStorage(PadActionButtonAction.storageKey) var actionButtonAction = PadActionButtonAction.voice
     private let actionBridge = YunPadActionBridge.shared
-    @State private var showImageRelay = false
+    @State var showImageRelay = false
     @State private var sleepRequest: (button: PadDeckButton, session: UUID)?
     @State private var confirmSleep = false
     @State var showMore = false
@@ -138,7 +138,12 @@ struct ContentView: View {
     private static let initialShortcuts = [PadShortcut(id: UUID(uuidString: "D9748F7E-96C0-4F38-92FF-C907258A92EB")!, title: "Skydive", key: .d, modifiers: .command)]
     @State var shortcuts = Self.initialShortcuts
     @State private var appIcon: UIImage?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(PadMinimalStyle.enabledStorageKey) var minimalMode = false
+    @AppStorage(PadMinimalStyle.styleStorageKey) var minimalStyle = PadMinimalStyle.touchpad
+    @State var minimalUtilities = PadMinimalUtilities.load()
+    @State var showMinimalInput = false
+    @GestureState var minimalVoicePressed = false
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     private var appProfile: PadAppProfile {
         PadAppProfile.resolve(
@@ -164,7 +169,7 @@ struct ContentView: View {
     }
 
     private var layoutActivation: LayoutActivation {
-        guard !editingPanel, !editingStrip, !showMore, !showSettings, !showAppSwitcher else { return .paused }
+        guard !minimalMode, !editingPanel, !editingStrip, !showMore, !showSettings, !showAppSwitcher else { return .paused }
         guard client.isConnected else { return .following(nil) }
         guard let preset = PadLayouts.Preset(kind: appProfile.kind) else { return .following(nil) }
         return .following(automaticLayout(preset).wrappedValue ? preset : nil)
@@ -216,8 +221,8 @@ struct ContentView: View {
     @AppStorage("yunpad.localNetworkOnly") var localNetworkOnly = false
     @AppStorage("yunpad.naturalScroll") var naturalScroll = true
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.verticalSizeClass) var verticalSizeClass
+    @Environment(\.colorScheme) var colorScheme
 
     var isTerminal: Bool { appProfile.isTerminal }
 
@@ -230,81 +235,87 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { proxy in
             let split = proxy.size.width >= 640 && !dynamicTypeSize.isAccessibilitySize
-            let metrics = PanelMetrics(size: proxy.size, split: split, editing: isInputFocused)
-            let defaultWidth = min(424, proxy.size.width * 0.49)
-            let defaultHeight = min(dockHeight > 0 ? dockHeight : (metrics.compact ? 240 : 300),
-                                    max(60, proxy.size.height - (metrics.compact ? 220 : 270)))
-            let travel = keysOnly ? 0 : max(0, split ? defaultWidth - 288 : defaultHeight - 64)
-            let saved = split ? widthExpansion : heightExpansion
-            let expansion = editingPanel ? 0 : min(travel, max(0, saved * travel + resizeOffset))
-            let layout = split ? AnyLayout(HStackLayout(spacing: metrics.margin))
-                               : AnyLayout(VStackLayout(spacing: metrics.gap))
-            layout {
-                if !isInputFocused || proxy.size.height >= (split ? 170 : 290) {
-                    VStack(spacing: metrics.gap) {
-                        touchpad(
-                            reserveGrip: !split && !isInputFocused && travel > 0,
-                            reserveSideGrip: split && !isInputFocused && travel > 0
-                        )
-                        .frame(minHeight: keysOnly ? 120 : padMode == .focus && !split && !isInputFocused ? 210 : (padMode == .caret && !split && !isInputFocused ? 140 : 120), maxHeight: .infinity)
-                            .overlay(alignment: split ? .trailing : .bottom) {
-                                if !isInputFocused && travel > 0 {
-                                    resizeGrip(split: split, travel: travel, expansion: expansion)
-                                }
-                            }
-                        if metrics.shallow && !isInputFocused && !editingPanel { shortcutStrip(spacing: metrics.keyGap) }
-                    }
-                    .allowsHitTesting(!editingPanel)
-                    .accessibilityHidden(editingPanel)
-                    .opacity(editingPanel ? 0.55 : 1)
+            Group {
+                if minimalMode {
+                    minimalBody(proxy: proxy, split: split)
                 } else {
-                    Spacer(minLength: 0)
-                }
-                VStack(spacing: metrics.keyGap) {
-                    if isInputFocused {
-                        HStack {
-                            RelayReturnToggle(pressReturnAfterPaste: $pressReturnAfterPaste)
-                            Spacer()
-                            Button {
-                                isInputFocused = false
-                            } label: {
-                                Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(minHeight: 44)
-                            }
-                        }
-                        .padding(.horizontal, 6)
-                    }
-                    if editingPanel {
-                        Label("按住拖动排序，点减号移除", systemImage: "hand.draw")
-                            .font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 36)
-                    } else {
-                        inputRelayBar(spacing: metrics.keyGap).glassGroup()
-                        inlineNotice
-                    }
-                    if !isInputFocused {
-                        ScrollView {
-                            commandDock(metrics: metrics, width: split ? defaultWidth - expansion
-                                        : proxy.size.width - 2 * metrics.margin)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: {
-                                    dockHeight = $0
+                let metrics = PanelMetrics(size: proxy.size, split: split, editing: isInputFocused)
+                let defaultWidth = min(424, proxy.size.width * 0.49)
+                let defaultHeight = min(dockHeight > 0 ? dockHeight : (metrics.compact ? 240 : 300),
+                                        max(60, proxy.size.height - (metrics.compact ? 220 : 270)))
+                let travel = keysOnly ? 0 : max(0, split ? defaultWidth - 288 : defaultHeight - 64)
+                let saved = split ? widthExpansion : heightExpansion
+                let expansion = editingPanel ? 0 : min(travel, max(0, saved * travel + resizeOffset))
+                let layout = split ? AnyLayout(HStackLayout(spacing: metrics.margin))
+                                   : AnyLayout(VStackLayout(spacing: metrics.gap))
+                layout {
+                    if !isInputFocused || proxy.size.height >= (split ? 170 : 290) {
+                        VStack(spacing: metrics.gap) {
+                            touchpad(
+                                reserveGrip: !split && !isInputFocused && travel > 0,
+                                reserveSideGrip: split && !isInputFocused && travel > 0
+                            )
+                            .frame(minHeight: keysOnly ? 120 : padMode == .focus && !split && !isInputFocused ? 210 : (padMode == .caret && !split && !isInputFocused ? 140 : 120), maxHeight: .infinity)
+                                .overlay(alignment: split ? .trailing : .bottom) {
+                                    if !isInputFocused && travel > 0 {
+                                        resizeGrip(split: split, travel: travel, expansion: expansion)
+                                    }
                                 }
+                            if metrics.shallow && !isInputFocused && !editingPanel { shortcutStrip(spacing: metrics.keyGap) }
                         }
-                        .scrollBounceBehavior(.basedOnSize)
-                        // Let interactive glass expand into the gutters without exposing offscreen rows.
-                        .scrollClipDisabled()
-                        .clipShape(Rectangle().inset(by: -metrics.keyGap))
-                        .frame(height: split ? min(dockHeight > 0 ? dockHeight : 160, max(48, proxy.size.height - 100))
-                                             : defaultHeight - expansion)
+                        .allowsHitTesting(!editingPanel)
+                        .accessibilityHidden(editingPanel)
+                        .opacity(editingPanel ? 0.55 : 1)
+                    } else {
+                        Spacer(minLength: 0)
                     }
+                    VStack(spacing: metrics.keyGap) {
+                        if isInputFocused {
+                            HStack {
+                                RelayReturnToggle(pressReturnAfterPaste: $pressReturnAfterPaste)
+                                Spacer()
+                                Button {
+                                    isInputFocused = false
+                                } label: {
+                                    Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(minHeight: 44)
+                                }
+                            }
+                            .padding(.horizontal, 6)
+                        }
+                        if editingPanel {
+                            Label("按住拖动排序，点减号移除", systemImage: "hand.draw")
+                                .font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 36)
+                        } else {
+                            inputRelayBar(spacing: metrics.keyGap).glassGroup()
+                            inlineNotice
+                        }
+                        if !isInputFocused {
+                            ScrollView {
+                                commandDock(metrics: metrics, width: split ? defaultWidth - expansion
+                                            : proxy.size.width - 2 * metrics.margin)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: {
+                                        dockHeight = $0
+                                    }
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                            // Let interactive glass expand into the gutters without exposing offscreen rows.
+                            .scrollClipDisabled()
+                            .clipShape(Rectangle().inset(by: -metrics.keyGap))
+                            .frame(height: split ? min(dockHeight > 0 ? dockHeight : 160, max(48, proxy.size.height - 100))
+                                                 : defaultHeight - expansion)
+                        }
+                    }
+                    .frame(width: split ? defaultWidth - (isInputFocused ? 0 : expansion) : nil)
+                    .layoutPriority(1)
                 }
-                .frame(width: split ? defaultWidth - (isInputFocused ? 0 : expansion) : nil)
-                .layoutPriority(1)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, metrics.margin)
+                .padding(.vertical, metrics.gap - 2)
+                }
             }
             .onChange(of: split) { dismissKeyMenus() }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, metrics.margin)
-            .padding(.vertical, metrics.gap - 2)
         }
         .onAppear { reminders.bind(client) }
         .overlay(alignment: .top) { dialogOverlay }
@@ -342,6 +353,17 @@ struct ContentView: View {
                     .bold()
                     .accessibilityIdentifier("yunpad.panel.done")
                 }
+            } else if minimalMode {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("设置")
+                        .accessibilityIdentifier("yunpad.settings")
+                }
+                ToolbarItem(placement: .principal) { connectionBar }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    minimalStyleToggleButton
+                    minimalExitButton
+                }
             } else {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { showSettings = true } label: { Image(systemName: "gearshape") }
@@ -350,7 +372,14 @@ struct ContentView: View {
                 }
                 ToolbarItem(placement: .principal) { connectionBar }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    LayoutMenu(layouts: $layouts, client: client, automaticLayout: automaticLayout, editing: $editingStrip, editPanel: beginPanelEditing, chips: stripChips)
+                    LayoutMenu(layouts: $layouts, client: client, automaticLayout: automaticLayout, editing: $editingStrip, editPanel: beginPanelEditing, enterMinimalMode: {
+                        HapticEngine.shared.play(.click)
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+                            editingPanel = false
+                            editingStrip = false
+                            minimalMode = true
+                        }
+                    }, chips: stripChips)
                     hostMenu
                 }
             }
@@ -482,6 +511,7 @@ struct ContentView: View {
                 editingPanel = false
                 airMouse.stop()
                 isInputFocused = false
+                showMinimalInput = false
             }
         }
         .task {
@@ -603,6 +633,7 @@ struct ContentView: View {
             dismissKeyMenus()
             authenticationError = nil
             isCaretSelecting = false
+            showMinimalInput = false
             chatSession = nil
             airMouse.cancelIfSessionChanged(activeSessionID: newSessionID)
             draftController.cancelIfSessionChanged(activeSessionID: newSessionID)
@@ -688,6 +719,28 @@ struct ContentView: View {
         .onChange(of: pressReturnAfterPaste) { _, _ in
             HapticEngine.shared.play(.caretTick)
         }
+        .onChange(of: minimalMode) { _, _ in
+            airMouse.stop()
+            touchpadHandle.reset()
+            dismissKeyMenus()
+            showMinimalInput = false
+            isInputFocused = false
+            editingPanel = false
+            editingStrip = false
+            syncFocusNavigation()
+            syncHardwareVolumeMonitoring()
+        }
+        .onChange(of: minimalStyle) { _, _ in
+            airMouse.stop()
+            touchpadHandle.reset()
+            dismissKeyMenus()
+        }
+        .onChange(of: minimalUtilities) { _, value in value.save() }
+        .onChange(of: isInputFocused) { _, focused in
+            if !focused && minimalMode && !showImageRelay && draftController.draftText.isEmpty {
+                showMinimalInput = false
+            }
+        }
     }
 
     private var approvalBinding: Binding<PadPendingApprovalRequest?> {
@@ -700,7 +753,7 @@ struct ContentView: View {
         })
     }
 
-    @ViewBuilder private var inlineNotice: some View {
+    @ViewBuilder var inlineNotice: some View {
         let error = authenticationError ?? client.wakeError ?? draftController.errorMessage
         if let message = error ?? draftController.warningMessage ?? (archiveSucceeded ? "会话已归档" : nil) {
             HStack(spacing: 6) {
@@ -747,6 +800,24 @@ struct ContentView: View {
         .accessibilityIdentifier("yunpad.shortcutGrid")
     }
 
+    @ViewBuilder var volumeToastOverlay: some View {
+        if let volumeToast {
+            HStack(spacing: 6) {
+                Image(systemName: volumeToastSymbol(for: volumeToast))
+                Text(volumeToastTitle(for: volumeToast))
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .capsuleSurface()
+            .padding(.top, 62)
+            .allowsHitTesting(false)
+            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            .accessibilityHidden(true)
+        }
+    }
+
     private func touchpad(reserveGrip: Bool, reserveSideGrip: Bool) -> some View {
         Group {
             if keysOnly && client.isConnected {
@@ -756,40 +827,26 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .top) {
-            if let volumeToast {
-                HStack(spacing: 6) {
-                    Image(systemName: volumeToastSymbol(for: volumeToast))
-                    Text(volumeToastTitle(for: volumeToast))
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .capsuleSurface()
-                .padding(.top, 62)
-                .allowsHitTesting(false)
-                .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                .accessibilityHidden(true)
-            }
+            volumeToastOverlay
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: client.isConnected)
         .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: client.connectionState)
         .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: client.discoveredHosts.map(\.id))
     }
 
-    private func touchpadSurface(reserveGrip: Bool, reserveSideGrip: Bool) -> some View {
+    func touchpadSurface(reserveGrip: Bool, reserveSideGrip: Bool, minimal: Bool = false) -> some View {
         let session = client.isConnected && scenePhase == .active && client.pendingApprovalRequest == nil
             ? client.activeSessionID : nil
         let dark = colorScheme == .dark
         return TouchpadSurface(
-            mode: padMode,
-            isCaretSelecting: isCaretSelecting,
+            mode: minimal ? .pointer : padMode,
+            isCaretSelecting: minimal ? false : isCaretSelecting,
             naturalScroll: naturalScroll,
             sessionID: session,
             handle: touchpadHandle,
             codingGestures: codingGestures,
             showsHint: client.isConnected,
-            scrollInset: reserveSideGrip ? sideGripWidth : 0,
+            scrollInset: minimal || !reserveSideGrip ? 0 : sideGripWidth,
             onShortcut: { id in
                 guard let session, client.activeSessionID == session,
                       let button = PadDeckProfile.vibeCodingDefault.first(where: { $0.id == id }) else { return }
@@ -800,7 +857,7 @@ struct ContentView: View {
             guard let session, let client, client.activeSessionID == session, client.isConnected else { return }
             client.send(command)
         }
-        .allowsHitTesting(padMode != .focus)
+        .allowsHitTesting(minimal || padMode != .focus)
         .shadow(color: .black.opacity(dark ? 0.24 : 0.07), radius: 14, y: 6)
         .overlay {
             let rim = RoundedRectangle(cornerRadius: 28, style: .continuous)
@@ -825,7 +882,7 @@ struct ContentView: View {
             .allowsHitTesting(false)
         }
         .overlay {
-            if client.isConnected {
+            if !minimal && client.isConnected {
                 VStack {
                     HStack(spacing: 0) {
                         modeSwitcher
@@ -1198,13 +1255,13 @@ struct ContentView: View {
         return nil
     }
 
-    private func disconnectHost() {
+    func disconnectHost() {
         touchpadHandle.reset()
         if reminders.enabled { reminders.disable(client) }
         client.disconnect()
     }
 
-    private func selectHost(_ target: HostSelection) {
+    func selectHost(_ target: HostSelection) {
         guard client.pendingApprovalRequest == nil else { return }
         touchpadHandle.reset()
         let name = switch target {
@@ -1281,7 +1338,7 @@ struct ContentView: View {
         }
     }
 
-    private func inputRelayBar(spacing: CGFloat) -> some View {
+    func inputRelayBar(spacing: CGFloat) -> some View {
         let hasDraft = !draftController.draftText.isEmpty
         return HStack(spacing: spacing) {
             Button {
@@ -1334,7 +1391,7 @@ struct ContentView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var panelActions: [QuickAction] {
+    var panelActions: [QuickAction] {
         QuickAction.mainPanel(deck: activeDeck, terminal: isTerminal, extended: client.supportsExtendedKeys,
                               connected: client.isConnected, wakeDisplay: client.canWakeMac, sleepControl: client.supportsSleepControl,
                               bundle: client.hostFrontmostBundleID, shortcuts: shortcuts)
@@ -1549,7 +1606,7 @@ struct ContentView: View {
         .shortcutSurface()
     }
 
-    private func heroTitle(_ button: PadDeckButton) -> String {
+    func heroTitle(_ button: PadDeckButton) -> String {
         if button.id == "voice-f6" {
             if client.phoneMicrophoneActive { return client.phoneMicrophoneRecording ? "停止录音" : "取消连接" }
             if client.voiceInputActive { return "停止 Mac 听写" }
@@ -1558,7 +1615,7 @@ struct ContentView: View {
         return currentReturn.displayName
     }
 
-    private func deckButtonView(_ item: QuickAction, height: CGFloat, hero: Bool) -> some View {
+    func deckButtonView(_ item: QuickAction, height: CGFloat, hero: Bool) -> some View {
         let button = item.button
         let phone = button.id == "voice-f6" && client.usesPhoneMicrophone(preferred: phoneDictation)
         let listening = button.id == "voice-f6" && (phone ? client.phoneMicrophoneRecording : client.voiceInputActive)
@@ -1787,7 +1844,7 @@ struct ContentView: View {
         PadActionVisuals.shortCaption(for: button)
     }
 
-    private func performHero(_ button: PadDeckButton) {
+    func performHero(_ button: PadDeckButton) {
         guard button.id == "return" else { return perform(button) }
         perform(PadDeckButton(id: button.id, title: currentReturn.displayName, subtitle: currentReturn.rawValue,
                               systemImage: button.systemImage, command: currentReturn.command, style: button.style))
@@ -2079,7 +2136,7 @@ struct ContentView: View {
     }
 
     private func syncFocusNavigation() {
-        let shouldRun = !keysOnly && padMode == .focus
+        let shouldRun = !minimalMode && !keysOnly && padMode == .focus
             && scenePhase == .active
             && client.isConnected
             && client.supportsFocusNavigation

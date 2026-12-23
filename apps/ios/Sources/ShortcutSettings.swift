@@ -311,6 +311,7 @@ struct LayoutMenu: View {
     @State private var showingLibrary = false
     @Binding var editing: Bool
     let editPanel: () -> Void
+    let enterMinimalMode: () -> Void
     let chips: [PadStripItem]
     @State private var naming = false
     @State private var copying = false
@@ -319,6 +320,9 @@ struct LayoutMenu: View {
 
     var body: some View {
         Menu {
+            Button("极简模式", systemImage: "arrow.down.right.and.arrow.up.left", action: enterMinimalMode)
+                .accessibilityIdentifier("yunpad.minimal.enter")
+            Divider()
             Picker("切换布局", selection: Binding(get: { layouts.selected }, set: { layouts.select($0) })) {
                 ForEach(layouts.items) { layout in
                     Label { Text(layout.name) } icon: { icons.image(layout) }.tag(layout.id)

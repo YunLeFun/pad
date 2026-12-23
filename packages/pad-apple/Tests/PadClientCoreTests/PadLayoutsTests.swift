@@ -324,3 +324,84 @@ import PadClientCore
     #expect(PadLayouts.load(from: defaults, defaultName: "Default", hostID: b) == second)
     #expect(PadLayouts.load(from: defaults, defaultName: "Default") == legacy)
 }
+
+@Test func minimalStyleDefaultsTogglesAndPersists() throws {
+    #expect(PadMinimalStyle.resolve(storedRawValue: nil) == .touchpad)
+    #expect(PadMinimalStyle.resolve(storedRawValue: "unknown") == .touchpad)
+    #expect(PadMinimalStyle.resolve(storedRawValue: PadMinimalStyle.touchpad.rawValue) == .touchpad)
+    #expect(PadMinimalStyle.resolve(storedRawValue: PadMinimalStyle.largeButtons.rawValue) == .largeButtons)
+    #expect(PadMinimalStyle.touchpad.toggled == .largeButtons)
+    #expect(PadMinimalStyle.largeButtons.toggled == .touchpad)
+
+    for style in PadMinimalStyle.allCases {
+        let encoded = try JSONEncoder().encode(style)
+        let decoded = try JSONDecoder().decode(PadMinimalStyle.self, from: encoded)
+        #expect(decoded == style)
+    }
+
+    let suite = "minimal-\(UUID())"
+    let defaults = makeInMemoryTestDefaults(suite: suite)
+    defer { cleanupTestDefaults(defaults, suite: suite) }
+
+    defaults.set(true, forKey: PadMinimalStyle.enabledStorageKey)
+    defaults.set(PadMinimalStyle.largeButtons.rawValue, forKey: PadMinimalStyle.styleStorageKey)
+    #expect(defaults.bool(forKey: PadMinimalStyle.enabledStorageKey))
+    #expect(PadMinimalStyle.resolve(storedRawValue: defaults.string(forKey: PadMinimalStyle.styleStorageKey)) == .largeButtons)
+
+    for id in PadMinimalStyle.coreSecondaryActionIDs {
+        #expect(PadMainPanel.defaults.contains(id))
+    }
+}
+
+@Test func minimalUtilitiesSanitizeToggleReorderAndPersistEmpty() throws {
+    #expect(PadMinimalUtilities().order == ["undo-voice", "backspace", "escape", PadMinimalUtilities.keyboardID])
+
+    let sanitized = PadMinimalUtilities(order: [
+        "voice-f6", "return", "more", "copy", "copy", "tab", "paste", "find", "save"
+    ])
+    #expect(sanitized.order == ["copy", "tab", "paste", "find"])
+
+    var utilities = PadMinimalUtilities(order: ["undo-voice", "backspace"])
+    #expect(!utilities.isFull)
+    let addedTab = utilities.toggle("tab")
+    let addedCopy = utilities.toggle("copy")
+    #expect(addedTab && addedCopy)
+    #expect(utilities.isFull)
+    let addedPaste = utilities.toggle("paste")
+    #expect(!addedPaste)
+    #expect(utilities.order == ["undo-voice", "backspace", "tab", "copy"])
+
+    utilities.move(fromOffsets: IndexSet(integer: 0), toOffset: 2)
+    #expect(utilities.order == ["backspace", "undo-voice", "tab", "copy"])
+    utilities.move(fromOffsets: IndexSet(integer: 3), toOffset: 0)
+    #expect(utilities.order == ["copy", "backspace", "undo-voice", "tab"])
+    utilities.move(fromOffsets: IndexSet(integer: 1), toOffset: 4)
+    #expect(utilities.order == ["copy", "undo-voice", "tab", "backspace"])
+
+    let scoped = PadMinimalUtilities(order: ["custom-1", "copy", PadMinimalUtilities.keyboardID])
+    #expect(scoped.visible(available: ["copy", "tab"]) == ["copy", PadMinimalUtilities.keyboardID])
+    #expect(scoped.order == ["custom-1", "copy", PadMinimalUtilities.keyboardID])
+
+    let removedCopy = utilities.toggle("copy")
+    let removedUndo = utilities.toggle("undo-voice")
+    let removedTab = utilities.toggle("tab")
+    let removedBackspace = utilities.toggle("backspace")
+    #expect(removedCopy && removedUndo && removedTab && removedBackspace)
+    #expect(utilities.order.isEmpty)
+
+    let suite = "minimal-utils-\(UUID())"
+    let defaults = makeInMemoryTestDefaults(suite: suite)
+    defer { cleanupTestDefaults(defaults, suite: suite) }
+
+    #expect(PadMinimalUtilities.load(from: defaults) == PadMinimalUtilities())
+    utilities.save(to: defaults)
+    #expect(PadMinimalUtilities.load(from: defaults).order.isEmpty)
+
+    let filled = PadMinimalUtilities(order: ["copy", PadMinimalUtilities.keyboardID])
+    filled.save(to: defaults)
+    #expect(PadMinimalUtilities.load(from: defaults) == filled)
+
+    let raw = try JSONEncoder().encode(["order": ["voice-f6", "tab", "tab", "copy", "paste", "find", "save"]])
+    defaults.set(raw, forKey: PadMinimalUtilities.storageKey)
+    #expect(PadMinimalUtilities.load(from: defaults).order == ["tab", "copy", "paste", "find"])
+}

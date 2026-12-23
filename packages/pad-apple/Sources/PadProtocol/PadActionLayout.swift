@@ -77,6 +77,102 @@ public enum PadTouchpadTool: String, CaseIterable, Sendable {
     public static let defaults = PadActionLayout(order: ids, hidden: [capture.rawValue, airMouse.rawValue])
 }
 
+/// Preferred layout style inside iOS Minimal Mode.
+public enum PadMinimalStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case touchpad
+    case largeButtons
+
+    public static let enabledStorageKey = "yunpad.minimalMode"
+    public static let styleStorageKey = "yunpad.minimalStyle"
+    public static let coreSecondaryActionIDs = ["undo-voice", "backspace", "escape"]
+
+    public var id: String { rawValue }
+
+    public var toggled: Self {
+        self == .touchpad ? .largeButtons : .touchpad
+    }
+
+    public static func resolve(storedRawValue: String?) -> Self {
+        storedRawValue.flatMap(Self.init(rawValue:)) ?? .touchpad
+    }
+}
+
+/// Persisted selection and order for the 0–4 auxiliary keys in iOS Minimal Mode.
+public struct PadMinimalUtilities: Codable, Equatable, Sendable {
+    public static let storageKey = "yunpad.minimalUtilities"
+    public static let keyboardID = "minimal-keyboard"
+    public static let maxCount = 4
+    public static let defaults = ["undo-voice", "backspace", "escape", keyboardID]
+    private static let excludedIDs: Set<String> = ["voice-f6", "return", "more"]
+
+    public var order: [String]
+
+    public init(order: [String] = Self.defaults) {
+        self.order = Self.sanitized(order)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawOrder = try container.decode([String].self, forKey: .order)
+        self.order = Self.sanitized(rawOrder)
+    }
+
+    public static func sanitized(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for id in ids where !id.isEmpty && !excludedIDs.contains(id) && seen.insert(id).inserted {
+            result.append(id)
+            if result.count == maxCount { break }
+        }
+        return result
+    }
+
+    public var isFull: Bool { order.count >= Self.maxCount }
+
+    @discardableResult
+    public mutating func toggle(_ id: String) -> Bool {
+        if let index = order.firstIndex(of: id) {
+            order.remove(at: index)
+            return true
+        }
+        guard !id.isEmpty, !Self.excludedIDs.contains(id), !isFull else { return false }
+        order.append(id)
+        return true
+    }
+
+    public mutating func move(fromOffsets source: IndexSet, toOffset destination: Int) {
+        let validSource = source.filter { order.indices.contains($0) }
+        guard !validSource.isEmpty else { return }
+        let moving = validSource.map { order[$0] }
+        let removedBeforeDestination = validSource.filter { $0 < destination }.count
+        for index in validSource.reversed() {
+            order.remove(at: index)
+        }
+        let insertion = max(0, min(order.count, destination - removedBeforeDestination))
+        order.insert(contentsOf: moving, at: insertion)
+        order = Self.sanitized(order)
+    }
+
+    public func visible(available: Set<String>) -> [String] {
+        let allowed = available.union([Self.keyboardID])
+        return order.filter { allowed.contains($0) }
+    }
+
+    public static func load(from defaults: UserDefaults = .standard) -> Self {
+        guard let data = defaults.data(forKey: storageKey),
+              let saved = try? JSONDecoder().decode(Self.self, from: data) else {
+            return Self()
+        }
+        return saved
+    }
+
+    public func save(to defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) {
+            defaults.set(data, forKey: Self.storageKey)
+        }
+    }
+}
+
 /// Stores only visible slots. Commands and per-app availability are resolved at display time.
 public struct PadMainPanel: Codable, Equatable, Sendable {
     public static let defaults = ["voice-f6", "return", "escape", "tab", "undo-voice", "backspace",

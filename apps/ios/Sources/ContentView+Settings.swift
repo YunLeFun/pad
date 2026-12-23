@@ -227,6 +227,35 @@ extension ContentView {
         NavigationStack {
             Form {
                 ActionPaletteSettings()
+                Section {
+                    Toggle("极简模式", isOn: $minimalMode)
+                        .accessibilityIdentifier("yunpad.settings.minimalMode")
+                    Picker("极简样式", selection: $minimalStyle) {
+                        Text("触控板").tag(PadMinimalStyle.touchpad)
+                        Text("大按钮").tag(PadMinimalStyle.largeButtons)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("yunpad.settings.minimalStyle")
+                    NavigationLink {
+                        MinimalUtilityEditor(
+                            utilities: $minimalUtilities,
+                            actions: minimalUtilityCandidates,
+                            shortcuts: shortcuts
+                        )
+                    } label: {
+                        LabeledContent {
+                            Text(minimalUtilities.order.isEmpty ? "不显示" : "\(minimalUtilities.order.count)/\(PadMinimalUtilities.maxCount) 个")
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            Label("底排辅助键", systemImage: "square.grid.2x2")
+                        }
+                    }
+                    .accessibilityIdentifier("yunpad.settings.minimalUtilities")
+                } header: {
+                    Text("极简模式")
+                } footer: {
+                    Text("仅保留语音输入、回车与 0–\(PadMinimalUtilities.maxCount) 个自定义辅助键，并暂停应用自动切换布局。在极简界面右上角可随时切换「触控板」与「大按钮」，默认记住上次状态。")
+                }
                 Section("输入与操控") {
                     NavigationLink {
                         inputSettings
