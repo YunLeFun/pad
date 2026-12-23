@@ -235,87 +235,99 @@ struct ContentView: View {
                            systemImage: "return", command: PadQueueShortcut.shiftEnter.command)]
     }
 
+    private func standardBody(proxy: GeometryProxy, split: Bool) -> some View {
+        let metrics = PanelMetrics(size: proxy.size, split: split, editing: isInputFocused)
+        let defaultWidth = min(424, proxy.size.width * 0.49)
+        let defaultHeight = min(dockHeight > 0 ? dockHeight : (metrics.compact ? 240 : 300),
+                                max(60, proxy.size.height - (metrics.compact ? 220 : 270)))
+        let travel = keysOnly ? 0 : max(0, split ? defaultWidth - 288 : defaultHeight - 64)
+        let saved = split ? widthExpansion : heightExpansion
+        let expansion = editingPanel ? 0 : min(travel, max(0, saved * travel + resizeOffset))
+        let layout = split ? AnyLayout(HStackLayout(spacing: metrics.margin))
+                           : AnyLayout(VStackLayout(spacing: metrics.gap))
+        return layout {
+            if !isInputFocused || proxy.size.height >= (split ? 170 : 290) {
+                VStack(spacing: metrics.gap) {
+                    touchpad(
+                        reserveGrip: !split && !isInputFocused && travel > 0,
+                        reserveSideGrip: split && !isInputFocused && travel > 0
+                    )
+                    .frame(minHeight: keysOnly ? 120 : padMode == .focus && !split && !isInputFocused ? 210 : (padMode == .caret && !split && !isInputFocused ? 140 : 120), maxHeight: .infinity)
+                        .overlay(alignment: split ? .trailing : .bottom) {
+                            if !isInputFocused && travel > 0 {
+                                resizeGrip(split: split, travel: travel, expansion: expansion)
+                            }
+                        }
+                    if metrics.shallow && !isInputFocused && !editingPanel { shortcutStrip(spacing: metrics.keyGap) }
+                }
+                .allowsHitTesting(!editingPanel)
+                .accessibilityHidden(editingPanel)
+                .opacity(editingPanel ? 0.55 : 1)
+            } else {
+                Spacer(minLength: 0)
+            }
+            VStack(spacing: metrics.keyGap) {
+                if isInputFocused {
+                    HStack {
+                        RelayReturnToggle(pressReturnAfterPaste: $pressReturnAfterPaste)
+                        Spacer()
+                        Button {
+                            isInputFocused = false
+                        } label: {
+                            Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
+                                .font(.subheadline.weight(.medium))
+                                .frame(minHeight: 44)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                }
+                if editingPanel {
+                    Label("按住拖动排序，点减号移除", systemImage: "hand.draw")
+                        .font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 36)
+                } else {
+                    inputRelayBar(spacing: metrics.keyGap).glassGroup()
+                    inlineNotice
+                }
+                if !isInputFocused {
+                    ScrollView {
+                        commandDock(metrics: metrics, width: split ? defaultWidth - expansion
+                                    : proxy.size.width - 2 * metrics.margin)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: {
+                                dockHeight = $0
+                            }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    // Let interactive glass expand into the gutters without exposing offscreen rows.
+                    .scrollClipDisabled()
+                    .clipShape(Rectangle().inset(by: -metrics.keyGap))
+                    .frame(height: split ? min(dockHeight > 0 ? dockHeight : 160, max(48, proxy.size.height - 100))
+                                         : defaultHeight - expansion)
+                }
+            }
+            .frame(width: split ? defaultWidth - (isInputFocused ? 0 : expansion) : nil)
+            .layoutPriority(1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, metrics.margin)
+        .padding(.vertical, metrics.gap - 2)
+    }
+
     var body: some View {
+        withControlObservers(
+            withLayoutAndSessionObservers(
+                withSheets(mainStage)
+            )
+        )
+    }
+
+    private var mainStage: some View {
         GeometryReader { proxy in
             let split = proxy.size.width >= 640 && !dynamicTypeSize.isAccessibilitySize
             Group {
                 if minimalMode {
                     minimalBody(proxy: proxy, split: split)
                 } else {
-                let metrics = PanelMetrics(size: proxy.size, split: split, editing: isInputFocused)
-                let defaultWidth = min(424, proxy.size.width * 0.49)
-                let defaultHeight = min(dockHeight > 0 ? dockHeight : (metrics.compact ? 240 : 300),
-                                        max(60, proxy.size.height - (metrics.compact ? 220 : 270)))
-                let travel = keysOnly ? 0 : max(0, split ? defaultWidth - 288 : defaultHeight - 64)
-                let saved = split ? widthExpansion : heightExpansion
-                let expansion = editingPanel ? 0 : min(travel, max(0, saved * travel + resizeOffset))
-                let layout = split ? AnyLayout(HStackLayout(spacing: metrics.margin))
-                                   : AnyLayout(VStackLayout(spacing: metrics.gap))
-                layout {
-                    if !isInputFocused || proxy.size.height >= (split ? 170 : 290) {
-                        VStack(spacing: metrics.gap) {
-                            touchpad(
-                                reserveGrip: !split && !isInputFocused && travel > 0,
-                                reserveSideGrip: split && !isInputFocused && travel > 0
-                            )
-                            .frame(minHeight: keysOnly ? 120 : padMode == .focus && !split && !isInputFocused ? 210 : (padMode == .caret && !split && !isInputFocused ? 140 : 120), maxHeight: .infinity)
-                                .overlay(alignment: split ? .trailing : .bottom) {
-                                    if !isInputFocused && travel > 0 {
-                                        resizeGrip(split: split, travel: travel, expansion: expansion)
-                                    }
-                                }
-                            if metrics.shallow && !isInputFocused && !editingPanel { shortcutStrip(spacing: metrics.keyGap) }
-                        }
-                        .allowsHitTesting(!editingPanel)
-                        .accessibilityHidden(editingPanel)
-                        .opacity(editingPanel ? 0.55 : 1)
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                    VStack(spacing: metrics.keyGap) {
-                        if isInputFocused {
-                            HStack {
-                                RelayReturnToggle(pressReturnAfterPaste: $pressReturnAfterPaste)
-                                Spacer()
-                                Button {
-                                    isInputFocused = false
-                                } label: {
-                                    Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
-                                        .font(.subheadline.weight(.medium))
-                                        .frame(minHeight: 44)
-                                }
-                            }
-                            .padding(.horizontal, 6)
-                        }
-                        if editingPanel {
-                            Label("按住拖动排序，点减号移除", systemImage: "hand.draw")
-                                .font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 36)
-                        } else {
-                            inputRelayBar(spacing: metrics.keyGap).glassGroup()
-                            inlineNotice
-                        }
-                        if !isInputFocused {
-                            ScrollView {
-                                commandDock(metrics: metrics, width: split ? defaultWidth - expansion
-                                            : proxy.size.width - 2 * metrics.margin)
-                                    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: {
-                                        dockHeight = $0
-                                    }
-                            }
-                            .scrollBounceBehavior(.basedOnSize)
-                            // Let interactive glass expand into the gutters without exposing offscreen rows.
-                            .scrollClipDisabled()
-                            .clipShape(Rectangle().inset(by: -metrics.keyGap))
-                            .frame(height: split ? min(dockHeight > 0 ? dockHeight : 160, max(48, proxy.size.height - 100))
-                                                 : defaultHeight - expansion)
-                        }
-                    }
-                    .frame(width: split ? defaultWidth - (isInputFocused ? 0 : expansion) : nil)
-                    .layoutPriority(1)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, metrics.margin)
-                .padding(.vertical, metrics.gap - 2)
+                    standardBody(proxy: proxy, split: split)
                 }
             }
             .onChange(of: split) { dismissKeyMenus() }
@@ -387,363 +399,379 @@ struct ContentView: View {
                 }
             }
         }
-        .onChange(of: client.hostFrontmostBundleID) {
-            showReturnChoices = false
-            activeSecondaryButtonID = nil
-        }
-        .onChange(of: client.layoutHostID, initial: true) { _, id in
-            guard layoutHostID != id else { return }
-            // Never apply a draft or temporary foreground preset to another Mac.
-            editingPanel = false
-            editingStrip = false
-            showMore = false
-            showSettings = false
-            layoutHostID = id
-            var restored = PadLayouts.load(defaultName: "默认", hostID: id)
-            restored.installLibrary()
-            lastLayoutActivation = nil
-            if case .following(let preset) = layoutActivation {
-                restored.activate(preset)
-                lastLayoutActivation = preset
+    }
+
+    private func withSheets<V: View>(_ content: V) -> some View {
+        content
+            .sheet(isPresented: $showHosts) {
+                HostPicker(client: client, layoutName: layouts.current.name, select: selectHost,
+                           disconnect: disconnectHost)
+                    .presentationDetents([.medium, .large])
             }
-            layouts = restored
-        }
-        .onChange(of: layoutActivation, initial: true) { _, activation in
-            guard case .following(let active) = activation, active != lastLayoutActivation else { return }
-            lastLayoutActivation = active
-            layouts.activate(active)
-        }
-        .onChange(of: layouts) { _, value in value.save(hostID: layoutHostID) }
-        .sheet(isPresented: $showHosts) {
-            HostPicker(client: client, layoutName: layouts.current.name, select: selectHost,
-                       disconnect: disconnectHost)
-                .presentationDetents([.medium, .large])
-        }
-        .sheet(item: $chatSession, onDismiss: {
-            defer { pendingChatView = nil }
-            if let pendingChatView, pendingChatView == client.activeSessionID, isCodex {
-                presentTool(.liveView)
-            }
-        }) { session in
-            CodexChatSwitcher(client: client, session: session.id, archive: archiveThread) {
-                pendingChatView = session.id
-                chatSession = nil
-            }
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-        }
-        .archiveConfirmation($archiveCandidate, archive: archiveThread)
-        .onChange(of: client.activeSessionID) { _, _ in archiveCandidate = nil }
-        .task(id: client.codexBrowser.lastArchiveRequest) {
-            archiveSucceeded = false
-            guard client.codexBrowser.lastArchiveRequest != nil else { return }
-            HapticEngine.shared.play(.destructive)
-            archiveSucceeded = true
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled { archiveSucceeded = false }
-        }
-        .task(id: codexSelectionSession) {
-            if let session = codexSelectionSession {
-                await client.observeCodexSelection(session: session)
-            }
-        }
-        .onChange(of: client.codexBrowser.error) { _, message in
-            if chatSession == nil, let message { authenticationError = message }
-        }
-        .onChange(of: isCodex) { _, active in
-            if !active { chatSession = nil }
-        }
-        .sheet(isPresented: $showSettings) { settings }
-        .sheet(isPresented: $showImageRelay) { ImageRelay(client: client) }
-        .fullScreenCover(isPresented: $showScreenCapture) { ScreenCaptureStudio(client: client, showAirMouse: layouts.current.tools.visible.contains(PadTouchpadTool.airMouse.rawValue)) }
-        .fullScreenCover(isPresented: $showLiveView) {
-            LiveScreenView(client: client, naturalScroll: naturalScroll, phoneDictation: phoneDictation,
-                           showAirMouse: layouts.current.tools.visible.contains(PadTouchpadTool.airMouse.rawValue))
-        }
-        .sheet(isPresented: $showMore, onDismiss: {
-            if sleepRequest != nil { confirmSleep = true }
-            defer { pendingTool = nil }
-            if let pendingTool, pendingTool.session == client.activeSessionID {
-                presentTool(pendingTool.tool)
-            }
-        }) {
-            moreFunctions
+            .sheet(item: $chatSession, onDismiss: {
+                defer { pendingChatView = nil }
+                if let pendingChatView, pendingChatView == client.activeSessionID, isCodex {
+                    presentTool(.liveView)
+                }
+            }) { session in
+                CodexChatSwitcher(client: client, session: session.id, archive: archiveThread) {
+                    pendingChatView = session.id
+                    chatSession = nil
+                }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-        }
-        .alert("让 \(connectedHostName ?? "Mac") 进入睡眠？", isPresented: $confirmSleep) {
-            Button("取消", role: .cancel) { sleepRequest = nil }
-            Button("睡眠", role: .destructive) {
-                defer { sleepRequest = nil }
-                guard let request = sleepRequest, request.session == client.activeSessionID else { return }
-                perform(request.button, sleepConfirmed: true)
             }
-        } message: {
-            Text("整机睡眠会暂停运行中的任务，云板连接可能断开。只想关闭显示器，请选「熄屏」。")
-        }
-        .sheet(item: approvalBinding) { request in
-            ApprovalSheet(client: client, request: request)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showAppSwitcher) {
-            AppSwitcherSheet(client: client)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
-        .onChange(of: client.isConnected) { _, connected in
-            if !connected { showAppSwitcher = false }
-        }
-        .onChange(of: shortcutData, initial: true) { _, data in
-            shortcuts = data.isEmpty ? Self.initialShortcuts : (try? JSONDecoder().decode([PadShortcut].self, from: data)) ?? []
-        }
-        .onChange(of: client.hostAppIcon, initial: true) { _, data in
-            appIcon = data.flatMap { UIImage(data: $0) }
-        }
-        .onChange(of: client.pendingApprovalRequest) { _, request in
-            if request != nil {
-                showHosts = false
-                dismissKeyMenus()
-                chatSession = nil
-                showMore = false
-                showImageRelay = false
-                showScreenCapture = false
-                showLiveView = false
-                showAppSwitcher = false
-                showSettings = false
-                editingPanel = false
-                airMouse.stop()
-                isInputFocused = false
-                showMinimalInput = false
+            .archiveConfirmation($archiveCandidate, archive: archiveThread)
+            .sheet(isPresented: $showSettings) { settings }
+            .sheet(isPresented: $showImageRelay) { ImageRelay(client: client) }
+            .fullScreenCover(isPresented: $showScreenCapture) { ScreenCaptureStudio(client: client, showAirMouse: layouts.current.tools.visible.contains(PadTouchpadTool.airMouse.rawValue)) }
+            .fullScreenCover(isPresented: $showLiveView) {
+                LiveScreenView(client: client, naturalScroll: naturalScroll, phoneDictation: phoneDictation,
+                               showAirMouse: layouts.current.tools.visible.contains(PadTouchpadTool.airMouse.rawValue))
             }
-        }
-        .task {
-            HapticEngine.shared.prepare()
-            #if DEBUG
-            if let previewApp = ProcessInfo.processInfo.environment["YUNPAD_PREVIEW_APP"],
-               !previewApp.isEmpty {
-                let env = ProcessInfo.processInfo.environment
-                if let dictation = env["YUNPAD_PREVIEW_PHONE_DICTATION"] {
-                    phoneDictation = dictation == "1"
+            .sheet(isPresented: $showMore, onDismiss: {
+                if sleepRequest != nil { confirmSleep = true }
+                defer { pendingTool = nil }
+                if let pendingTool, pendingTool.session == client.activeSessionID {
+                    presentTool(pendingTool.tool)
                 }
-                let iconData = env["YUNPAD_PREVIEW_ICON_BASE64"].flatMap { Data(base64Encoded: $0) }
-                client.applyPreviewState(
-                    hostName: env["YUNPAD_PREVIEW_HOST"] ?? "MacBook Pro",
-                    appName: previewApp,
-                    bundleIdentifier: env["YUNPAD_PREVIEW_BUNDLE_ID"],
-                    iconPNG: iconData
-                )
+            }) {
+                moreFunctions
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
+            .alert("让 \(connectedHostName ?? "Mac") 进入睡眠？", isPresented: $confirmSleep) {
+                Button("取消", role: .cancel) { sleepRequest = nil }
+                Button("睡眠", role: .destructive) {
+                    defer { sleepRequest = nil }
+                    guard let request = sleepRequest, request.session == client.activeSessionID else { return }
+                    perform(request.button, sleepConfirmed: true)
+                }
+            } message: {
+                Text("整机睡眠会暂停运行中的任务，云板连接可能断开。只想关闭显示器，请选「熄屏」。")
+            }
+            .sheet(item: approvalBinding) { request in
+                ApprovalSheet(client: client, request: request)
+                    .presentationDetents([.medium])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showAppSwitcher) {
+                AppSwitcherSheet(client: client)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .microphoneAlert(client, enabled: !showLiveView)
+    }
+
+    private func withLayoutAndSessionObservers<V: View>(_ content: V) -> some View {
+        content
+            .onChange(of: client.hostFrontmostBundleID) {
+                showReturnChoices = false
+                activeSecondaryButtonID = nil
+            }
+            .onChange(of: client.layoutHostID, initial: true) { _, id in
+                guard layoutHostID != id else { return }
+                // Never apply a draft or temporary foreground preset to another Mac.
+                editingPanel = false
+                editingStrip = false
+                showMore = false
+                showSettings = false
+                layoutHostID = id
+                var restored = PadLayouts.load(defaultName: "默认", hostID: id)
+                restored.installLibrary()
+                lastLayoutActivation = nil
+                if case .following(let preset) = layoutActivation {
+                    restored.activate(preset)
+                    lastLayoutActivation = preset
+                }
+                layouts = restored
+            }
+            .onChange(of: layoutActivation, initial: true) { _, activation in
+                guard case .following(let active) = activation, active != lastLayoutActivation else { return }
+                lastLayoutActivation = active
+                layouts.activate(active)
+            }
+            .onChange(of: layouts) { _, value in value.save(hostID: layoutHostID) }
+            .onChange(of: client.activeSessionID) { _, _ in archiveCandidate = nil }
+            .task(id: client.codexBrowser.lastArchiveRequest) {
+                archiveSucceeded = false
+                guard client.codexBrowser.lastArchiveRequest != nil else { return }
+                HapticEngine.shared.play(.destructive)
+                archiveSucceeded = true
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { archiveSucceeded = false }
+            }
+            .task(id: codexSelectionSession) {
+                if let session = codexSelectionSession {
+                    await client.observeCodexSelection(session: session)
+                }
+            }
+            .onChange(of: client.codexBrowser.error) { _, message in
+                if chatSession == nil, let message { authenticationError = message }
+            }
+            .onChange(of: isCodex) { _, active in
+                if !active { chatSession = nil }
+            }
+            .onChange(of: client.isConnected) { _, connected in
+                if !connected { showAppSwitcher = false }
+            }
+            .onChange(of: shortcutData, initial: true) { _, data in
+                shortcuts = data.isEmpty ? Self.initialShortcuts : (try? JSONDecoder().decode([PadShortcut].self, from: data)) ?? []
+            }
+            .onChange(of: client.hostAppIcon, initial: true) { _, data in
+                appIcon = data.flatMap { UIImage(data: $0) }
+            }
+            .onChange(of: client.pendingApprovalRequest) { _, request in
+                if request != nil {
+                    showHosts = false
+                    dismissKeyMenus()
+                    chatSession = nil
+                    showMore = false
+                    showImageRelay = false
+                    showScreenCapture = false
+                    showLiveView = false
+                    showAppSwitcher = false
+                    showSettings = false
+                    editingPanel = false
+                    airMouse.stop()
+                    isInputFocused = false
+                    showMinimalInput = false
+                }
+            }
+            .task {
+                HapticEngine.shared.prepare()
+                #if DEBUG
+                if let previewApp = ProcessInfo.processInfo.environment["YUNPAD_PREVIEW_APP"],
+                   !previewApp.isEmpty {
+                    let env = ProcessInfo.processInfo.environment
+                    if let dictation = env["YUNPAD_PREVIEW_PHONE_DICTATION"] {
+                        phoneDictation = dictation == "1"
+                    }
+                    let iconData = env["YUNPAD_PREVIEW_ICON_BASE64"].flatMap { Data(base64Encoded: $0) }
+                    client.applyPreviewState(
+                        hostName: env["YUNPAD_PREVIEW_HOST"] ?? "MacBook Pro",
+                        appName: previewApp,
+                        bundleIdentifier: env["YUNPAD_PREVIEW_BUNDLE_ID"],
+                        iconPNG: iconData
+                    )
+                    updateIdleTimer()
+                    if let popover = env["YUNPAD_PREVIEW_POPOVER"], !popover.isEmpty {
+                        try? await Task.sleep(for: .milliseconds(450))
+                        if popover == "return" {
+                            openReturnChoices()
+                        } else if popover == "copy" {
+                            secondarySession = client.activeSessionID
+                            secondaryApp = client.hostFrontmostBundleID
+                            activeSecondaryButtonID = "copy"
+                        }
+                    }
+                    return
+                }
+                #endif
+                if scenePhase == .active {
+                    client.handleScenePhaseActive()
+                } else {
+                    client.handleScenePhaseInactive()
+                }
                 updateIdleTimer()
-                if let popover = env["YUNPAD_PREVIEW_POPOVER"], !popover.isEmpty {
-                    try? await Task.sleep(for: .milliseconds(450))
-                    if popover == "return" {
-                        openReturnChoices()
-                    } else if popover == "copy" {
-                        secondarySession = client.activeSessionID
-                        secondaryApp = client.hostFrontmostBundleID
-                        activeSecondaryButtonID = "copy"
+                syncHardwareVolumeMonitoring()
+                consumePendingExternalActionIfReady()
+            }
+    }
+
+    private func withControlObservers<V: View>(_ content: V) -> some View {
+        withPreferenceObservers(
+            content
+                .onChange(of: actionBridge.revision) { _, _ in
+                    consumePendingExternalActionIfReady()
+                }
+                .onChange(of: scenePhase) { _, newPhase in
+                    #if DEBUG
+                    // The local screenshot fixture has no transport to answer a foreground ping.
+                    if let preview = ProcessInfo.processInfo.environment["YUNPAD_PREVIEW_APP"], !preview.isEmpty {
+                        return
+                    }
+                    #endif
+                    if newPhase == .background {
+                        client.stopPhoneMicrophone()
+                        reminders.enteredBackground()
+                    }
+                    if newPhase != .active {
+                        airMouse.stop()
+                        dismissKeyMenus()
+                        actionBridge.pruneExpired()
+                    }
+                    switch newPhase {
+                    case .active:
+                        HapticEngine.shared.prepare()
+                        client.handleScenePhaseActive()
+                        updateIdleTimer()
+                        consumePendingExternalActionIfReady()
+                    case .inactive, .background:
+                        client.handleScenePhaseInactive()
+                        UIApplication.shared.isIdleTimerDisabled = false
+                    @unknown default:
+                        UIApplication.shared.isIdleTimerDisabled = false
+                    }
+                    syncHardwareVolumeMonitoring()
+                    syncFocusNavigation()
+                }
+                .onDisappear {
+                    touchpadHandle.reset()
+                    airMouse.stop()
+                    volumeController.stop()
+                    volumeVoiceGate.reset()
+                    clearVolumeToast()
+                    connectionPulseTask?.cancel()
+                    connectionPulseTask = nil
+                    if focusNavActiveSessionID != nil {
+                        focusNavActiveSessionID = nil
+                        client.stopFocusNavigation()
                     }
                 }
-                return
+                .onChange(of: client.connectionState) { oldState, _ in
+                    let wasConnected = if case .connected = oldState { true } else { false }
+                    if client.isConnected {
+                        showConnectionStatus = false
+                        if !wasConnected {
+                            playConnectedUnlockEffect()
+                        }
+                        consumePendingExternalActionIfReady()
+                    } else {
+                        connectionPulseTask?.cancel()
+                        connectionPulseTask = nil
+                        connectionPulse = false
+                        airMouse.stop()
+                        volumeVoiceGate.reset()
+                        clearVolumeToast()
+                    }
+                    draftController.cancelIfSessionChanged(activeSessionID: client.activeSessionID)
+                    updateIdleTimer()
+                    syncHardwareVolumeMonitoring()
+                    syncFocusNavigation()
+                }
+                .onChange(of: client.smartActionError) { _, message in
+                    if let message { authenticationError = message }
+                }
+                .onChange(of: client.composerFocusFailed) { _, failed in
+                    if failed { authenticationError = "未能聚焦输入，请确认 Codex 在前台并打开一个会话。" }
+                }
+                .onChange(of: client.activeSessionID) { _, newSessionID in
+                    sleepRequest = nil
+                    confirmSleep = false
+                    dismissKeyMenus()
+                    authenticationError = nil
+                    isCaretSelecting = false
+                    showMinimalInput = false
+                    chatSession = nil
+                    airMouse.cancelIfSessionChanged(activeSessionID: newSessionID)
+                    draftController.cancelIfSessionChanged(activeSessionID: newSessionID)
+                    volumeVoiceGate.reset()
+                    clearVolumeToast()
+                    syncHardwareVolumeMonitoring()
+                    syncFocusNavigation()
+                }
+                .onChange(of: client.supportsMediaKeys) { _, _ in
+                    syncHardwareVolumeMonitoring()
+                }
+                .onChange(of: client.supportsFocusNavigation) { _, _ in
+                    syncFocusNavigation()
+                }
+                .onChange(of: client.focusNavState) { _, state in
+                    if padMode == .focus,
+                       focusNavActiveSessionID != nil,
+                       state.status == .inactive,
+                       state.message != nil {
+                        focusNavActiveSessionID = nil
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                            padMode = .pointer
+                        }
+                    }
+                }
+                .onChange(of: client.pendingApprovalRequest) { _, request in
+                    syncHardwareVolumeMonitoring()
+                    syncFocusNavigation()
+                    if request == nil {
+                        consumePendingExternalActionIfReady()
+                    }
+                }
+        )
+    }
+
+    private func withPreferenceObservers<V: View>(_ content: V) -> some View {
+        content
+            .onChange(of: keysOnly) {
+                airMouse.stop()
+                dismissKeyMenus()
+                syncFocusNavigation()
             }
-            #endif
-            if scenePhase == .active {
-                client.handleScenePhaseActive()
-            } else {
-                client.handleScenePhaseInactive()
+            .onChange(of: padMode) { _, _ in
+                syncFocusNavigation()
             }
-            updateIdleTimer()
-            syncHardwareVolumeMonitoring()
-            consumePendingExternalActionIfReady()
-        }
-        .onChange(of: actionBridge.revision) { _, _ in
-            consumePendingExternalActionIfReady()
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            #if DEBUG
-            // The local screenshot fixture has no transport to answer a foreground ping.
-            if let preview = ProcessInfo.processInfo.environment["YUNPAD_PREVIEW_APP"], !preview.isEmpty {
-                return
+            .onChange(of: isInputFocused) { _, focused in
+                syncHardwareVolumeMonitoring()
+                if !focused && minimalMode && !showImageRelay && draftController.draftText.isEmpty {
+                    showMinimalInput = false
+                }
             }
-            #endif
-            if newPhase == .background {
+            .onChange(of: showScreenCapture) { _, _ in
+                if showScreenCapture {
+                    airMouse.stop()
+                    dismissKeyMenus()
+                    isInputFocused = false
+                }
+                syncHardwareVolumeMonitoring()
+                syncFocusNavigation()
+            }
+            .onChange(of: showLiveView) { _, _ in
+                if showLiveView {
+                    airMouse.stop()
+                    dismissKeyMenus()
+                    isInputFocused = false
+                }
+                syncHardwareVolumeMonitoring()
+                syncFocusNavigation()
+            }
+            .onChange(of: hardwareVolumeControl) { _, _ in
+                syncHardwareVolumeMonitoring()
+            }
+            .onChange(of: hardwareVolumeActionRaw) { _, _ in
+                syncHardwareVolumeMonitoring()
+            }
+            .onChange(of: client.phoneMicrophoneActive) { _, active in
+                if !active { volumeController.stop(); syncHardwareVolumeMonitoring() }
+            }
+            .onChange(of: phoneDictation) { _, _ in
                 client.stopPhoneMicrophone()
-                reminders.enteredBackground()
+                syncHardwareVolumeMonitoring()
             }
-            if newPhase != .active {
-                airMouse.stop()
-                dismissKeyMenus()
-                actionBridge.pruneExpired()
+            .onChange(of: localNetworkOnly) { _, _ in
+                touchpadHandle.reset()
+                client.reloadNetworkPreference()
             }
-            switch newPhase {
-            case .active:
-                HapticEngine.shared.prepare()
-                client.handleScenePhaseActive()
+            .onChange(of: keepAwakeWhileConnected) { _, _ in
                 updateIdleTimer()
-                consumePendingExternalActionIfReady()
-            case .inactive, .background:
-                client.handleScenePhaseInactive()
-                UIApplication.shared.isIdleTimerDisabled = false
-            @unknown default:
-                UIApplication.shared.isIdleTimerDisabled = false
             }
-            syncHardwareVolumeMonitoring()
-            syncFocusNavigation()
-        }
-        .onDisappear {
-            touchpadHandle.reset()
-            airMouse.stop()
-            volumeController.stop()
-            volumeVoiceGate.reset()
-            clearVolumeToast()
-            connectionPulseTask?.cancel()
-            connectionPulseTask = nil
-            if focusNavActiveSessionID != nil {
-                focusNavActiveSessionID = nil
-                client.stopFocusNavigation()
+            .onChange(of: pressReturnAfterPaste) { _, _ in
+                HapticEngine.shared.play(.caretTick)
             }
-        }
-        .onChange(of: client.connectionState) { oldState, _ in
-            let wasConnected = if case .connected = oldState { true } else { false }
-            if client.isConnected {
-                showConnectionStatus = false
-                if !wasConnected {
-                    playConnectedUnlockEffect()
-                }
-                consumePendingExternalActionIfReady()
-            } else {
-                connectionPulseTask?.cancel()
-                connectionPulseTask = nil
-                connectionPulse = false
+            .onChange(of: minimalMode) { _, _ in
                 airMouse.stop()
-                volumeVoiceGate.reset()
-                clearVolumeToast()
-            }
-            draftController.cancelIfSessionChanged(activeSessionID: client.activeSessionID)
-            updateIdleTimer()
-            syncHardwareVolumeMonitoring()
-            syncFocusNavigation()
-        }
-        .onChange(of: client.smartActionError) { _, message in
-            if let message { authenticationError = message }
-        }
-        .onChange(of: client.composerFocusFailed) { _, failed in
-            if failed { authenticationError = "未能聚焦输入，请确认 Codex 在前台并打开一个会话。" }
-        }
-        .onChange(of: client.activeSessionID) { _, newSessionID in
-            sleepRequest = nil
-            confirmSleep = false
-            dismissKeyMenus()
-            authenticationError = nil
-            isCaretSelecting = false
-            showMinimalInput = false
-            chatSession = nil
-            airMouse.cancelIfSessionChanged(activeSessionID: newSessionID)
-            draftController.cancelIfSessionChanged(activeSessionID: newSessionID)
-            volumeVoiceGate.reset()
-            clearVolumeToast()
-            syncHardwareVolumeMonitoring()
-            syncFocusNavigation()
-        }
-        .onChange(of: client.supportsMediaKeys) { _, _ in
-            syncHardwareVolumeMonitoring()
-        }
-        .onChange(of: client.supportsFocusNavigation) { _, _ in
-            syncFocusNavigation()
-        }
-        .onChange(of: keysOnly) {
-            airMouse.stop()
-            dismissKeyMenus()
-            syncFocusNavigation()
-        }
-        .onChange(of: padMode) { _, _ in
-            syncFocusNavigation()
-        }
-        .onChange(of: client.focusNavState) { _, state in
-            if padMode == .focus,
-               focusNavActiveSessionID != nil,
-               state.status == .inactive,
-               state.message != nil {
-                focusNavActiveSessionID = nil
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
-                    padMode = .pointer
-                }
-            }
-        }
-        .onChange(of: client.pendingApprovalRequest) { _, request in
-            syncHardwareVolumeMonitoring()
-            syncFocusNavigation()
-            if request == nil {
-                consumePendingExternalActionIfReady()
-            }
-        }
-        .onChange(of: isInputFocused) { _, _ in
-            syncHardwareVolumeMonitoring()
-        }
-        .onChange(of: showScreenCapture) { _, _ in
-            if showScreenCapture {
-                airMouse.stop()
+                touchpadHandle.reset()
                 dismissKeyMenus()
-                isInputFocused = false
-            }
-            syncHardwareVolumeMonitoring()
-            syncFocusNavigation()
-        }
-        .onChange(of: showLiveView) { _, _ in
-            if showLiveView {
-                airMouse.stop()
-                dismissKeyMenus()
-                isInputFocused = false
-            }
-            syncHardwareVolumeMonitoring()
-            syncFocusNavigation()
-        }
-        .onChange(of: hardwareVolumeControl) { _, _ in
-            syncHardwareVolumeMonitoring()
-        }
-        .onChange(of: hardwareVolumeActionRaw) { _, _ in
-            syncHardwareVolumeMonitoring()
-        }
-        .microphoneAlert(client, enabled: !showLiveView)
-        .onChange(of: client.phoneMicrophoneActive) { _, active in
-            if !active { volumeController.stop(); syncHardwareVolumeMonitoring() }
-        }
-        .onChange(of: phoneDictation) { _, _ in
-            client.stopPhoneMicrophone()
-            syncHardwareVolumeMonitoring()
-        }
-        .onChange(of: localNetworkOnly) { _, _ in
-            touchpadHandle.reset()
-            client.reloadNetworkPreference()
-        }
-        .onChange(of: keepAwakeWhileConnected) { _, _ in
-            updateIdleTimer()
-        }
-        .onChange(of: pressReturnAfterPaste) { _, _ in
-            HapticEngine.shared.play(.caretTick)
-        }
-        .onChange(of: minimalMode) { _, _ in
-            airMouse.stop()
-            touchpadHandle.reset()
-            dismissKeyMenus()
-            showMinimalInput = false
-            isInputFocused = false
-            editingPanel = false
-            editingStrip = false
-            syncFocusNavigation()
-            syncHardwareVolumeMonitoring()
-        }
-        .onChange(of: minimalStyle) { _, _ in
-            airMouse.stop()
-            touchpadHandle.reset()
-            dismissKeyMenus()
-        }
-        .onChange(of: minimalUtilities) { _, value in value.save() }
-        .onChange(of: isInputFocused) { _, focused in
-            if !focused && minimalMode && !showImageRelay && draftController.draftText.isEmpty {
                 showMinimalInput = false
+                isInputFocused = false
+                editingPanel = false
+                editingStrip = false
+                syncFocusNavigation()
+                syncHardwareVolumeMonitoring()
             }
-        }
+            .onChange(of: minimalStyle) { _, _ in
+                airMouse.stop()
+                touchpadHandle.reset()
+                dismissKeyMenus()
+            }
+            .onChange(of: minimalUtilities) { _, value in value.save() }
     }
 
     private var approvalBinding: Binding<PadPendingApprovalRequest?> {
