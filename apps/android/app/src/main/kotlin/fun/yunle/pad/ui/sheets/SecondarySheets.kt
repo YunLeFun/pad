@@ -315,6 +315,7 @@ fun HostPickerSheet(
 fun AppSwitcherSheet(
     apps: List<PadRunningApp>,
     isLoading: Boolean,
+    isWindows: Boolean = false,
     onRefresh: () -> Unit,
     onActivate: (String) -> Unit,
     onDismiss: () -> Unit
@@ -331,7 +332,11 @@ fun AppSwitcherSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("切换 Mac 应用", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    if (isWindows) "切换 Windows 应用" else "切换 Mac 应用",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
                 IconButton(onClick = onRefresh) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
                 }

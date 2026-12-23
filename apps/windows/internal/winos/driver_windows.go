@@ -82,6 +82,7 @@ var (
 	procGetModuleBaseNameW = psapi.NewProc("GetModuleBaseNameW")
 	procSetSuspendState    = powrprof.NewProc("SetSuspendState")
 	procExtractIconExW     = shell32.NewProc("ExtractIconExW")
+	procSHGetFileInfoW     = shell32.NewProc("SHGetFileInfoW")
 )
 
 const (
@@ -135,6 +136,8 @@ const (
 	diMask          = 0x0001
 	diNormal        = 0x0003
 	dibRGBColors    = 0
+	shgfiIcon       = 0x000000100
+	shgfiLargeIcon  = 0x000000000
 	maxIconBytes    = 16_384
 	maxTotalIcons   = 384 * 1024
 )
@@ -214,6 +217,19 @@ type bitmapInfoHeader struct {
 	biYPelsPerMeter int32
 	biClrUsed       uint32
 	biClrImportant  uint32
+}
+
+type bitmapInfo struct {
+	bmiHeader bitmapInfoHeader
+	bmiColors [1]uint32
+}
+
+type shFileInfoW struct {
+	hIcon         uintptr
+	iIcon         int32
+	dwAttributes  uint32
+	szDisplayName [260]uint16
+	szTypeName    [80]uint16
 }
 
 type dropFiles struct {
@@ -823,9 +839,27 @@ func resolveWindowHIcon(hwnd uintptr, exePath string) (hIcon uintptr, owned bool
 			if count > 0 && hLarge != 0 {
 				return hLarge, true
 			}
+			var info shFileInfoW
+			r, _, _ := procSHGetFileInfoW.Call(
+				uintptr(unsafe.Pointer(p)),
+				0,
+				uintptr(unsafe.Pointer(&info)),
+				unsafe.Sizeof(info),
+				shgfiIcon|shgfiLargeIcon,
+			)
+			if r != 0 && info.hIcon != 0 {
+				return info.hIcon, true
+			}
 		}
 	}
 	return 0, false
+}
+
+func trimExeSuffix(name string) string {
+	if len(name) > 4 && strings.EqualFold(name[len(name)-4:], ".exe") {
+		return name[:len(name)-4]
+	}
+	return name
 }
 
 func renderIconSurface(hIcon uintptr, size int, flags uintptr, fillByte byte) ([]byte, bool) {
@@ -840,12 +874,14 @@ func renderIconSurface(hIcon uintptr, size int, flags uintptr, fillByte byte) ([
 	}
 	defer procDeleteDC.Call(memDC)
 
-	bmi := bitmapInfoHeader{
-		biSize:     uint32(unsafe.Sizeof(bitmapInfoHeader{})),
-		biWidth:    int32(size),
-		biHeight:   int32(-size), // Top-down DIB
-		biPlanes:   1,
-		biBitCount: 32,
+	bmi := bitmapInfo{
+		bmiHeader: bitmapInfoHeader{
+			biSize:     uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+			biWidth:    int32(size),
+			biHeight:   int32(-size), // Top-down DIB
+			biPlanes:   1,
+			biBitCount: 32,
+		},
 	}
 	var bitsPtr unsafe.Pointer
 	bmp, _, _ := procCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bmi)), dibRGBColors, uintptr(unsafe.Pointer(&bitsPtr)), 0, 0)
@@ -968,7 +1004,7 @@ func (d *Driver) ForegroundApp() host.AppInfo {
 		return host.AppInfo{Name: "Desktop", BundleID: "windows.desktop"}
 	}
 	exePath, proc := windowProcessPath(hwnd)
-	name := strings.TrimSuffix(proc, ".exe")
+	name := trimExeSuffix(proc)
 	if name == "" {
 		name = windowTitle(hwnd)
 	}
@@ -1021,7 +1057,7 @@ var (
 			display = display[:48]
 		}
 		if proc != "" {
-			display = strings.TrimSuffix(proc, ".exe") + " · " + display
+			display = trimExeSuffix(proc) + " · " + display
 		}
 		ctx.entries = append(ctx.entries, enumAppEntry{
 			hwnd:    hwnd,

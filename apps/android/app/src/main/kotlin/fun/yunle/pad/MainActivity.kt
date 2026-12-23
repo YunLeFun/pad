@@ -34,6 +34,7 @@ import `fun`.yunle.pad.protocol.PadCommand
 import `fun`.yunle.pad.protocol.PadDeckButton
 import `fun`.yunle.pad.protocol.PadDeckButtonStyle
 import `fun`.yunle.pad.protocol.PadFileChunk
+import `fun`.yunle.pad.protocol.PadHostPlatform
 import `fun`.yunle.pad.ui.capture.ScreenCaptureScreen
 import `fun`.yunle.pad.ui.liveview.LiveViewScreen
 import `fun`.yunle.pad.ui.main.MainScreen
@@ -213,6 +214,7 @@ class MainActivity : ComponentActivity() {
                     AppSwitcherSheet(
                         apps = state.runningApps,
                         isLoading = state.isLoadingRunningApps,
+                        isWindows = PadHostPlatform.isWindowsBundleID(state.hostFrontmostBundleID),
                         onRefresh = client::requestRunningApps,
                         onActivate = client::activateApp,
                         onDismiss = { showAppSwitcher = false }
