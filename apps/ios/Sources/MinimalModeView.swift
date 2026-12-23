@@ -71,42 +71,163 @@ extension ContentView {
         gap: CGFloat,
         catalog: [String: QuickAction]
     ) -> some View {
-        let heroHeight: CGFloat = compact ? 68 : (roomy ? 86 : 78)
-        let smallHeight: CGFloat = compact ? 52 : (roomy ? 60 : 56)
+        let keySpacing = min(gap, 8)
+        let visibleUtilityIDs = minimalUtilities.visible(available: Set(catalog.keys))
+        let hasUtilities = !visibleUtilityIDs.isEmpty
+        let hasStatusNotice = authenticationError != nil
+            || client.wakeError != nil
+            || draftController.errorMessage != nil
+            || draftController.warningMessage != nil
+            || archiveSucceeded
+            || (!draftController.draftText.isEmpty && !minimalUtilities.order.contains(PadMinimalUtilities.keyboardID))
+
+        let stackHeroes = dynamicTypeSize.isAccessibilitySize || split
+        let heroRows = stackHeroes ? 2 : 1
+        let utilityRows = dynamicTypeSize.isAccessibilitySize && visibleUtilityIDs.count > 2 ? 2 : (hasUtilities ? 1 : 0)
+        let baseUtilityHeight: CGFloat = compact ? 54 : (roomy ? 66 : 62)
+        let actualUtilityCellHeight = dynamicTypeSize.isAccessibilitySize ? max(baseUtilityHeight, 64) : baseUtilityHeight
+        let utilityBlockHeight: CGFloat = utilityRows == 0
+            ? 0
+            : CGFloat(utilityRows) * actualUtilityCellHeight + CGFloat(max(0, utilityRows - 1)) * keySpacing
+        let minHeroHeight: CGFloat = compact ? 68 : 74
+        let minHeroBlockHeight = CGFloat(heroRows) * minHeroHeight + CGFloat(heroRows - 1) * keySpacing
+        let minDockHeight = minHeroBlockHeight + (hasUtilities ? utilityBlockHeight + keySpacing : 0)
+
+        let verticalPad = max(4, gap - 2)
+        let contentHeight = max(240, proxy.size.height - 2 * verticalPad)
+        let portraitSizing = PadMinimalTouchpadSizing.resolvePortrait(
+            contentHeight: Double(contentHeight),
+            minDockHeight: Double(minDockHeight),
+            gap: Double(gap),
+            savedRatio: minimalTouchpadHeightRatio,
+            dragOffset: Double(minimalResizeOffset)
+        )
+        let useCustomPortrait = !split && !isInputFocused && !showMinimalInput && portraitSizing.canResize
+        let touchpadHeight = CGFloat(portraitSizing.currentExtent)
+        let committedTouchpadHeight = CGFloat(portraitSizing.committedExtent)
+
+        func heroHeight(for padHeight: CGFloat) -> CGFloat {
+            let dockAvailable = max(minDockHeight, contentHeight - padHeight - gap)
+            let heroBlockAvailable = max(minHeroBlockHeight, dockAvailable - (hasUtilities ? utilityBlockHeight + keySpacing : 0))
+            return max(minHeroHeight, (heroBlockAvailable - CGFloat(heroRows - 1) * keySpacing) / CGFloat(heroRows))
+        }
+        let computedHeroHeight = useCustomPortrait
+            ? heroHeight(for: touchpadHeight)
+            : (compact ? 72 : (roomy ? 88 : 80))
+        let tallHero = useCustomPortrait
+            && (heroHeight(for: committedTouchpadHeight) - 10) >= 112
+            && !dynamicTypeSize.isAccessibilitySize
+
+        let contentWidth = proxy.size.width - 2 * margin - margin
+        let splitSizing = PadMinimalTouchpadSizing.resolveSplit(
+            contentWidth: Double(contentWidth),
+            savedRatio: minimalTouchpadWidthRatio,
+            dragOffset: Double(minimalResizeOffset)
+        )
+        let showPortraitGrip = useCustomPortrait && !hasStatusNotice
+        let showSplitGrip = split && !isInputFocused && splitSizing.canResize
+        let touchpadWidth = CGFloat(splitSizing.currentExtent)
+        let dockWidth = contentWidth - touchpadWidth
+
         let layout = split ? AnyLayout(HStackLayout(spacing: margin))
                            : AnyLayout(VStackLayout(spacing: gap))
         let connected = client.isConnected && client.pendingApprovalRequest == nil
 
         return layout {
             if !isInputFocused || proxy.size.height >= (split ? 170 : 290) {
-                touchpadSurface(reserveGrip: false, reserveSideGrip: false, minimal: true)
-                    .frame(minHeight: 120, maxHeight: .infinity)
+                touchpadSurface(reserveGrip: showPortraitGrip, reserveSideGrip: showSplitGrip, minimal: true)
+                    .frame(
+                        width: showSplitGrip ? touchpadWidth : nil,
+                        height: (useCustomPortrait && !hasStatusNotice) ? touchpadHeight : nil
+                    )
+                    .frame(
+                        minHeight: (useCustomPortrait && !hasStatusNotice) ? nil : 120,
+                        maxHeight: (useCustomPortrait && hasStatusNotice) ? touchpadHeight : ((useCustomPortrait && !hasStatusNotice) ? nil : .infinity)
+                    )
+                    .overlay(alignment: split ? .trailing : .bottom) {
+                        if showPortraitGrip {
+                            minimalResizeGrip(split: false, total: contentHeight, sizing: portraitSizing)
+                        } else if showSplitGrip {
+                            minimalResizeGrip(split: true, total: contentWidth, sizing: splitSizing)
+                        }
+                    }
                     .overlay(alignment: .top) { volumeToastOverlay }
             } else {
                 Spacer(minLength: 0)
             }
 
-            VStack(spacing: gap) {
+            VStack(spacing: keySpacing) {
                 if showMinimalInput || isInputFocused {
-                    minimalInputSection(spacing: min(gap, 8))
-                } else {
+                    minimalInputSection(spacing: keySpacing)
+                } else if hasStatusNotice {
                     minimalStatusArea
                 }
 
                 if !isInputFocused {
                     minimalCoreDock(
                         catalog: catalog,
-                        heroHeight: heroHeight,
-                        smallHeight: smallHeight,
-                        spacing: min(gap, 8),
-                        stackHeroes: dynamicTypeSize.isAccessibilitySize || split,
+                        heroHeight: computedHeroHeight,
+                        smallHeight: baseUtilityHeight,
+                        spacing: keySpacing,
+                        stackHeroes: stackHeroes,
+                        tallHero: tallHero,
                         connected: connected
                     )
                 }
             }
-            .frame(width: split ? min(400, proxy.size.width * 0.46) : nil)
+            .frame(width: split ? (showSplitGrip ? dockWidth : min(400, proxy.size.width * 0.46)) : nil)
             .layoutPriority(1)
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: hasStatusNotice)
+    }
+
+    private func minimalResizeGrip(
+        split: Bool,
+        total: CGFloat,
+        sizing: PadMinimalTouchpadSizing
+    ) -> some View {
+        let preference = split ? $minimalTouchpadWidthRatio : $minimalTouchpadHeightRatio
+        let defaultRatio = split ? PadMinimalStyle.defaultTouchpadWidthRatio : PadMinimalStyle.defaultTouchpadHeightRatio
+        func commitDrag(_ delta: CGFloat) {
+            preference.wrappedValue = sizing.committedRatio(afterDrag: Double(delta), total: Double(total), split: split)
+            HapticEngine.shared.play(.caretTick)
+        }
+        return Capsule()
+            .fill(minimalResizeOffset == 0 ? Color.secondary.opacity(0.48) : Color.accentColor)
+            .frame(width: split ? 5 : 48, height: split ? 48 : 5)
+            .frame(width: split ? sideGripWidth : 84, height: split ? 84 : 32)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                    .updating($minimalResizeOffset) { value, offset, _ in
+                        offset = split ? value.translation.width : value.translation.height
+                    }
+                    .onEnded { value in
+                        let delta = split ? value.translation.width : value.translation.height
+                        commitDrag(delta)
+                    }
+            )
+            .onTapGesture(count: 2) {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+                    preference.wrappedValue = defaultRatio
+                }
+                HapticEngine.shared.play(.caretTick)
+            }
+            .accessibilityElement()
+            .accessibilityLabel(split ? "调整极简触控板宽度" : "调整极简触控板高度")
+            .accessibilityIdentifier("yunpad.minimal.resize")
+            .accessibilityValue("当前占比 \(Int((sizing.currentExtent / max(1, Double(total)) * 100).rounded()))%")
+            .accessibilityAdjustableAction { direction in
+                let step = total * 0.06
+                commitDrag(direction == .increment ? step : -step)
+            }
+            .accessibilityAction(named: "恢复默认大小") {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+                    preference.wrappedValue = defaultRatio
+                }
+                HapticEngine.shared.play(.caretTick)
+            }
+            .accessibilityHint(split ? "左右轻扫调整大小，可在操作菜单中恢复默认" : "上下轻扫调整大小，可在操作菜单中恢复默认")
     }
 
     private func minimalLargeButtonsLayout(
@@ -118,8 +239,8 @@ extension ContentView {
         gap: CGFloat,
         catalog: [String: QuickAction]
     ) -> some View {
-        let heroHeight: CGFloat = compact ? 70 : (roomy ? 86 : 78)
-        let smallHeight: CGFloat = compact ? 56 : (roomy ? 66 : 60)
+        let heroHeight: CGFloat = compact ? 74 : (roomy ? 90 : 82)
+        let smallHeight: CGFloat = compact ? 56 : (roomy ? 68 : 62)
         let keySpacing = min(gap, 8)
         let connected = client.isConnected && client.pendingApprovalRequest == nil
         let visibleUtilityIDs = minimalUtilities.visible(available: Set(catalog.keys))
@@ -304,6 +425,7 @@ extension ContentView {
         smallHeight: CGFloat,
         spacing: CGFloat,
         stackHeroes: Bool,
+        tallHero: Bool = false,
         connected: Bool
     ) -> some View {
         let heroLayout = stackHeroes ? AnyLayout(VStackLayout(spacing: spacing))
@@ -313,7 +435,7 @@ extension ContentView {
             heroLayout {
                 ForEach(["voice-f6", "return"], id: \.self) { id in
                     if let item = catalog[id] {
-                        deckButtonView(item, height: heroHeight - 10, hero: true)
+                        deckButtonView(item, height: max(58, heroHeight - 10), hero: true, tallHero: tallHero)
                             .disabled(!item.supported || !connected)
                             .opacity(item.supported && connected ? 1 : 0.45)
                     }

@@ -251,6 +251,16 @@ extension ContentView {
                         }
                     }
                     .accessibilityIdentifier("yunpad.settings.minimalUtilities")
+                    Button("恢复默认触控板大小") {
+                        minimalTouchpadHeightRatio = PadMinimalStyle.defaultTouchpadHeightRatio
+                        minimalTouchpadWidthRatio = PadMinimalStyle.defaultTouchpadWidthRatio
+                        HapticEngine.shared.play(.caretTick)
+                    }
+                    .disabled(
+                        minimalTouchpadHeightRatio == PadMinimalStyle.defaultTouchpadHeightRatio &&
+                        minimalTouchpadWidthRatio == PadMinimalStyle.defaultTouchpadWidthRatio
+                    )
+                    .accessibilityIdentifier("yunpad.settings.minimalResetSize")
                 } header: {
                     Text("极简模式")
                 } footer: {

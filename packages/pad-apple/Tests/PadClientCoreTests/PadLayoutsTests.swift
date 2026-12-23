@@ -347,6 +347,58 @@ import PadClientCore
     defaults.set(PadMinimalStyle.largeButtons.rawValue, forKey: PadMinimalStyle.styleStorageKey)
     #expect(defaults.bool(forKey: PadMinimalStyle.enabledStorageKey))
     #expect(PadMinimalStyle.resolve(storedRawValue: defaults.string(forKey: PadMinimalStyle.styleStorageKey)) == .largeButtons)
+
+    #expect(PadMinimalStyle.clampedTouchpadRatio(0.1, split: false) == PadMinimalStyle.touchpadHeightRatioRange.lowerBound)
+    #expect(PadMinimalStyle.clampedTouchpadRatio(0.55, split: false) == 0.55)
+    #expect(PadMinimalStyle.clampedTouchpadRatio(0.95, split: false) == PadMinimalStyle.touchpadHeightRatioRange.upperBound)
+    #expect(PadMinimalStyle.clampedTouchpadRatio(PadMinimalStyle.defaultTouchpadHeightRatio, split: false) == PadMinimalStyle.defaultTouchpadHeightRatio)
+
+    #expect(PadMinimalStyle.clampedTouchpadRatio(0.1, split: true) == PadMinimalStyle.touchpadWidthRatioRange.lowerBound)
+    #expect(PadMinimalStyle.clampedTouchpadRatio(0.58, split: true) == 0.58)
+    #expect(PadMinimalStyle.clampedTouchpadRatio(0.95, split: true) == PadMinimalStyle.touchpadWidthRatioRange.upperBound)
+    #expect(PadMinimalStyle.clampedTouchpadRatio(PadMinimalStyle.defaultTouchpadWidthRatio, split: true) == PadMinimalStyle.defaultTouchpadWidthRatio)
+}
+
+@Test func minimalTouchpadSizingClampsDeadZonesOverflowAndIPadDefault() {
+    // Saved ratio above new maxExtent (e.g. after adding 4 utility keys) must drag inward with zero dead zone.
+    let clamped = PadMinimalTouchpadSizing.resolvePortrait(
+        contentHeight: 700,
+        minDockHeight: 200,
+        gap: 10,
+        savedRatio: 0.78,
+        dragOffset: -20
+    )
+    #expect(clamped.canResize)
+    #expect(clamped.maxExtent == 490)
+    #expect(clamped.committedExtent == 490)
+    #expect(clamped.currentExtent == 470)
+    #expect(abs(clamped.committedRatio(afterDrag: -20, total: 700, split: false) - (470.0 / 700.0)) < 0.0001)
+
+    // Tight space (e.g. iPhone landscape with accessibility text) disables fixed sizing to avoid overflow.
+    let tight = PadMinimalTouchpadSizing.resolvePortrait(
+        contentHeight: 324,
+        minDockHeight: 300,
+        gap: 6,
+        savedRatio: PadMinimalStyle.defaultTouchpadHeightRatio,
+        dragOffset: 0
+    )
+    #expect(!tight.canResize)
+
+    // Default split dock width caps at 420pt on large iPads while still honoring custom user ratios.
+    let ipadDefault = PadMinimalTouchpadSizing.resolveSplit(
+        contentWidth: 1320,
+        savedRatio: PadMinimalStyle.defaultTouchpadWidthRatio,
+        dragOffset: 0
+    )
+    #expect(ipadDefault.canResize)
+    #expect(1320 - ipadDefault.committedExtent == 420)
+
+    let ipadCustom = PadMinimalTouchpadSizing.resolveSplit(
+        contentWidth: 1320,
+        savedRatio: 0.50,
+        dragOffset: 0
+    )
+    #expect(ipadCustom.committedExtent == 660)
 }
 
 @Test func minimalUtilitiesSanitizeToggleReorderAndPersistEmpty() throws {

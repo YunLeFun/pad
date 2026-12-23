@@ -88,7 +88,7 @@ struct ContentView: View {
     @State private var sleepRequest: (button: PadDeckButton, session: UUID)?
     @State private var confirmSleep = false
     @State var showMore = false
-    @State private var archiveSucceeded = false
+    @State var archiveSucceeded = false
     @State private var archiveCandidate: PadCodexThread?
     @State private var chatSession: ChatSession?
     @State private var pendingChatView: UUID?
@@ -140,6 +140,9 @@ struct ContentView: View {
     @State private var appIcon: UIImage?
     @AppStorage(PadMinimalStyle.enabledStorageKey) var minimalMode = false
     @AppStorage(PadMinimalStyle.styleStorageKey) var minimalStyle = PadMinimalStyle.touchpad
+    @AppStorage(PadMinimalStyle.touchpadHeightRatioStorageKey) var minimalTouchpadHeightRatio = PadMinimalStyle.defaultTouchpadHeightRatio
+    @AppStorage(PadMinimalStyle.touchpadWidthRatioStorageKey) var minimalTouchpadWidthRatio = PadMinimalStyle.defaultTouchpadWidthRatio
+    @GestureState var minimalResizeOffset: CGFloat = 0
     @State var minimalUtilities = PadMinimalUtilities.load()
     @State var showMinimalInput = false
     @GestureState var minimalVoicePressed = false
@@ -215,7 +218,7 @@ struct ContentView: View {
     @State private var padMode = PadTouchpadMode.pointer
     @State private var focusNavActiveSessionID: UUID?
     @State private var isCaretSelecting = false
-    @State private var authenticationError: String?
+    @State var authenticationError: String?
     @State private var authenticatingKey = false
     @AppStorage("yunpad.requireBiometricForSensitiveKeys") var requireBiometricForSensitiveKeys = false
     @AppStorage("yunpad.localNetworkOnly") var localNetworkOnly = false
@@ -766,7 +769,7 @@ struct ContentView: View {
         }
     }
 
-    private var sideGripWidth: CGFloat { 32 }
+    var sideGripWidth: CGFloat { 32 }
 
     private var shortcutGrid: some View {
         let actions = QuickAction.catalog(deck: activeDeck, terminal: isTerminal, extended: client.supportsExtendedKeys,
@@ -846,7 +849,7 @@ struct ContentView: View {
             handle: touchpadHandle,
             codingGestures: codingGestures,
             showsHint: client.isConnected,
-            scrollInset: minimal || !reserveSideGrip ? 0 : sideGripWidth,
+            scrollInset: reserveSideGrip ? sideGripWidth : 0,
             onShortcut: { id in
                 guard let session, client.activeSessionID == session,
                       let button = PadDeckProfile.vibeCodingDefault.first(where: { $0.id == id }) else { return }
@@ -1617,22 +1620,39 @@ struct ContentView: View {
         return currentReturn.displayName
     }
 
-    func deckButtonView(_ item: QuickAction, height: CGFloat, hero: Bool) -> some View {
+    func deckButtonView(_ item: QuickAction, height: CGFloat, hero: Bool, tallHero: Bool = false) -> some View {
         let button = item.button
         let phone = button.id == "voice-f6" && client.usesPhoneMicrophone(preferred: phoneDictation)
         let listening = button.id == "voice-f6" && (phone ? client.phoneMicrophoneRecording : client.voiceInputActive)
+        let heroIcon = Group {
+            if phone {
+                PhoneMicrophoneIcon(recording: listening)
+            } else {
+                Image(systemName: button.id == "voice-f6" ? (listening ? "waveform" : "mic.fill") : (currentReturn == .tab ? "arrow.right.to.line" : "return"))
+                    .contentTransition(.symbolEffect(.replace))
+            }
+        }
         let label = Group {
-            if hero {
-                HStack(spacing: 7) {
-                    Group {
-                        if phone {
-                            PhoneMicrophoneIcon(recording: listening)
-                        } else {
-                            Image(systemName: button.id == "voice-f6" ? (listening ? "waveform" : "mic.fill") : (currentReturn == .tab ? "arrow.right.to.line" : "return"))
-                                .contentTransition(.symbolEffect(.replace))
+            if hero && tallHero && !dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) {
+                    heroIcon
+                        .font(.system(size: 28, weight: .semibold))
+                        .frame(height: 34)
+                    VStack(spacing: 3) {
+                        HStack(spacing: 4) {
+                            Text(heroTitle(button)).font(.headline)
+                                .contentTransition(.opacity)
+                            Image(systemName: "chevron.down").font(.caption2.bold()).opacity(0.8)
+                        }
+                        if button.id == "voice-f6", !listening {
+                            Text(phone ? "长按设置" : "F6 · 长按设置").font(.caption2).foregroundStyle(.secondary)
                         }
                     }
-                    .font(.title3.weight(.semibold))
+                }
+            } else if hero {
+                HStack(spacing: 7) {
+                    heroIcon
+                        .font(.title3.weight(.semibold))
                     VStack(spacing: 1) {
                         Text(heroTitle(button)).font(.headline)
                             .contentTransition(.opacity)

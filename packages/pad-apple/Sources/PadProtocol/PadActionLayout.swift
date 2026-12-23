@@ -84,6 +84,12 @@ public enum PadMinimalStyle: String, CaseIterable, Codable, Identifiable, Sendab
 
     public static let enabledStorageKey = "yunpad.minimalMode"
     public static let styleStorageKey = "yunpad.minimalStyle"
+    public static let touchpadHeightRatioStorageKey = "yunpad.minimalTouchpadHeightRatio"
+    public static let touchpadWidthRatioStorageKey = "yunpad.minimalTouchpadWidthRatio"
+    public static let defaultTouchpadHeightRatio = 0.64
+    public static let defaultTouchpadWidthRatio = 0.56
+    public static let touchpadHeightRatioRange: ClosedRange<Double> = 0.34...0.78
+    public static let touchpadWidthRatioRange: ClosedRange<Double> = 0.38...0.72
 
     public var id: String { rawValue }
 
@@ -93,6 +99,80 @@ public enum PadMinimalStyle: String, CaseIterable, Codable, Identifiable, Sendab
 
     public static func resolve(storedRawValue: String?) -> Self {
         storedRawValue.flatMap(Self.init(rawValue:)) ?? .touchpad
+    }
+
+    public static func clampedTouchpadRatio(_ value: Double, split: Bool) -> Double {
+        let range = split ? touchpadWidthRatioRange : touchpadHeightRatioRange
+        return min(range.upperBound, max(range.lowerBound, value))
+    }
+}
+
+/// Pure layout math for Minimal Mode's resizable touchpad/dock split.
+public struct PadMinimalTouchpadSizing: Equatable, Sendable {
+    public let minExtent: Double
+    public let maxExtent: Double
+    public let committedExtent: Double
+    public let currentExtent: Double
+    public let canResize: Bool
+
+    public static func resolvePortrait(
+        contentHeight: Double,
+        minDockHeight: Double,
+        gap: Double,
+        savedRatio: Double,
+        dragOffset: Double
+    ) -> Self {
+        let minExtent = max(140, contentHeight * PadMinimalStyle.touchpadHeightRatioRange.lowerBound)
+        let availableMax = min(
+            contentHeight * PadMinimalStyle.touchpadHeightRatioRange.upperBound,
+            contentHeight - minDockHeight - gap
+        )
+        let maxExtent = max(minExtent, availableMax)
+        let canResize = availableMax > minExtent + 8
+        let rawSaved = PadMinimalStyle.clampedTouchpadRatio(savedRatio, split: false) * contentHeight
+        let committed = min(maxExtent, max(minExtent, rawSaved))
+        let current = min(maxExtent, max(minExtent, committed + dragOffset))
+        return Self(
+            minExtent: minExtent,
+            maxExtent: maxExtent,
+            committedExtent: committed,
+            currentExtent: current,
+            canResize: canResize
+        )
+    }
+
+    public static func resolveSplit(
+        contentWidth: Double,
+        savedRatio: Double,
+        dragOffset: Double,
+        maxDefaultDockWidth: Double = 420
+    ) -> Self {
+        let minExtent = max(220, contentWidth * PadMinimalStyle.touchpadWidthRatioRange.lowerBound)
+        let availableMax = min(
+            contentWidth * PadMinimalStyle.touchpadWidthRatioRange.upperBound,
+            contentWidth - 220
+        )
+        let maxExtent = max(minExtent, availableMax)
+        let canResize = availableMax > minExtent + 8
+        let clampedSaved = PadMinimalStyle.clampedTouchpadRatio(savedRatio, split: true)
+        let isDefault = abs(clampedSaved - PadMinimalStyle.defaultTouchpadWidthRatio) < 0.0001
+        let baseSavedWidth = isDefault
+            ? max(clampedSaved * contentWidth, contentWidth - maxDefaultDockWidth)
+            : clampedSaved * contentWidth
+        let committed = min(maxExtent, max(minExtent, baseSavedWidth))
+        let current = min(maxExtent, max(minExtent, committed + dragOffset))
+        return Self(
+            minExtent: minExtent,
+            maxExtent: maxExtent,
+            committedExtent: committed,
+            currentExtent: current,
+            canResize: canResize
+        )
+    }
+
+    public func committedRatio(afterDrag delta: Double, total: Double, split: Bool) -> Double {
+        let clampedExtent = min(maxExtent, max(minExtent, committedExtent + delta))
+        return PadMinimalStyle.clampedTouchpadRatio(clampedExtent / max(1, total), split: split)
     }
 }
 
