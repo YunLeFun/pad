@@ -9,7 +9,7 @@ title: 获取体验版
 | 平台 | 要求 | 获取方式 |
 | :--- | :--- | :--- |
 | **iPhone / iPad** | iOS 17.0 或更高版本 | [通过 TestFlight 加入](https://testflight.apple.com/join/7fDMkuy6) |
-| **Mac 菜单栏伴侣端** | macOS 14.0 或更高版本（Apple 已公证） | [下载 v0.1.0 DMG](https://github.com/YunLeFun/pad/releases/download/v0.1.0/YunPadMac-0.1.0.dmg) |
+| **Mac 菜单栏伴侣端** | macOS 14.0 或更高版本（Apple 已公证） | [下载 v0.1.1 DMG](https://github.com/YunLeFun/pad/releases/download/v0.1.1/YunPadMac-0.1.1.dmg) |
 
 ## 安装后三步开始
 
