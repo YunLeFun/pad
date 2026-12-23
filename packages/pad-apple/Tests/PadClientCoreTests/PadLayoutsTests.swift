@@ -347,14 +347,13 @@ import PadClientCore
     defaults.set(PadMinimalStyle.largeButtons.rawValue, forKey: PadMinimalStyle.styleStorageKey)
     #expect(defaults.bool(forKey: PadMinimalStyle.enabledStorageKey))
     #expect(PadMinimalStyle.resolve(storedRawValue: defaults.string(forKey: PadMinimalStyle.styleStorageKey)) == .largeButtons)
-
-    for id in PadMinimalStyle.coreSecondaryActionIDs {
-        #expect(PadMainPanel.defaults.contains(id))
-    }
 }
 
 @Test func minimalUtilitiesSanitizeToggleReorderAndPersistEmpty() throws {
     #expect(PadMinimalUtilities().order == ["undo-voice", "backspace", "escape", PadMinimalUtilities.keyboardID])
+    for id in PadMinimalUtilities.defaults where id != PadMinimalUtilities.keyboardID {
+        #expect(PadMainPanel.defaults.contains(id))
+    }
 
     let sanitized = PadMinimalUtilities(order: [
         "voice-f6", "return", "more", "copy", "copy", "tab", "paste", "find", "save"

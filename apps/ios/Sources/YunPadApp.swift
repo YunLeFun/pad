@@ -1528,6 +1528,8 @@ struct ContentView: View {
                     Button(action: open) {
                         Label("切换会话", systemImage: "rectangle.stack")
                             .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 8)
                             .frame(minHeight: 44)
                             .shortcutSurface()

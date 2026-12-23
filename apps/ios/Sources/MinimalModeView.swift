@@ -90,7 +90,7 @@ extension ContentView {
                 if showMinimalInput || isInputFocused {
                     minimalInputSection(spacing: min(gap, 8))
                 } else {
-                    inlineNotice
+                    minimalStatusArea
                 }
 
                 if !isInputFocused {
@@ -137,7 +137,7 @@ extension ContentView {
                         if showMinimalInput || isInputFocused {
                             minimalInputSection(spacing: keySpacing)
                         } else {
-                            inlineNotice
+                            minimalStatusArea
                         }
                         if !isInputFocused {
                             minimalCoreDock(
@@ -167,7 +167,7 @@ extension ContentView {
                         if showMinimalInput || isInputFocused {
                             minimalInputSection(spacing: keySpacing)
                         } else {
-                            inlineNotice
+                            minimalStatusArea
                         }
 
                         if !isInputFocused {
@@ -208,7 +208,7 @@ extension ContentView {
                     if showMinimalInput || isInputFocused {
                         minimalInputSection(spacing: keySpacing)
                     } else {
-                        inlineNotice
+                        minimalStatusArea
                     }
 
                     if !isInputFocused {
@@ -254,6 +254,27 @@ extension ContentView {
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
+    }
+
+    @ViewBuilder private var minimalStatusArea: some View {
+        inlineNotice
+        if !draftController.draftText.isEmpty && !minimalUtilities.order.contains(PadMinimalUtilities.keyboardID) {
+            Button {
+                HapticEngine.shared.play(.caretTick)
+                showMinimalInput = true
+                isInputFocused = true
+            } label: {
+                Label("有未发送草稿 · 轻点查看", systemImage: "keyboard")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .capsuleSurface()
+            }
+            .buttonStyle(PadPressStyle())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("yunpad.minimal.draftBanner")
+        }
     }
 
     private func minimalInputSection(spacing: CGFloat) -> some View {
@@ -538,7 +559,7 @@ struct MinimalUtilityEditor: View {
             } header: {
                 Text("可添加按键")
             } footer: {
-                Text("极简模式的触控板与大按钮样式共用底排辅助键，最多选 \(PadMinimalUtilities.maxCount) 个，可全部移除。拖动右侧手柄可调整顺序。若移除「打字」，极简模式下将无法临时打开文字输入栏。")
+                Text("极简模式的触控板与大按钮样式共用底排辅助键，最多选 \(PadMinimalUtilities.maxCount) 个，可全部移除。拖动右侧手柄可调整顺序。若移除「打字」，有未发送草稿时仍会显示查看入口。")
             }
 
             Section {

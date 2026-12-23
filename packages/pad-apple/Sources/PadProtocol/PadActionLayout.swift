@@ -84,7 +84,6 @@ public enum PadMinimalStyle: String, CaseIterable, Codable, Identifiable, Sendab
 
     public static let enabledStorageKey = "yunpad.minimalMode"
     public static let styleStorageKey = "yunpad.minimalStyle"
-    public static let coreSecondaryActionIDs = ["undo-voice", "backspace", "escape"]
 
     public var id: String { rawValue }
 
