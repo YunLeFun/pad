@@ -33,6 +33,7 @@ var (
 	powrprof   = syscall.NewLazyDLL("powrprof.dll")
 	versionDLL = syscall.NewLazyDLL("version.dll")
 	ole32      = syscall.NewLazyDLL("ole32.dll")
+	dwmapi     = syscall.NewLazyDLL("dwmapi.dll")
 
 	procSendInput                  = user32.NewProc("SendInput")
 	procOpenClipboard              = user32.NewProc("OpenClipboard")
@@ -47,6 +48,9 @@ var (
 	procGetWindowTextW             = user32.NewProc("GetWindowTextW")
 	procGetWindowTextLengthW       = user32.NewProc("GetWindowTextLengthW")
 	procGetWindowThreadProcessId   = user32.NewProc("GetWindowThreadProcessId")
+	procGetWindowLongPtrW          = user32.NewProc("GetWindowLongPtrW")
+	procGetWindow                  = user32.NewProc("GetWindow")
+	procGetClassNameW              = user32.NewProc("GetClassNameW")
 	procIsWindowVisible            = user32.NewProc("IsWindowVisible")
 	procEnumWindows                = user32.NewProc("EnumWindows")
 	procShowWindow                 = user32.NewProc("ShowWindow")
@@ -97,6 +101,7 @@ var (
 	procVerQueryValueW            = versionDLL.NewProc("VerQueryValueW")
 	procCoInitializeEx            = ole32.NewProc("CoInitializeEx")
 	procCoUninitialize            = ole32.NewProc("CoUninitialize")
+	procDwmGetWindowAttribute     = dwmapi.NewProc("DwmGetWindowAttribute")
 )
 
 const (
@@ -159,6 +164,9 @@ const (
 	imageIcon               = 1
 	lrLoadFromFile          = 0x00000010
 	lrDefaultSize           = 0x00000040
+	dwmwaCloaked            = 14
+	gwlExStyle              = ^uintptr(19) // -20
+	gwOwner                 = 4
 	maxIconBytes            = 16_384
 	maxTotalIcons   = 384 * 1024
 )
@@ -782,6 +790,24 @@ func (d *Driver) PasteFile(path string) (bool, string) {
 	return true, ""
 }
 
+func windowClassName(hwnd uintptr) string {
+	var buf [256]uint16
+	r, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if r == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:r])
+}
+
+func windowCloaked(hwnd uintptr) uint32 {
+	var cloaked uint32
+	r, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaCloaked, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked))
+	if uint32(r) != 0 {
+		return 0
+	}
+	return cloaked
+}
+
 func windowTitle(hwnd uintptr) string {
 	n, _, _ := procGetWindowTextLengthW.Call(hwnd)
 	if n == 0 {
@@ -1132,13 +1158,19 @@ func extractIconFromFile(exePath string) []byte {
 			}
 		}
 
-		// Candidate C: SHGetFileInfoW with COM apartment initialization.
+		// Candidate C: sibling/parent .ico files BEFORE SHGetFileInfoW so a generic
+		// Windows blank-window shell icon does not short-circuit real .ico assets.
+		if pngBytes := extractSiblingIco(exePath); len(pngBytes) > 0 {
+			return pngBytes
+		}
+
+		// Candidate D: SHGetFileInfoW with COM apartment initialization (last resort).
 		if pngBytes := extractIconViaSHGetFileInfo(p); len(pngBytes) > 0 {
 			return pngBytes
 		}
+		return nil
 	}
 
-	// Candidate D: sibling .ico files commonly bundled next to CEF/Electron launchers.
 	return extractSiblingIco(exePath)
 }
 
@@ -1170,30 +1202,62 @@ func extractSiblingIco(exePath string) []byte {
 	base := trimExeSuffix(filepath.Base(exePath))
 	dir := filepath.Dir(exePath)
 	parent := filepath.Dir(dir)
-	names := []string{base + ".ico", "app.ico", "icon.ico"}
+	preferred := []string{base + ".ico", "app.ico", "icon.ico"}
 	dirs := []string{dir}
 	if parent != "" && parent != dir {
 		dirs = append(dirs, parent)
 	}
+	seen := make(map[string]struct{}, 8)
+	var candidates []string
+	addCandidate := func(path string) {
+		if len(candidates) >= 8 {
+			return
+		}
+		key := strings.ToLower(path)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		candidates = append(candidates, path)
+	}
 	for _, d := range dirs {
-		for _, name := range names {
+		for _, name := range preferred {
 			icoPath := filepath.Join(d, name)
-			if st, err := os.Stat(icoPath); err != nil || st.IsDir() {
+			if st, err := os.Stat(icoPath); err == nil && !st.IsDir() {
+				addCandidate(icoPath)
+			}
+		}
+	}
+	for _, d := range dirs {
+		if len(candidates) >= 8 {
+			break
+		}
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
 				continue
 			}
-			p, err := syscall.UTF16PtrFromString(icoPath)
-			if err != nil {
-				continue
+			if strings.EqualFold(filepath.Ext(entry.Name()), ".ico") {
+				addCandidate(filepath.Join(d, entry.Name()))
 			}
-			hIcon, _, _ := procLoadImageW.Call(0, uintptr(unsafe.Pointer(p)), imageIcon, 48, 48, lrLoadFromFile)
-			if hIcon == 0 {
-				continue
-			}
-			pngBytes := renderHIconBounded(hIcon)
-			_, _, _ = procDestroyIcon.Call(hIcon)
-			if len(pngBytes) > 0 {
-				return pngBytes
-			}
+		}
+	}
+	for _, icoPath := range candidates {
+		p, err := syscall.UTF16PtrFromString(icoPath)
+		if err != nil {
+			continue
+		}
+		hIcon, _, _ := procLoadImageW.Call(0, uintptr(unsafe.Pointer(p)), imageIcon, 48, 48, lrLoadFromFile)
+		if hIcon == 0 {
+			continue
+		}
+		pngBytes := renderHIconBounded(hIcon)
+		_, _, _ = procDestroyIcon.Call(hIcon)
+		if len(pngBytes) > 0 {
+			return pngBytes
 		}
 	}
 	return nil
@@ -1303,11 +1367,21 @@ var (
 		if vis == 0 {
 			return 1
 		}
+		cloaked := windowCloaked(hwnd)
+		if cloaked != 0 {
+			return 1
+		}
 		title := windowTitle(hwnd)
 		if title == "" {
 			return 1
 		}
+		exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+		owner, _, _ := procGetWindow.Call(hwnd, gwOwner)
+		className := windowClassName(hwnd)
 		exePath, proc := windowProcessPath(hwnd)
+		if !shouldIncludeSwitcherWindow(className, title, proc, exStyle, owner != 0, cloaked) {
+			return 1
+		}
 		ctx.entries = append(ctx.entries, enumAppEntry{
 			hwnd:        hwnd,
 			exePath:     exePath,

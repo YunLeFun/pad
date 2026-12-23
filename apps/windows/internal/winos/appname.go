@@ -146,3 +146,43 @@ func formatRunningAppName(appName, windowTitle string) string {
 	}
 	return appName + " · " + truncateRunes(windowTitle, 48)
 }
+
+const (
+	wsExToolWindow = 0x00000080
+	wsExAppWindow  = 0x00040000
+	wsExNoActivate = 0x08000000
+)
+
+func shouldIncludeSwitcherWindow(className, title, procName string, exStyle uintptr, hasOwner bool, cloaked uint32) bool {
+	trimmedTitle := strings.TrimSpace(title)
+	if trimmedTitle == "" {
+		return false
+	}
+	if cloaked != 0 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(className)) {
+	case "progman", "workerw", "shell_traywnd", "shell_secondarytraywnd":
+		return false
+	}
+	switch trimmedTitle {
+	case "Program Manager", "StatusBarWnd":
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(procName)) {
+	case "nvidia overlay.exe", "textinputhost.exe", "logioptionsplus_overlay.exe":
+		return false
+	}
+	if exStyle&wsExAppWindow == 0 {
+		if exStyle&wsExToolWindow != 0 {
+			return false
+		}
+		if exStyle&wsExNoActivate != 0 {
+			return false
+		}
+		if hasOwner {
+			return false
+		}
+	}
+	return true
+}

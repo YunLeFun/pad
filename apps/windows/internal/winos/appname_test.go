@@ -138,3 +138,47 @@ func TestTruncateRunesUTF8Safe(t *testing.T) {
 		t.Fatalf("short string should be unchanged, got %q", gotShort)
 	}
 }
+
+func TestShouldIncludeSwitcherWindow(t *testing.T) {
+	tests := []struct {
+		name      string
+		className string
+		title     string
+		procName  string
+		exStyle   uintptr
+		hasOwner  bool
+		cloaked   uint32
+		want      bool
+	}{
+		{"Explorer folder", "CabinetWClass", "Downloads", "explorer.exe", 0, false, 0, true},
+		{"Antigravity", "Chrome_WidgetWin_1", "bot - Antigravity", "Antigravity.exe", 0, false, 0, true},
+		{"Chrome", "Chrome_WidgetWin_1", "GitHub", "chrome.exe", 0, false, 0, true},
+		{"NVIDIA App main window", "Chrome_WidgetWin_1", "NVIDIA App", "NVIDIA App.exe", 0, false, 0, true},
+		{"Clash Verge", "Tauri Window", "Clash Verge", "clash-verge.exe", 0, false, 0, true},
+		{"Battle.net", "Qt5QWindowIcon", "战网", "Battle.net.exe", 0, false, 0, true},
+		{"Cloaked TextInputHost", "Windows.UI.Core.CoreWindow", "Windows 输入体验", "TextInputHost.exe", 0, false, 1, false},
+		{"Cloaked PowerToys", "WinUIDesktopWin32WindowClass", "PowerToys Quick Access (Preview)", "PowerToys.QuickAccess.exe", 0, false, 2, false},
+		{"Cloaked WebView2", "Chrome_WidgetWin_1", "wv_1001", "msedgewebview2.exe", 0, false, 1, false},
+		{"Tool window", "MyTool", "Floating", "app.exe", wsExToolWindow, false, 0, false},
+		{"NoActivate overlay", "Overlay", "Logi Overlay", "logi.exe", wsExNoActivate, false, 0, false},
+		{"Owned popup", "#32770", "Dialog", "app.exe", 0, true, 0, false},
+		{"Explicit WS_EX_APPWINDOW overrides tool/owner", "MyApp", "Main", "app.exe", wsExAppWindow | wsExToolWindow, true, 0, true},
+		{"Progman desktop", "Progman", "Program Manager", "explorer.exe", 0, false, 0, false},
+		{"Program Manager title", "CustomClass", "Program Manager", "explorer.exe", 0, false, 0, false},
+		{"IME StatusBarWnd", "WeTypeStatus", "StatusBarWnd", "WeType.exe", 0, false, 0, false},
+		{"NVIDIA Overlay process", "CEF-OSC-WIDGET", "NVIDIA GeForce Overlay", "NVIDIA Overlay.exe", 0, false, 0, false},
+		{"TextInputHost process uncloaked", "Windows.UI.Core.CoreWindow", "Windows 输入体验", "TextInputHost.exe", 0, false, 0, false},
+		{"Logi Overlay process", "Window", "MainWindow", "logioptionsplus_overlay.exe", 0, false, 0, false},
+		{"Empty title", "CabinetWClass", "   ", "explorer.exe", 0, false, 0, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := shouldIncludeSwitcherWindow(tc.className, tc.title, tc.procName, tc.exStyle, tc.hasOwner, tc.cloaked)
+			if got != tc.want {
+				t.Fatalf("shouldIncludeSwitcherWindow(%q, %q, %q, %#x, %v, %d) = %v, want %v",
+					tc.className, tc.title, tc.procName, tc.exStyle, tc.hasOwner, tc.cloaked, got, tc.want)
+			}
+		})
+	}
+}
