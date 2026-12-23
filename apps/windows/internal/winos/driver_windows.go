@@ -6,10 +6,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/jpeg"
-	"image/png"
 	"math"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -25,11 +26,13 @@ import (
 )
 
 var (
-	user32   = syscall.NewLazyDLL("user32.dll")
-	kernel32 = syscall.NewLazyDLL("kernel32.dll")
-	gdi32    = syscall.NewLazyDLL("gdi32.dll")
-	psapi    = syscall.NewLazyDLL("psapi.dll")
-	powrprof = syscall.NewLazyDLL("powrprof.dll")
+	user32     = syscall.NewLazyDLL("user32.dll")
+	kernel32   = syscall.NewLazyDLL("kernel32.dll")
+	gdi32      = syscall.NewLazyDLL("gdi32.dll")
+	psapi      = syscall.NewLazyDLL("psapi.dll")
+	powrprof   = syscall.NewLazyDLL("powrprof.dll")
+	versionDLL = syscall.NewLazyDLL("version.dll")
+	ole32      = syscall.NewLazyDLL("ole32.dll")
 
 	procSendInput                  = user32.NewProc("SendInput")
 	procOpenClipboard              = user32.NewProc("OpenClipboard")
@@ -52,6 +55,9 @@ var (
 	procDestroyWindow              = user32.NewProc("DestroyWindow")
 	procSendMessageTimeoutW        = user32.NewProc("SendMessageTimeoutW")
 	procGetClassLongPtrW           = user32.NewProc("GetClassLongPtrW")
+	procGetAncestor                = user32.NewProc("GetAncestor")
+	procPrivateExtractIconsW       = user32.NewProc("PrivateExtractIconsW")
+	procLoadImageW                 = user32.NewProc("LoadImageW")
 	procDrawIconEx                 = user32.NewProc("DrawIconEx")
 	procDestroyIcon                = user32.NewProc("DestroyIcon")
 	procLockWorkStation            = user32.NewProc("LockWorkStation")
@@ -69,6 +75,7 @@ var (
 	procOpenProcess                = kernel32.NewProc("OpenProcess")
 	procCloseHandle                = kernel32.NewProc("CloseHandle")
 	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
+	procGetUserDefaultUILanguage   = kernel32.NewProc("GetUserDefaultUILanguage")
 
 	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
 	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
@@ -79,10 +86,17 @@ var (
 	procDeleteObject           = gdi32.NewProc("DeleteObject")
 	procDeleteDC               = gdi32.NewProc("DeleteDC")
 
-	procGetModuleBaseNameW = psapi.NewProc("GetModuleBaseNameW")
-	procSetSuspendState    = powrprof.NewProc("SetSuspendState")
-	procExtractIconExW     = shell32.NewProc("ExtractIconExW")
-	procSHGetFileInfoW     = shell32.NewProc("SHGetFileInfoW")
+	procGetModuleBaseNameW       = psapi.NewProc("GetModuleBaseNameW")
+	procSetSuspendState          = powrprof.NewProc("SetSuspendState")
+	procExtractIconExW           = shell32.NewProc("ExtractIconExW")
+	procSHGetFileInfoW           = shell32.NewProc("SHGetFileInfoW")
+	procGetFileVersionInfoSizeExW = versionDLL.NewProc("GetFileVersionInfoSizeExW")
+	procGetFileVersionInfoExW     = versionDLL.NewProc("GetFileVersionInfoExW")
+	procGetFileVersionInfoSizeW   = versionDLL.NewProc("GetFileVersionInfoSizeW")
+	procGetFileVersionInfoW       = versionDLL.NewProc("GetFileVersionInfoW")
+	procVerQueryValueW            = versionDLL.NewProc("VerQueryValueW")
+	procCoInitializeEx            = ole32.NewProc("CoInitializeEx")
+	procCoUninitialize            = ole32.NewProc("CoUninitialize")
 )
 
 const (
@@ -138,7 +152,14 @@ const (
 	dibRGBColors    = 0
 	shgfiIcon       = 0x000000100
 	shgfiLargeIcon  = 0x000000000
-	maxIconBytes    = 16_384
+	fileVerGetLocalised     = 0x01
+	fileVerGetNeutral       = 0x02
+	gaRootOwner             = 3
+	coinitApartmentThreaded = 0x2
+	imageIcon               = 1
+	lrLoadFromFile          = 0x00000010
+	lrDefaultSize           = 0x00000040
+	maxIconBytes            = 16_384
 	maxTotalIcons   = 384 * 1024
 )
 
@@ -249,11 +270,14 @@ type Driver struct {
 	clipMu    sync.Mutex
 	iconMu    sync.Mutex
 	iconCache map[string][]byte
+	nameMu    sync.Mutex
+	nameCache map[string][2]string
 }
 
 func NewDriver() *Driver {
 	return &Driver{
 		iconCache: make(map[string][]byte),
+		nameCache: make(map[string][2]string),
 	}
 }
 
@@ -816,50 +840,162 @@ func queryWindowIcon(hwnd uintptr, iconType uintptr) uintptr {
 	return 0
 }
 
-func resolveWindowHIcon(hwnd uintptr, exePath string) (hIcon uintptr, owned bool) {
-	if h := queryWindowIcon(hwnd, iconBig); h != 0 {
-		return h, false
+func queryVersionString(buf []byte, subBlock string) string {
+	p, err := syscall.UTF16PtrFromString(subBlock)
+	if err != nil {
+		return ""
 	}
-	if h := queryWindowIcon(hwnd, iconSmall2); h != 0 {
-		return h, false
+	var ptr uintptr
+	var length uint32
+	r, _, _ := procVerQueryValueW.Call(
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(p)),
+		uintptr(unsafe.Pointer(&ptr)),
+		uintptr(unsafe.Pointer(&length)),
+	)
+	if r == 0 || ptr == 0 || length == 0 {
+		return ""
 	}
-	if h := queryWindowIcon(hwnd, iconSmall); h != 0 {
-		return h, false
+	units := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), int(length))
+	return strings.Trim(syscall.UTF16ToString(units), "\x00 \t\r\n")
+}
+
+type langCodePage struct {
+	lang uint16
+	cp   uint16
+}
+
+func readExecutableVersionNames(exePath string) (fileDesc, productName string) {
+	if exePath == "" {
+		return "", ""
 	}
-	if h, _, _ := procGetClassLongPtrW.Call(hwnd, gclpHIcon); h != 0 {
-		return h, false
+	pathPtr, err := syscall.UTF16PtrFromString(exePath)
+	if err != nil {
+		return "", ""
 	}
-	if h, _, _ := procGetClassLongPtrW.Call(hwnd, gclpHIconSM); h != 0 {
-		return h, false
+	var dummy uint32
+	flags := uintptr(fileVerGetLocalised | fileVerGetNeutral)
+	useEx := true
+	size, _, _ := procGetFileVersionInfoSizeExW.Call(flags, uintptr(unsafe.Pointer(pathPtr)), uintptr(unsafe.Pointer(&dummy)))
+	if size == 0 {
+		useEx = false
+		size, _, _ = procGetFileVersionInfoSizeW.Call(uintptr(unsafe.Pointer(pathPtr)), uintptr(unsafe.Pointer(&dummy)))
 	}
-	if exePath != "" {
-		if p, err := syscall.UTF16PtrFromString(exePath); err == nil {
-			var hLarge uintptr
-			count, _, _ := procExtractIconExW.Call(uintptr(unsafe.Pointer(p)), 0, uintptr(unsafe.Pointer(&hLarge)), 0, 1)
-			if count > 0 && hLarge != 0 {
-				return hLarge, true
-			}
-			var info shFileInfoW
-			r, _, _ := procSHGetFileInfoW.Call(
-				uintptr(unsafe.Pointer(p)),
-				0,
-				uintptr(unsafe.Pointer(&info)),
-				unsafe.Sizeof(info),
-				shgfiIcon|shgfiLargeIcon,
-			)
-			if r != 0 && info.hIcon != 0 {
-				return info.hIcon, true
+	if size == 0 || size > 8<<20 {
+		return "", ""
+	}
+	buf := make([]byte, size)
+	var ok uintptr
+	if useEx {
+		ok, _, _ = procGetFileVersionInfoExW.Call(flags, uintptr(unsafe.Pointer(pathPtr)), 0, size, uintptr(unsafe.Pointer(&buf[0])))
+	}
+	if ok == 0 {
+		ok, _, _ = procGetFileVersionInfoW.Call(uintptr(unsafe.Pointer(pathPtr)), 0, size, uintptr(unsafe.Pointer(&buf[0])))
+	}
+	if ok == 0 {
+		return "", ""
+	}
+	defer runtime.KeepAlive(buf)
+
+	var rawPairs []langCodePage
+	if transPtr, err := syscall.UTF16PtrFromString(`\VarFileInfo\Translation`); err == nil {
+		var ptr uintptr
+		var byteLen uint32
+		r, _, _ := procVerQueryValueW.Call(
+			uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(unsafe.Pointer(transPtr)),
+			uintptr(unsafe.Pointer(&ptr)),
+			uintptr(unsafe.Pointer(&byteLen)),
+		)
+		if r != 0 && ptr != 0 && byteLen >= 4 {
+			data := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(byteLen))
+			for i := 0; i+4 <= len(data); i += 4 {
+				rawPairs = append(rawPairs, langCodePage{
+					lang: binary.LittleEndian.Uint16(data[i : i+2]),
+					cp:   binary.LittleEndian.Uint16(data[i+2 : i+4]),
+				})
 			}
 		}
 	}
-	return 0, false
+
+	uiLangRaw, _, _ := procGetUserDefaultUILanguage.Call()
+	uiLang := uint16(uiLangRaw)
+
+	seen := make(map[langCodePage]struct{}, len(rawPairs)+2)
+	ordered := make([]langCodePage, 0, len(rawPairs)+2)
+	appendPair := func(pair langCodePage) {
+		if _, exists := seen[pair]; exists {
+			return
+		}
+		seen[pair] = struct{}{}
+		ordered = append(ordered, pair)
+	}
+	for _, p := range rawPairs {
+		if p.lang == uiLang {
+			appendPair(p)
+		}
+	}
+	for _, p := range rawPairs {
+		if (p.lang & 0x03FF) == (uiLang & 0x03FF) {
+			appendPair(p)
+		}
+	}
+	for _, p := range rawPairs {
+		if p.lang == 0x0804 {
+			appendPair(p)
+		}
+	}
+	for _, p := range rawPairs {
+		appendPair(p)
+	}
+	appendPair(langCodePage{lang: 0x0804, cp: 0x04B0})
+	appendPair(langCodePage{lang: 0x0409, cp: 0x04B0})
+
+	for _, pair := range ordered {
+		prefix := fmt.Sprintf(`\StringFileInfo\%04x%04x\`, pair.lang, pair.cp)
+		if d := sanitizeVersionString(queryVersionString(buf, prefix+"FileDescription")); d != "" {
+			if fileDesc == "" || (!hasNonASCII(fileDesc) && hasNonASCII(d)) {
+				fileDesc = d
+			}
+		}
+		if p := sanitizeVersionString(queryVersionString(buf, prefix+"ProductName")); p != "" {
+			if productName == "" || (!hasNonASCII(productName) && hasNonASCII(p)) {
+				productName = p
+			}
+		}
+		if fileDesc != "" && hasNonASCII(fileDesc) && productName != "" && hasNonASCII(productName) {
+			break
+		}
+	}
+	return fileDesc, productName
 }
 
-func trimExeSuffix(name string) string {
-	if len(name) > 4 && strings.EqualFold(name[len(name)-4:], ".exe") {
-		return name[:len(name)-4]
+func (d *Driver) resolveAppDisplayName(exePath, proc, title string) string {
+	if isUWPFrameHost(proc) {
+		return selectAppDisplayName(proc, "", "", title)
 	}
-	return name
+	var desc, prod string
+	key := strings.ToLower(strings.TrimSpace(exePath))
+	if key != "" {
+		d.nameMu.Lock()
+		cached, ok := d.nameCache[key]
+		d.nameMu.Unlock()
+		if ok {
+			desc, prod = cached[0], cached[1]
+		} else {
+			desc, prod = readExecutableVersionNames(exePath)
+			d.nameMu.Lock()
+			if len(d.nameCache) >= 128 {
+				for k := range d.nameCache {
+					delete(d.nameCache, k)
+					break
+				}
+			}
+			d.nameCache[key] = [2]string{desc, prod}
+			d.nameMu.Unlock()
+		}
+	}
+	return selectAppDisplayName(proc, desc, prod, title)
 }
 
 func renderIconSurface(hIcon uintptr, size int, flags uintptr, fillByte byte) ([]byte, bool) {
@@ -913,54 +1049,177 @@ func renderHIconToPNG(hIcon uintptr, size int) []byte {
 		return nil
 	}
 	hasAlpha := false
-	hasColor := false
 	for i := 0; i < len(pix); i += 4 {
 		if pix[i+3] != 0 {
 			hasAlpha = true
 			break
 		}
-		if pix[i+0] != 0 || pix[i+1] != 0 || pix[i+2] != 0 {
-			hasColor = true
+	}
+	var mask []byte
+	if !hasAlpha {
+		if m, mok := renderIconSurface(hIcon, size, diMask, 0xFF); mok {
+			mask = m
 		}
 	}
-	if !hasAlpha && hasColor {
-		// Legacy 1-bit mask icon: draw DI_MASK on white background to recover transparency.
-		if mask, mok := renderIconSurface(hIcon, size, diMask, 0xFF); mok {
-			for i := 0; i < len(pix); i += 4 {
-				if mask[i+0] == 0 {
-					pix[i+3] = 255
-				} else {
-					pix[i+0], pix[i+1], pix[i+2], pix[i+3] = 0, 0, 0, 0
-				}
+	return encodeBGRAToPNG(pix, mask, size)
+}
+
+func renderHIconBounded(hIcon uintptr) []byte {
+	if hIcon == 0 {
+		return nil
+	}
+	for _, size := range []int{48, 32, 24} {
+		pngBytes := renderHIconToPNG(hIcon, size)
+		if len(pngBytes) == 0 {
+			return nil
+		}
+		if len(pngBytes) <= maxIconBytes {
+			return pngBytes
+		}
+	}
+	return nil
+}
+
+func extractIconFromFile(exePath string) []byte {
+	if exePath == "" {
+		return nil
+	}
+	if p, err := syscall.UTF16PtrFromString(exePath); err == nil {
+		// Candidate A: PrivateExtractIconsW (handles high-DPI & multi-resolution PE icons cleanly).
+		var hPriv uintptr
+		var iconID uint32
+		r, _, _ := procPrivateExtractIconsW.Call(
+			uintptr(unsafe.Pointer(p)),
+			0,
+			48,
+			48,
+			uintptr(unsafe.Pointer(&hPriv)),
+			uintptr(unsafe.Pointer(&iconID)),
+			1,
+			0,
+		)
+		if r != 0 && uint32(r) != 0xFFFFFFFF && hPriv != 0 {
+			pngBytes := renderHIconBounded(hPriv)
+			_, _, _ = procDestroyIcon.Call(hPriv)
+			if len(pngBytes) > 0 {
+				return pngBytes
 			}
-		} else {
-			for i := 0; i < len(pix); i += 4 {
-				if pix[i+0] != 0 || pix[i+1] != 0 || pix[i+2] != 0 {
-					pix[i+3] = 255
+		}
+
+		// Candidate B: ExtractIconExW (try both large and small icons).
+		var hLarge, hSmall uintptr
+		count, _, _ := procExtractIconExW.Call(
+			uintptr(unsafe.Pointer(p)),
+			0,
+			uintptr(unsafe.Pointer(&hLarge)),
+			uintptr(unsafe.Pointer(&hSmall)),
+			1,
+		)
+		if count > 0 {
+			var pngBytes []byte
+			if hLarge != 0 {
+				pngBytes = renderHIconBounded(hLarge)
+				_, _, _ = procDestroyIcon.Call(hLarge)
+			}
+			if hSmall != 0 {
+				if len(pngBytes) == 0 {
+					pngBytes = renderHIconBounded(hSmall)
 				}
+				_, _, _ = procDestroyIcon.Call(hSmall)
+			}
+			if len(pngBytes) > 0 {
+				return pngBytes
+			}
+		}
+
+		// Candidate C: SHGetFileInfoW with COM apartment initialization.
+		if pngBytes := extractIconViaSHGetFileInfo(p); len(pngBytes) > 0 {
+			return pngBytes
+		}
+	}
+
+	// Candidate D: sibling .ico files commonly bundled next to CEF/Electron launchers.
+	return extractSiblingIco(exePath)
+}
+
+func extractIconViaSHGetFileInfo(pathPtr *uint16) []byte {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hrRaw, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded)
+	hr := uint32(hrRaw)
+	if hr == 0 || hr == 1 {
+		defer procCoUninitialize.Call()
+	}
+	var info shFileInfoW
+	r, _, _ := procSHGetFileInfoW.Call(
+		uintptr(unsafe.Pointer(pathPtr)),
+		0,
+		uintptr(unsafe.Pointer(&info)),
+		unsafe.Sizeof(info),
+		shgfiIcon|shgfiLargeIcon,
+	)
+	if r == 0 || info.hIcon == 0 {
+		return nil
+	}
+	pngBytes := renderHIconBounded(info.hIcon)
+	_, _, _ = procDestroyIcon.Call(info.hIcon)
+	return pngBytes
+}
+
+func extractSiblingIco(exePath string) []byte {
+	base := trimExeSuffix(filepath.Base(exePath))
+	dir := filepath.Dir(exePath)
+	parent := filepath.Dir(dir)
+	names := []string{base + ".ico", "app.ico", "icon.ico"}
+	dirs := []string{dir}
+	if parent != "" && parent != dir {
+		dirs = append(dirs, parent)
+	}
+	for _, d := range dirs {
+		for _, name := range names {
+			icoPath := filepath.Join(d, name)
+			if st, err := os.Stat(icoPath); err != nil || st.IsDir() {
+				continue
+			}
+			p, err := syscall.UTF16PtrFromString(icoPath)
+			if err != nil {
+				continue
+			}
+			hIcon, _, _ := procLoadImageW.Call(0, uintptr(unsafe.Pointer(p)), imageIcon, 48, 48, lrLoadFromFile)
+			if hIcon == 0 {
+				continue
+			}
+			pngBytes := renderHIconBounded(hIcon)
+			_, _, _ = procDestroyIcon.Call(hIcon)
+			if len(pngBytes) > 0 {
+				return pngBytes
 			}
 		}
 	}
-	if !hasAlpha && !hasColor {
-		return nil
+	return nil
+}
+
+func tryWindowIconPNG(hwnd uintptr) []byte {
+	for _, iconType := range []uintptr{iconBig, iconSmall2, iconSmall} {
+		if h := queryWindowIcon(hwnd, iconType); h != 0 {
+			if pngBytes := renderHIconBounded(h); len(pngBytes) > 0 {
+				return pngBytes
+			}
+		}
 	}
-	img := image.NewRGBA(image.Rect(0, 0, size, size))
-	for i := 0; i < len(pix); i += 4 {
-		img.Pix[i+0] = pix[i+2] // R
-		img.Pix[i+1] = pix[i+1] // G
-		img.Pix[i+2] = pix[i+0] // B
-		img.Pix[i+3] = pix[i+3] // A
+	for _, idx := range []uintptr{gclpHIcon, gclpHIconSM} {
+		if h, _, _ := procGetClassLongPtrW.Call(hwnd, idx); h != 0 {
+			if pngBytes := renderHIconBounded(h); len(pngBytes) > 0 {
+				return pngBytes
+			}
+		}
 	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return nil
-	}
-	return buf.Bytes()
+	return nil
 }
 
 func (d *Driver) extractIconPNG(hwnd uintptr, exePath string) []byte {
 	key := strings.ToLower(strings.TrimSpace(exePath))
-	if key == "" {
+	if key == "" || isUWPFrameHost(filepath.Base(exePath)) {
 		key = "hwnd:" + strconv.FormatUint(uint64(hwnd), 10)
 	}
 	d.iconMu.Lock()
@@ -970,19 +1229,16 @@ func (d *Driver) extractIconPNG(hwnd uintptr, exePath string) []byte {
 	}
 	d.iconMu.Unlock()
 
-	hIcon, owned := resolveWindowHIcon(hwnd, exePath)
-	if hIcon == 0 {
-		return nil
+	pngBytes := tryWindowIconPNG(hwnd)
+	if len(pngBytes) == 0 {
+		if owner, _, _ := procGetAncestor.Call(hwnd, gaRootOwner); owner != 0 && owner != hwnd {
+			pngBytes = tryWindowIconPNG(owner)
+		}
 	}
-	if owned {
-		defer procDestroyIcon.Call(hIcon)
+	if len(pngBytes) == 0 {
+		pngBytes = extractIconFromFile(exePath)
 	}
-
-	pngBytes := renderHIconToPNG(hIcon, 48)
-	if len(pngBytes) > maxIconBytes {
-		pngBytes = renderHIconToPNG(hIcon, 32)
-	}
-	if len(pngBytes) == 0 || len(pngBytes) > maxIconBytes {
+	if len(pngBytes) == 0 {
 		return nil
 	}
 
@@ -1001,13 +1257,11 @@ func (d *Driver) extractIconPNG(hwnd uintptr, exePath string) []byte {
 func (d *Driver) ForegroundApp() host.AppInfo {
 	hwnd, _, _ := procGetForegroundWindow.Call()
 	if hwnd == 0 {
-		return host.AppInfo{Name: "Desktop", BundleID: "windows.desktop"}
+		return host.AppInfo{Name: "桌面", BundleID: "windows.desktop"}
 	}
 	exePath, proc := windowProcessPath(hwnd)
-	name := trimExeSuffix(proc)
-	if name == "" {
-		name = windowTitle(hwnd)
-	}
+	title := windowTitle(hwnd)
+	name := d.resolveAppDisplayName(exePath, proc, title)
 	if name == "" {
 		name = "Windows"
 	}
@@ -1020,9 +1274,11 @@ func (d *Driver) ForegroundApp() host.AppInfo {
 }
 
 type enumAppEntry struct {
-	hwnd    uintptr
-	exePath string
-	app     protocol.RunningApp
+	hwnd        uintptr
+	exePath     string
+	proc        string
+	title       string
+	isFrontmost bool
 }
 
 type enumAppsCtx struct {
@@ -1052,21 +1308,12 @@ var (
 			return 1
 		}
 		exePath, proc := windowProcessPath(hwnd)
-		display := title
-		if len(display) > 48 {
-			display = display[:48]
-		}
-		if proc != "" {
-			display = trimExeSuffix(proc) + " · " + display
-		}
 		ctx.entries = append(ctx.entries, enumAppEntry{
-			hwnd:    hwnd,
-			exePath: exePath,
-			app: protocol.RunningApp{
-				BundleIdentifier: "hwnd:" + strconv.FormatUint(uint64(hwnd), 10),
-				Name:             display,
-				IsFrontmost:      hwnd == ctx.fg,
-			},
+			hwnd:        hwnd,
+			exePath:     exePath,
+			proc:        proc,
+			title:       title,
+			isFrontmost: hwnd == ctx.fg,
 		})
 		return 1
 	})
@@ -1113,7 +1360,12 @@ func (d *Driver) RunningApps() []protocol.RunningApp {
 	apps := make([]protocol.RunningApp, 0, len(ctx.entries))
 	totalIconBytes := 0
 	for _, entry := range ctx.entries {
-		app := entry.app
+		appName := d.resolveAppDisplayName(entry.exePath, entry.proc, entry.title)
+		app := protocol.RunningApp{
+			BundleIdentifier: "hwnd:" + strconv.FormatUint(uint64(entry.hwnd), 10),
+			Name:             formatRunningAppName(appName, entry.title),
+			IsFrontmost:      entry.isFrontmost,
+		}
 		if totalIconBytes < maxTotalIcons {
 			if pngBytes := d.extractIconPNG(entry.hwnd, entry.exePath); len(pngBytes) > 0 && totalIconBytes+len(pngBytes) <= maxTotalIcons {
 				app.IconPNG = pngBytes

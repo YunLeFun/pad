@@ -213,10 +213,16 @@ class MainActivity : ComponentActivity() {
                 if (showAppSwitcher) {
                     AppSwitcherSheet(
                         apps = state.runningApps,
+                        frontmostBundleID = state.hostFrontmostBundleID,
+                        pins = state.appPins,
+                        sort = state.appSort,
                         isLoading = state.isLoadingRunningApps,
                         isWindows = PadHostPlatform.isWindowsBundleID(state.hostFrontmostBundleID),
                         onRefresh = client::requestRunningApps,
                         onActivate = client::activateApp,
+                        onTogglePin = client::toggleAppPin,
+                        onMovePin = client::movePinnedApp,
+                        onSortChange = client::updateAppSort,
                         onDismiss = { showAppSwitcher = false }
                     )
                 }

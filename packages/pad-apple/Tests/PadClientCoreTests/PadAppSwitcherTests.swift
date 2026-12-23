@@ -33,3 +33,33 @@ import Testing
         #expect(restored.ordered(apps, by: sort) == [apps[2], apps[1], apps[0], apps[3]])
     }
 }
+
+@Test func windowsHwndPinsPersistAcrossHandleChangesAndReorderCleanly() throws {
+    let codeOld = PadRunningApp(bundleIdentifier: "hwnd:1001", name: "Code · main.go")
+    let codeRestarted = PadRunningApp(bundleIdentifier: "hwnd:9999", name: "Code · settings.json")
+    let chrome1 = PadRunningApp(bundleIdentifier: "hwnd:2001", name: "chrome · GitHub")
+    let chrome2 = PadRunningApp(bundleIdentifier: "hwnd:2002", name: "chrome · Docs")
+    let notepad = PadRunningApp(bundleIdentifier: "hwnd:3001", name: "Untitled - Notepad")
+
+    #expect(PadAppPins.pinKey(for: codeOld) == "winapp:code")
+    #expect(PadAppPins.pinKey(for: codeRestarted) == "winapp:code")
+    #expect(PadAppPins.pinKey(for: chrome1) == "winapp:chrome")
+    #expect(PadAppPins.pinKey(for: chrome2) == "winapp:chrome")
+    #expect(PadAppPins.pinKey(for: notepad) == "winapp:untitled - notepad")
+    #expect(PadAppPins.pinKey(for: PadRunningApp(bundleIdentifier: "hwnd:4001", name: "微信")) == "winapp:微信")
+    #expect(PadAppPins.pinKey(for: PadRunningApp(bundleIdentifier: "hwnd:4002", name: "微信 · 朋友圈")) == "winapp:微信")
+
+    var pins = PadAppPins()
+    pins.toggle(codeOld)
+    pins.toggle(chrome1)
+    let restored = try #require(PadAppPins(rawValue: pins.rawValue))
+    #expect(restored.contains(codeRestarted))
+    #expect(restored.contains(chrome2))
+
+    let restartedApps = [notepad, chrome2, codeRestarted, chrome1]
+    #expect(restored.ordered(restartedApps, by: .recent) == [codeRestarted, chrome2, chrome1, notepad])
+
+    var reordered = restored
+    reordered.reorderVisiblePins([chrome2, codeRestarted, chrome1])
+    #expect(reordered.ordered(restartedApps, by: .recent) == [chrome2, chrome1, codeRestarted, notepad])
+}

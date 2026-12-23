@@ -10,6 +10,8 @@ import android.view.Surface
 import `fun`.yunle.pad.input.MotionTimingReport
 import `fun`.yunle.pad.input.PadDraftSubmissionController
 import `fun`.yunle.pad.input.PadSavedHost
+import `fun`.yunle.pad.protocol.PadAppPins
+import `fun`.yunle.pad.protocol.PadAppSort
 import `fun`.yunle.pad.protocol.PadCaptureAction
 import `fun`.yunle.pad.protocol.PadCaptureAnnotation
 import `fun`.yunle.pad.protocol.PadCaptureDisplay
@@ -143,6 +145,8 @@ data class PadClientUiState(
     val dialogPrompt: PadDialogPrompt? = null,
     val runningApps: List<PadRunningApp> = emptyList(),
     val isLoadingRunningApps: Boolean = false,
+    val appPins: PadAppPins = PadAppPins(),
+    val appSort: PadAppSort = PadAppSort.RECENT,
     val pendingApproval: PendingApprovalRequest? = null,
 
     val draftText: String = "",
@@ -192,7 +196,9 @@ class PadLanClient(context: Context) {
             lastHostName = prefs.loadLastHostName(),
             deviceShortCode = PadDeviceIdentity.shortCode(clientID),
             settings = prefs.loadSettings(),
-            shortcuts = prefs.loadShortcuts()
+            shortcuts = prefs.loadShortcuts(),
+            appPins = prefs.loadAppPins(),
+            appSort = prefs.loadAppSort()
         )
     )
     val state: StateFlow<PadClientUiState> = _state.asStateFlow()
@@ -364,6 +370,27 @@ class PadLanClient(context: Context) {
         val updated = _state.value.shortcuts.filterNot { it.id == id }
         prefs.saveShortcuts(updated)
         _state.update { it.copy(shortcuts = updated) }
+    }
+
+    fun toggleAppPin(app: PadRunningApp) {
+        val updated = _state.value.appPins.toggle(app)
+        prefs.saveAppPins(updated)
+        _state.update { it.copy(appPins = updated) }
+        haptics.play(HapticEngine.Style.CLICK)
+    }
+
+    fun movePinnedApp(visiblePinnedApps: List<PadRunningApp>, app: PadRunningApp, delta: Int) {
+        val current = _state.value.appPins
+        val updated = current.moveVisiblePin(visiblePinnedApps, app, delta)
+        if (updated == current) return
+        prefs.saveAppPins(updated)
+        _state.update { it.copy(appPins = updated) }
+        haptics.play(HapticEngine.Style.CARET_TICK)
+    }
+
+    fun updateAppSort(sort: PadAppSort) {
+        prefs.saveAppSort(sort)
+        _state.update { it.copy(appSort = sort) }
     }
 
     // MARK: - Connection Management

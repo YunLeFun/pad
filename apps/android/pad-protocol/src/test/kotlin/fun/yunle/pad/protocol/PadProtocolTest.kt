@@ -302,4 +302,79 @@ class PadProtocolTest {
         assertEquals(PadActionColorToken.Accent, PadActionColorToken.Teal.resolved(PadActionPalette.MONOCHROME))
         assertEquals(PadActionColorToken.Primary, PadActionColorToken.Teal.resolved(PadActionPalette.MINIMAL))
     }
+
+    @Test
+    fun appSwitcherPinsSortSearchAndWindowsStability() {
+        val zoom = PadRunningApp("us.zoom", "Zoom", isFrontmost = true)
+        val notes = PadRunningApp("com.apple.Notes", "Notes")
+        val mail = PadRunningApp("com.apple.mail", "Mail")
+        val safari = PadRunningApp("com.apple.Safari", "Safari")
+        val apps = listOf(zoom, notes, mail, safari)
+
+        var pins = PadAppPins()
+        assertEquals(apps, pins.ordered(apps, PadAppSort.RECENT))
+        assertEquals(listOf(mail, notes, safari, zoom), pins.ordered(apps, PadAppSort.NAME))
+
+        pins = pins.toggle(safari).toggle(notes)
+        assertTrue(pins.contains(safari))
+        assertTrue(pins.contains(notes))
+        assertFalse(pins.contains(zoom))
+        assertEquals(listOf(safari, notes, zoom, mail), pins.ordered(apps, PadAppSort.RECENT))
+        assertEquals(listOf(safari, notes, mail, zoom), pins.ordered(apps, PadAppSort.NAME))
+        assertEquals(listOf(safari, notes, mail), pins.ordered(apps, PadAppSort.NAME, query = " APPLE "))
+        assertEquals(listOf(zoom), pins.ordered(apps, PadAppSort.RECENT, query = "zoo"))
+        assertEquals(listOf(notes, zoom), pins.ordered(listOf(zoom, notes), PadAppSort.RECENT))
+
+        // Hidden/closed pin slots remain intact when reordering visible pins.
+        var slotPins = PadAppPins().toggle(zoom).toggle(mail).toggle(safari)
+        slotPins = slotPins.reorderVisiblePins(listOf(safari, zoom))
+        assertEquals(listOf(safari, mail, zoom, notes), slotPins.ordered(apps, PadAppSort.RECENT))
+        assertEquals(listOf(safari, mail, zoom, notes), slotPins.ordered(apps, PadAppSort.NAME))
+
+        // moveVisiblePin up/down and boundary no-ops.
+        assertEquals(slotPins, slotPins.moveVisiblePin(listOf(safari, mail, zoom), safari, -1))
+        assertEquals(slotPins, slotPins.moveVisiblePin(listOf(safari, mail, zoom), zoom, +1))
+        slotPins = slotPins.moveVisiblePin(listOf(safari, mail, zoom), zoom, -1)
+        assertEquals(listOf(safari, zoom, mail, notes), slotPins.ordered(apps, PadAppSort.RECENT))
+
+        pins = pins.toggle(notes)
+        assertEquals(listOf(safari, zoom, notes, mail), pins.ordered(apps, PadAppSort.RECENT))
+
+        // Windows stability across hwnd changes and multi-window process grouping.
+        val codeOld = PadRunningApp("hwnd:1001", "Code · main.go")
+        val codeRestarted = PadRunningApp("hwnd:9999", "Code · settings.json")
+        val chrome1 = PadRunningApp("hwnd:2001", "chrome · GitHub")
+        val chrome2 = PadRunningApp("hwnd:2002", "chrome · Docs")
+        val notepad = PadRunningApp("hwnd:3001", "Untitled - Notepad")
+
+        assertEquals("winapp:code", PadAppPins.pinKey(codeOld))
+        assertEquals("winapp:code", PadAppPins.pinKey(codeRestarted))
+        assertEquals("winapp:chrome", PadAppPins.pinKey(chrome1))
+        assertEquals("winapp:chrome", PadAppPins.pinKey(chrome2))
+        assertEquals("winapp:untitled - notepad", PadAppPins.pinKey(notepad))
+        assertEquals(
+            PadAppPins.pinKey(PadRunningApp("hwnd:4001", "微信")),
+            PadAppPins.pinKey(PadRunningApp("hwnd:4002", "微信 · 朋友圈"))
+        )
+        assertEquals("winapp:微信", PadAppPins.pinKey(PadRunningApp("hwnd:4001", "微信")))
+
+        var winPins = PadAppPins().toggle(codeOld).toggle(chrome1)
+        assertTrue(winPins.contains(codeRestarted))
+        assertTrue(winPins.contains(chrome2))
+        val restartedList = listOf(notepad, chrome2, codeRestarted, chrome1)
+        assertEquals(
+            listOf(codeRestarted, chrome2, chrome1, notepad),
+            winPins.ordered(restartedList, PadAppSort.RECENT)
+        )
+        winPins = winPins.moveVisiblePin(listOf(codeRestarted, chrome2, chrome1), chrome2, -1)
+        assertEquals(
+            listOf(chrome2, chrome1, codeRestarted, notepad),
+            winPins.ordered(restartedList, PadAppSort.RECENT)
+        )
+        winPins = winPins.reorderVisiblePins(listOf(codeRestarted, chrome1, chrome2))
+        assertEquals(
+            listOf(codeRestarted, chrome2, chrome1, notepad),
+            winPins.ordered(restartedList, PadAppSort.RECENT)
+        )
+    }
 }

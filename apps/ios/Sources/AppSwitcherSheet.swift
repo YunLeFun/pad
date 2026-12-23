@@ -15,6 +15,9 @@ struct AppSwitcherSheet: View {
     @AppStorage("yunpad.appSwitcher.pins") private var pins = PadAppPins()
 
     private func isFrontmost(_ app: PadRunningApp) -> Bool {
+        if app.bundleIdentifier.lowercased().hasPrefix("hwnd:") {
+            return app.isFrontmost
+        }
         if let frontmost = client.hostFrontmostBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
            !frontmost.isEmpty {
             return app.bundleIdentifier.caseInsensitiveCompare(frontmost) == .orderedSame
@@ -86,6 +89,8 @@ struct AppSwitcherSheet: View {
     var body: some View {
         let filteredApps = pins.ordered(client.runningApps, by: sort, query: query)
         let pinnedApps = Array(filteredApps.prefix(while: pins.contains))
+        var seenPinKeys = Set<String>()
+        let uniquePinnedApps = pinnedApps.filter { seenPinKeys.insert(PadAppPins.pinKey(for: $0)).inserted }
         NavigationStack {
             Group {
                 if client.isLoadingRunningApps && client.runningApps.isEmpty {
@@ -104,13 +109,13 @@ struct AppSwitcherSheet: View {
                 } else {
                     List {
                         // Keep one identity per app as it moves across the pin boundary.
-                        ForEach(reordering ? pinnedApps : filteredApps) { app in
+                        ForEach(reordering ? uniquePinnedApps : filteredApps) { app in
                             appRow(app)
                                 .moveDisabled(!reordering)
                         }
                         .onMove { offsets, destination in
                             guard reordering else { return }
-                            var reordered = pinnedApps
+                            var reordered = uniquePinnedApps
                             reordered.move(fromOffsets: offsets, toOffset: destination)
                             pins.reorderVisiblePins(reordered)
                         }
@@ -120,7 +125,7 @@ struct AppSwitcherSheet: View {
                     .accessibilityIdentifier("yunpad.appSwitcher.list")
                 }
             }
-            .onChange(of: pinnedApps.count) { _, count in
+            .onChange(of: uniquePinnedApps.count) { _, count in
                 if count < 2 { reordering = false }
             }
             .navigationTitle(reordering ? "调整置顶顺序" : "切换应用")
@@ -143,7 +148,7 @@ struct AppSwitcherSheet: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        if pinnedApps.count > 1 {
+                        if uniquePinnedApps.count > 1 {
                             Button("调整置顶顺序", systemImage: "arrow.up.arrow.down.circle") {
                                 withAnimation { reordering = true }
                             }

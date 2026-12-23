@@ -21,12 +21,30 @@ public struct PadAppPins: RawRepresentable, Sendable {
         return String(decoding: data, as: UTF8.self)
     }
 
+    public static func pinKey(for app: PadRunningApp) -> String {
+        let rawId = app.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if rawId.hasPrefix("hwnd:") {
+            let separator = " · "
+            if let range = app.name.range(of: separator) {
+                let proc = app.name[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !proc.isEmpty {
+                    return "winapp:\(proc.lowercased())"
+                }
+            }
+            let title = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty {
+                return "winapp:\(title.lowercased())"
+            }
+        }
+        return rawId
+    }
+
     public func contains(_ app: PadRunningApp) -> Bool {
-        ids.contains(app.bundleIdentifier.lowercased())
+        ids.contains(Self.pinKey(for: app))
     }
 
     public mutating func toggle(_ app: PadRunningApp) {
-        let id = app.bundleIdentifier.lowercased()
+        let id = Self.pinKey(for: app)
         if contains(app) {
             ids.removeAll { $0 == id }
         } else {
@@ -36,10 +54,17 @@ public struct PadAppPins: RawRepresentable, Sendable {
 
     /// Replace only visible slots so filtered and closed apps keep their positions.
     public mutating func reorderVisiblePins(_ apps: [PadRunningApp]) {
-        let reordered = apps.map { $0.bundleIdentifier.lowercased() }
-        let visible = Set(reordered)
+        var seen = Set<String>()
+        var reordered: [String] = []
+        for app in apps {
+            let key = Self.pinKey(for: app)
+            if seen.insert(key).inserted {
+                reordered.append(key)
+            }
+        }
+        let visible = seen
         let slots = ids.indices.filter { visible.contains(ids[$0]) }
-        guard slots.count == reordered.count, visible.count == reordered.count else { return }
+        guard slots.count == reordered.count else { return }
         for (index, id) in zip(slots, reordered) {
             ids[index] = id
         }
@@ -52,10 +77,10 @@ public struct PadAppPins: RawRepresentable, Sendable {
                 || $0.bundleIdentifier.localizedCaseInsensitiveContains(search)
         }
         let ranks = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
-        // Stable sorting preserves the Mac's recent order for unranked apps.
+        // Stable sorting preserves the host's recent order for unranked apps.
         return matches.sorted { lhs, rhs in
-            let left = ranks[lhs.bundleIdentifier.lowercased()] ?? Int.max
-            let right = ranks[rhs.bundleIdentifier.lowercased()] ?? Int.max
+            let left = ranks[Self.pinKey(for: lhs)] ?? Int.max
+            let right = ranks[Self.pinKey(for: rhs)] ?? Int.max
             if left != right { return left < right }
             guard sort == .name else { return false }
             let order = lhs.name.localizedStandardCompare(rhs.name)

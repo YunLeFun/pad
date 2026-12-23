@@ -19,15 +19,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cable
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
@@ -35,13 +38,17 @@ import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopAccessDisabled
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LaptopMac
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartScreen
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -52,6 +59,8 @@ import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,6 +74,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +87,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import `fun`.yunle.pad.client.ConnectionState
 import `fun`.yunle.pad.client.DiscoveredHost
@@ -84,6 +95,8 @@ import `fun`.yunle.pad.client.PadClientUiState
 import `fun`.yunle.pad.input.PadSavedHost
 import `fun`.yunle.pad.protocol.PadActionColorToken
 import `fun`.yunle.pad.protocol.PadActionPalette
+import `fun`.yunle.pad.protocol.PadAppPins
+import `fun`.yunle.pad.protocol.PadAppSort
 import `fun`.yunle.pad.protocol.PadCommand
 import `fun`.yunle.pad.protocol.PadDeckButton
 import `fun`.yunle.pad.protocol.PadDeckButtonStyle
@@ -314,13 +327,41 @@ fun HostPickerSheet(
 @Composable
 fun AppSwitcherSheet(
     apps: List<PadRunningApp>,
+    frontmostBundleID: String?,
+    pins: PadAppPins,
+    sort: PadAppSort,
     isLoading: Boolean,
     isWindows: Boolean = false,
     onRefresh: () -> Unit,
     onActivate: (String) -> Unit,
+    onTogglePin: (PadRunningApp) -> Unit,
+    onMovePin: (List<PadRunningApp>, PadRunningApp, Int) -> Unit,
+    onSortChange: (PadAppSort) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember { mutableStateOf("") }
+    var reordering by remember { mutableStateOf(false) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    val filteredApps = remember(apps, pins, sort, query) {
+        pins.ordered(apps, sort, query)
+    }
+    val pinnedApps = remember(filteredApps, pins) {
+        filteredApps.takeWhile { pins.contains(it) }
+    }
+    val unpinnedApps = remember(filteredApps, pinnedApps) {
+        filteredApps.drop(pinnedApps.size)
+    }
+    val uniquePinnedApps = remember(pinnedApps) {
+        pinnedApps.distinctBy { PadAppPins.pinKey(it) }
+    }
+
+    LaunchedEffect(uniquePinnedApps.size) {
+        if (uniquePinnedApps.size < 2) reordering = false
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -333,75 +374,327 @@ fun AppSwitcherSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (isWindows) "切换 Windows 应用" else "切换 Mac 应用",
+                    when {
+                        reordering -> "调整置顶顺序"
+                        isWindows -> "切换 Windows 应用"
+                        else -> "切换 Mac 应用"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
-                IconButton(onClick = onRefresh) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (reordering) {
+                        TextButton(onClick = { reordering = false }) {
+                            Text("完成")
+                        }
+                    } else {
+                        Box {
+                            IconButton(onClick = { sortMenuExpanded = true }) {
+                                Icon(Icons.Rounded.SwapVert, contentDescription = "排序与置顶")
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false }
+                            ) {
+                                if (uniquePinnedApps.size > 1) {
+                                    DropdownMenuItem(
+                                        text = { Text("调整置顶顺序") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.PushPin, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            sortMenuExpanded = false
+                                            reordering = true
+                                        }
+                                    )
+                                    HorizontalDivider()
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("最近使用") },
+                                    trailingIcon = if (sort == PadAppSort.RECENT) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        sortMenuExpanded = false
+                                        onSortChange(PadAppSort.RECENT)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("按名称排序") },
+                                    trailingIcon = if (sort == PadAppSort.NAME) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        sortMenuExpanded = false
+                                        onSortChange(PadAppSort.NAME)
+                                    }
+                                )
+                            }
+                        }
+                        IconButton(onClick = onRefresh, enabled = !isLoading) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
+                        }
+                    }
                 }
             }
-            Spacer(Modifier.height(8.dp))
+
+            if (!reordering) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜索运行中的应用") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "清除", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
             if (isLoading && apps.isEmpty()) {
                 Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
             } else if (apps.isEmpty()) {
                 Box(Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
-                    Text("暂无应用列表", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("暂无可切换的应用", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else if (filteredApps.isEmpty()) {
+                Box(Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
+                    Text("未找到匹配「${query.trim()}」的应用", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 420.dp),
+                    modifier = Modifier.heightIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(apps, key = { it.bundleIdentifier }) { app ->
-                        val iconBmp = remember(app.iconPNG) {
-                            app.iconPNG?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
-                        }
-                        Surface(
-                            onClick = {
-                                onActivate(app.bundleIdentifier)
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (app.isFrontmost) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                    if (reordering) {
+                        itemsIndexed(
+                            items = uniquePinnedApps,
+                            key = { _, app -> "reorder:${PadAppPins.pinKey(app)}" }
+                        ) { index, app ->
+                            val (title, _) = formatAppDisplay(app)
+                            val iconBmp = remember(app.bundleIdentifier, app.iconPNG) {
+                                app.iconPNG?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem()
                             ) {
-                                if (iconBmp != null) {
-                                    Image(
-                                        bitmap = iconBmp,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
-                                    )
-                                } else {
-                                    Box(
-                                        Modifier.size(32.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(app.name.take(1))
-                                    }
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(app.name, fontWeight = FontWeight.Medium)
+                                Row(
+                                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AppIconAvatar(iconBmp = iconBmp, fallbackText = title.take(1))
+                                    Spacer(Modifier.width(12.dp))
                                     Text(
-                                        app.bundleIdentifier,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        title,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                }
-                                if (app.isFrontmost) {
-                                    Text("当前", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    IconButton(
+                                        onClick = { onMovePin(uniquePinnedApps, app, -1) },
+                                        enabled = index > 0
+                                    ) {
+                                        Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "上移")
+                                    }
+                                    IconButton(
+                                        onClick = { onMovePin(uniquePinnedApps, app, +1) },
+                                        enabled = index < uniquePinnedApps.lastIndex
+                                    ) {
+                                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "下移")
+                                    }
                                 }
                             }
                         }
+                    } else {
+                        if (pinnedApps.isNotEmpty()) {
+                            item(key = "header:pinned") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "已置顶",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    if (uniquePinnedApps.size > 1) {
+                                        TextButton(onClick = { reordering = true }) {
+                                            Text("调整顺序", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                            }
+                            items(pinnedApps, key = { it.bundleIdentifier }) { app ->
+                                AppSwitcherRow(
+                                    app = app,
+                                    frontmostBundleID = frontmostBundleID,
+                                    pinned = true,
+                                    onActivate = {
+                                        onActivate(app.bundleIdentifier)
+                                        onDismiss()
+                                    },
+                                    onTogglePin = { onTogglePin(app) },
+                                    modifier = Modifier.animateItem()
+                                )
+                            }
+                            if (unpinnedApps.isNotEmpty()) {
+                                item(key = "header:others") {
+                                    Text(
+                                        "其他应用",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 4.dp, top = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                        items(unpinnedApps, key = { it.bundleIdentifier }) { app ->
+                            AppSwitcherRow(
+                                app = app,
+                                frontmostBundleID = frontmostBundleID,
+                                pinned = false,
+                                onActivate = {
+                                    onActivate(app.bundleIdentifier)
+                                    onDismiss()
+                                },
+                                onTogglePin = { onTogglePin(app) },
+                                modifier = Modifier.animateItem()
+                            )
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun isFrontmostApp(app: PadRunningApp, frontmostBundleID: String?): Boolean {
+    if (app.bundleIdentifier.startsWith("hwnd:", ignoreCase = true)) {
+        return app.isFrontmost
+    }
+    val trimmed = frontmostBundleID?.trim()
+    if (!trimmed.isNullOrEmpty()) {
+        return app.bundleIdentifier.equals(trimmed, ignoreCase = true)
+    }
+    return app.isFrontmost
+}
+
+private fun formatAppDisplay(app: PadRunningApp): Pair<String, String?> {
+    if (app.bundleIdentifier.startsWith("hwnd:", ignoreCase = true)) {
+        val sep = app.name.indexOf(" · ")
+        if (sep > 0) {
+            val proc = app.name.substring(0, sep).trim()
+            val windowTitle = app.name.substring(sep + 3).trim()
+            if (proc.isNotEmpty()) {
+                return proc to windowTitle.takeIf { it.isNotEmpty() }
+            }
+        }
+        return app.name to null
+    }
+    val subtitle = (if (app.isHidden) "已隐藏 · " else "") + app.bundleIdentifier
+    return app.name to subtitle
+}
+
+@Composable
+private fun AppIconAvatar(
+    iconBmp: androidx.compose.ui.graphics.ImageBitmap?,
+    fallbackText: String
+) {
+    if (iconBmp != null) {
+        Image(
+            bitmap = iconBmp,
+            contentDescription = null,
+            modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
+        )
+    } else {
+        Box(
+            Modifier.size(32.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(fallbackText)
+        }
+    }
+}
+
+@Composable
+private fun AppSwitcherRow(
+    app: PadRunningApp,
+    frontmostBundleID: String?,
+    pinned: Boolean,
+    onActivate: () -> Unit,
+    onTogglePin: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val frontmost = isFrontmostApp(app, frontmostBundleID)
+    val (title, subtitle) = remember(app.bundleIdentifier, app.name, app.isHidden) {
+        formatAppDisplay(app)
+    }
+    val iconBmp = remember(app.bundleIdentifier, app.iconPNG) {
+        app.iconPNG?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+    }
+    Surface(
+        onClick = onActivate,
+        shape = RoundedCornerShape(14.dp),
+        color = if (frontmost) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AppIconAvatar(iconBmp = iconBmp, fallbackText = title.take(1))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    fontWeight = if (frontmost) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (frontmost) {
+                Text(
+                    "当前",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+            IconButton(onClick = onTogglePin) {
+                Icon(
+                    imageVector = if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                    contentDescription = if (pinned) "取消置顶" else "置顶",
+                    tint = if (pinned) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

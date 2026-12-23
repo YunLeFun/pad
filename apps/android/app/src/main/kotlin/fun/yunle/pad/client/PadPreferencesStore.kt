@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import `fun`.yunle.pad.input.PadSavedHost
 import `fun`.yunle.pad.protocol.PadActionPalette
+import `fun`.yunle.pad.protocol.PadAppPins
+import `fun`.yunle.pad.protocol.PadAppSort
 import `fun`.yunle.pad.protocol.PadKeyCode
 import `fun`.yunle.pad.protocol.PadModifierFlags
 import `fun`.yunle.pad.protocol.PadQueueShortcut
@@ -145,6 +147,30 @@ class PadPreferencesStore(context: Context) {
         prefs.edit().putString(KEY_SHORTCUTS, json.encodeToString(dtos)).apply()
     }
 
+    fun loadAppPins(): PadAppPins {
+        val raw = prefs.getString(KEY_APP_SWITCHER_PINS, null) ?: return PadAppPins()
+        return try {
+            val ids = json.decodeFromString<List<String>>(raw)
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            PadAppPins(ids)
+        } catch (_: Throwable) {
+            PadAppPins()
+        }
+    }
+
+    fun saveAppPins(pins: PadAppPins) {
+        prefs.edit().putString(KEY_APP_SWITCHER_PINS, json.encodeToString(pins.ids)).apply()
+    }
+
+    fun loadAppSort(): PadAppSort =
+        PadAppSort.fromRaw(prefs.getString(KEY_APP_SWITCHER_SORT, null))
+
+    fun saveAppSort(sort: PadAppSort) {
+        prefs.edit().putString(KEY_APP_SWITCHER_SORT, sort.rawValue).apply()
+    }
+
     fun loadSettings(): PadSettingsSnapshot = PadSettingsSnapshot(
         naturalScroll = prefs.getBoolean(KEY_NATURAL_SCROLL, true),
         pointerSensitivity = prefs.getFloat(KEY_POINTER_SENSITIVITY, 1.45f).coerceIn(0.6f, 2.8f),
@@ -196,6 +222,8 @@ class PadPreferencesStore(context: Context) {
         private const val KEY_REQUIRE_BIOMETRIC = "yunpad.requireBiometricForSensitiveKeys"
         private const val KEY_TOUCHPAD_HEIGHT_RATIO = "yunpad.touchpadHeightRatio"
         private const val KEY_ACTION_PALETTE = PadActionPalette.STORAGE_KEY
+        private const val KEY_APP_SWITCHER_PINS = PadAppPins.STORAGE_KEY
+        private const val KEY_APP_SWITCHER_SORT = PadAppSort.STORAGE_KEY
 
         val DEFAULT_SHORTCUTS = listOf(
             PadShortcut(
