@@ -456,14 +456,19 @@ struct AboutYunPad: View {
     }
 }
 
-// Bonjour advertises the display name, which may omit the Mac model.
-func hostSymbol(_ name: String) -> String {
-    let model = name.lowercased().filter { $0.isLetter }
+// Bonjour advertises the display name, which may omit the Mac model or OS.
+func hostSymbol(_ name: String, isWindows: Bool = false) -> String {
+    if isWindows { return "pc" }
+    let lower = name.lowercased()
+    let model = lower.filter { $0.isLetter }
     if model.contains("macbook") { return "macbook" }
     if model.contains("macmini") { return "macmini" }
     if model.contains("macstudio") { return "macstudio" }
     if model.contains("macpro") { return "macpro.gen3" }
-    return "desktopcomputer"
+    if model.contains("windows") || model.contains("winpc") || model.contains("desktop") || lower.hasSuffix("-pc") {
+        return "pc"
+    }
+    return "laptopcomputer"
 }
 
 extension View {

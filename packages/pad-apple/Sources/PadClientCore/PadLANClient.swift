@@ -5,16 +5,22 @@ import PadControlTransport
 import PadMotionTransport
 import PadProtocol
 
-/// Represents a Mac host discovered on the local network or over AWDL.
+/// Represents a Mac or Windows host discovered on the local network or over AWDL.
 public struct PadDiscoveredHost: Identifiable, Hashable, Sendable {
     public let id: String
     public let name: String
     public let endpoint: NWEndpoint
+    public let platform: String?
 
-    public init(name: String, endpoint: NWEndpoint) {
+    public var isWindows: Bool {
+        platform?.lowercased() == "windows"
+    }
+
+    public init(name: String, endpoint: NWEndpoint, platform: String? = nil) {
         self.id = name
         self.name = name
         self.endpoint = endpoint
+        self.platform = platform
     }
 }
 
@@ -127,7 +133,7 @@ private final class NWPadDiscoveryBrowser: PadDiscoveryBrowser, @unchecked Senda
     private let browser: NWBrowser
 
     init() {
-        let descriptor = NWBrowser.Descriptor.bonjour(type: PadServiceConstants.bonjourTCPType, domain: nil)
+        let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(type: PadServiceConstants.bonjourTCPType, domain: nil)
         let parameters = NWParameters()
         parameters.includePeerToPeer = !UserDefaults.standard.bool(forKey: "yunpad.localNetworkOnly")
         self.browser = NWBrowser(for: descriptor, using: parameters)
@@ -141,7 +147,13 @@ private final class NWPadDiscoveryBrowser: PadDiscoveryBrowser, @unchecked Senda
         browser.browseResultsChangedHandler = { results, _ in
             let hosts: [PadDiscoveredHost] = results.compactMap { result in
                 if case let .service(name, _, _, _) = result.endpoint {
-                    return PadDiscoveredHost(name: name, endpoint: result.endpoint)
+                    var platform: String?
+                    if case let .bonjour(txt) = result.metadata,
+                       let os = txt["os"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                       !os.isEmpty {
+                        platform = os
+                    }
+                    return PadDiscoveredHost(name: name, endpoint: result.endpoint, platform: platform)
                 }
                 return nil
             }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -265,6 +277,12 @@ public final class PadLANClient {
     public var layoutHostID: UUID? {
         savedHosts.first { $0.name == lastConnectedHostName }?.id
     }
+    public var isConnectedHostWindows: Bool {
+        if PadActionVisuals.isWindowsBundleID(hostFrontmostBundleID) { return true }
+        guard case let .connected(name) = connectionState else { return false }
+        if savedHosts.first(where: { $0.name == name })?.isWindows == true { return true }
+        return discoveredHosts.first(where: { $0.name == name })?.isWindows == true
+    }
     public internal(set) var lastConnectedHostName: String?
     public internal(set) var activeSessionID: UUID?
     public internal(set) var pendingApprovalRequest: PadPendingApprovalRequest?
@@ -327,6 +345,8 @@ public final class PadLANClient {
     @ObservationIgnored private var connectingHostName: String?
     @ObservationIgnored private var intendedHostName: String?
     @ObservationIgnored private var frameBuffer = PadFrameBuffer()
+    @ObservationIgnored private var connectingDirectEndpoint: (host: String, port: UInt16)?
+    @ObservationIgnored private var connectingHostPlatform: String?
     @ObservationIgnored var userDisconnected = false
     @ObservationIgnored var suppressAutoReconnect = false
     @ObservationIgnored private var lastAutoReconnectAttempt: Date?
@@ -706,10 +726,37 @@ public final class PadLANClient {
     public func connect(to host: PadDiscoveredHost) {
         cancelWake()
         pendingLiveResume = nil
-        beginConnection(to: host)
+        beginConnection(to: host, directEndpoint: nil)
     }
 
-    private func beginConnection(to host: PadDiscoveredHost) {
+    public func connectDirect(host: String, port: UInt16, displayName: String? = nil) {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedHost.isEmpty, port > 0, let nwPort = NWEndpoint.Port(rawValue: port) else {
+            return
+        }
+        let trimmedName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedName = trimmedName.isEmpty ? "\(trimmedHost):\(port)" : trimmedName
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(trimmedHost), port: nwPort)
+        cancelWake()
+        pendingLiveResume = nil
+        beginConnection(
+            to: PadDiscoveredHost(name: resolvedName, endpoint: endpoint),
+            directEndpoint: (host: trimmedHost, port: port)
+        )
+    }
+
+    public func connect(toSaved host: PadSavedHost) {
+        if let directHost = host.directHost, let directPort = host.directPort, host.isDirect {
+            connectDirect(host: directHost, port: directPort, displayName: host.name)
+        } else if let live = discoveredHosts.first(where: { $0.name == host.name }) {
+            connect(to: live)
+        }
+    }
+
+    private func beginConnection(
+        to host: PadDiscoveredHost,
+        directEndpoint: (host: String, port: UInt16)? = nil
+    ) {
         userDisconnected = false
         suppressAutoReconnect = false
         intendedHostName = host.name
@@ -720,6 +767,8 @@ public final class PadLANClient {
         self.activeSessionID = sessionID
         self.connection = transport
         self.connectingHostName = host.name
+        self.connectingDirectEndpoint = directEndpoint
+        self.connectingHostPlatform = host.platform ?? savedHosts.first(where: { $0.name == host.name })?.platform
         self.frameBuffer = PadFrameBuffer()
         self.connectionIssue = nil
         self.connectionState = .connecting(hostName: host.name)
@@ -871,6 +920,7 @@ public final class PadLANClient {
         pendingMove = nil
         activeSessionID = nil
         connectingHostName = nil
+        connectingDirectEndpoint = nil
         supportsExtendedKeys = false
         supportsFilePaste = false
         supportsImagePaste = false
@@ -1128,6 +1178,21 @@ public final class PadLANClient {
             hostAppIcon = icon.flatMap { $0.count <= 16_384 ? $0 : nil }
             hostFrontmostApp = appName
             hostFrontmostBundleID = bundleIdentifier
+            if PadActionVisuals.isWindowsBundleID(bundleIdentifier),
+               case let .connected(name) = connectionState,
+               let idx = savedHosts.firstIndex(where: { $0.name == name }),
+               !savedHosts[idx].isWindows {
+                let existing = savedHosts[idx]
+                savedHosts[idx] = PadSavedHost(
+                    id: existing.id,
+                    name: existing.name,
+                    installationID: existing.installationID,
+                    directHost: existing.directHost,
+                    directPort: existing.directPort,
+                    platform: "windows"
+                )
+                PadSavedHost.save(savedHosts, to: defaults)
+            }
             resumeLiveViewIfReady()
         case let .codexSelection(request, thread):
             codexBrowser.selected(request, thread: thread)
@@ -1231,7 +1296,14 @@ public final class PadLANClient {
 
     private func rememberHost(_ name: String, installationID: UUID?) {
         standaloneWakeNotice = nil
-        savedHosts = PadSavedHost.authorized(name, installationID: installationID, in: savedHosts)
+        savedHosts = PadSavedHost.authorized(
+            name,
+            installationID: installationID,
+            in: savedHosts,
+            directHost: connectingDirectEndpoint?.host,
+            directPort: connectingDirectEndpoint?.port,
+            platform: connectingHostPlatform
+        )
         PadSavedHost.save(savedHosts, to: defaults)
         lastConnectedHostName = name
         defaults.set(name, forKey: Self.lastHostNameKey)
@@ -1296,8 +1368,13 @@ public final class PadLANClient {
     private func attemptAutoReconnectIfNeeded() {
         let targetHostName = intendedHostName ?? lastConnectedHostName
         guard wakeAttempt == nil, autoReconnectEnabled, !userDisconnected, !suppressAutoReconnect, canAutoReconnect,
-              let targetHostName,
-              let match = discoveredHosts.first(where: { $0.name == targetHostName }) else {
+              let targetHostName else {
+            cancelScheduledReconnect()
+            return
+        }
+        let discoveredMatch = discoveredHosts.first(where: { $0.name == targetHostName })
+        let directSaved = savedHosts.first(where: { $0.name == targetHostName && $0.isDirect })
+        guard discoveredMatch != nil || directSaved != nil else {
             cancelScheduledReconnect()
             return
         }
@@ -1321,6 +1398,17 @@ public final class PadLANClient {
         }
         cancelScheduledReconnect()
         lastAutoReconnectAttempt = currentTime
-        beginConnection(to: match)
+        if let discoveredMatch {
+            beginConnection(to: discoveredMatch, directEndpoint: nil)
+        } else if let directSaved,
+                  let directHost = directSaved.directHost,
+                  let directPort = directSaved.directPort,
+                  let nwPort = NWEndpoint.Port(rawValue: directPort) {
+            let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(directHost), port: nwPort)
+            beginConnection(
+                to: PadDiscoveredHost(name: directSaved.name, endpoint: endpoint),
+                directEndpoint: (host: directHost, port: directPort)
+            )
+        }
     }
 }

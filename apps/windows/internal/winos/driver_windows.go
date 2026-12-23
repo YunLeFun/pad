@@ -1,0 +1,932 @@
+//go:build windows
+
+package winos
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"math"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"fun.yunle.pad/winhost/internal/host"
+	"fun.yunle.pad/winhost/internal/keymap"
+	"fun.yunle.pad/winhost/internal/protocol"
+)
+
+var (
+	user32   = syscall.NewLazyDLL("user32.dll")
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+	gdi32    = syscall.NewLazyDLL("gdi32.dll")
+	psapi    = syscall.NewLazyDLL("psapi.dll")
+	powrprof = syscall.NewLazyDLL("powrprof.dll")
+
+	procSendInput                  = user32.NewProc("SendInput")
+	procOpenClipboard              = user32.NewProc("OpenClipboard")
+	procCloseClipboard             = user32.NewProc("CloseClipboard")
+	procEmptyClipboard             = user32.NewProc("EmptyClipboard")
+	procGetClipboardData           = user32.NewProc("GetClipboardData")
+	procSetClipboardData           = user32.NewProc("SetClipboardData")
+	procEnumClipboardFormats       = user32.NewProc("EnumClipboardFormats")
+	procCountClipboardFormats      = user32.NewProc("CountClipboardFormats")
+	procGetClipboardSequenceNumber = user32.NewProc("GetClipboardSequenceNumber")
+	procGetForegroundWindow        = user32.NewProc("GetForegroundWindow")
+	procGetWindowTextW             = user32.NewProc("GetWindowTextW")
+	procGetWindowTextLengthW       = user32.NewProc("GetWindowTextLengthW")
+	procGetWindowThreadProcessId   = user32.NewProc("GetWindowThreadProcessId")
+	procIsWindowVisible            = user32.NewProc("IsWindowVisible")
+	procEnumWindows                = user32.NewProc("EnumWindows")
+	procShowWindow                 = user32.NewProc("ShowWindow")
+	procSetForegroundWindow        = user32.NewProc("SetForegroundWindow")
+	procGetWindowRect              = user32.NewProc("GetWindowRect")
+	procDestroyWindow              = user32.NewProc("DestroyWindow")
+	procLockWorkStation            = user32.NewProc("LockWorkStation")
+	procSendMessageW               = user32.NewProc("SendMessageW")
+	procMessageBoxW                = user32.NewProc("MessageBoxW")
+	procGetDC                      = user32.NewProc("GetDC")
+	procReleaseDC                  = user32.NewProc("ReleaseDC")
+	procGetSystemMetrics           = user32.NewProc("GetSystemMetrics")
+
+	procGlobalAlloc  = kernel32.NewProc("GlobalAlloc")
+	procGlobalLock   = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock = kernel32.NewProc("GlobalUnlock")
+	procGlobalFree   = kernel32.NewProc("GlobalFree")
+	procGlobalSize   = kernel32.NewProc("GlobalSize")
+	procOpenProcess  = kernel32.NewProc("OpenProcess")
+	procCloseHandle  = kernel32.NewProc("CloseHandle")
+
+	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
+	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
+	procSelectObject           = gdi32.NewProc("SelectObject")
+	procBitBlt                 = gdi32.NewProc("BitBlt")
+	procGetDIBits              = gdi32.NewProc("GetDIBits")
+	procDeleteObject           = gdi32.NewProc("DeleteObject")
+	procDeleteDC               = gdi32.NewProc("DeleteDC")
+
+	procGetModuleBaseNameW = psapi.NewProc("GetModuleBaseNameW")
+	procSetSuspendState    = powrprof.NewProc("SetSuspendState")
+)
+
+const (
+	inputMouse    = 0
+	inputKeyboard = 1
+
+	mouseEventMove       = 0x0001
+	mouseEventLeftDown   = 0x0002
+	mouseEventLeftUp     = 0x0004
+	mouseEventRightDown  = 0x0008
+	mouseEventRightUp    = 0x0010
+	mouseEventMiddleDown = 0x0020
+	mouseEventMiddleUp   = 0x0040
+	mouseEventWheel      = 0x0800
+	mouseEventHWheel     = 0x01000
+
+	keyEventExtended = 0x0001
+	keyEventKeyUp    = 0x0002
+
+	cfUnicodeText = 13
+	cfDIB         = 8
+	cfHDrop       = 15
+	gmemMoveable  = 0x0002
+
+	smCXScreen = 0
+	smCYScreen = 1
+	srcCopy    = 0x00CC0020
+
+	swRestore = 9
+
+	processQueryLimited = 0x1000
+	processVMRead       = 0x0010
+
+	hwndBroadcast  = 0xFFFF
+	hwndMessage    = ^uintptr(2) // HWND_MESSAGE = (HWND)-3
+	wmSysCommand   = 0x0112
+	scMonitorPower = 0xF170
+
+	mbYesNo        = 0x0004
+	mbIconQuestion = 0x0020
+	mbTopMost      = 0x00040000
+	idYes          = 6
+)
+
+// On 64-bit Windows (amd64/arm64), INPUT is exactly 40 bytes (4-byte type + 4-byte pad + 32-byte union).
+type winMouseInput struct {
+	dx          int32
+	dy          int32
+	mouseData   uint32
+	dwFlags     uint32
+	time        uint32
+	dwExtraInfo uintptr
+}
+
+type winKeyboardInput struct {
+	wVk         uint16
+	wScan       uint16
+	dwFlags     uint32
+	time        uint32
+	dwExtraInfo uintptr
+	_pad        [8]byte
+}
+
+type winInput struct {
+	inputType uint32
+	_pad      uint32
+	union     [32]byte
+}
+
+func mouseInput(mi winMouseInput) winInput {
+	var in winInput
+	in.inputType = inputMouse
+	*(*winMouseInput)(unsafe.Pointer(&in.union[0])) = mi
+	return in
+}
+
+func keyInput(ki winKeyboardInput) winInput {
+	var in winInput
+	in.inputType = inputKeyboard
+	*(*winKeyboardInput)(unsafe.Pointer(&in.union[0])) = ki
+	return in
+}
+
+func sendInputs(inputs []winInput) bool {
+	if len(inputs) == 0 {
+		return true
+	}
+	r, _, _ := procSendInput.Call(
+		uintptr(len(inputs)),
+		uintptr(unsafe.Pointer(&inputs[0])),
+		unsafe.Sizeof(inputs[0]),
+	)
+	return int(r) == len(inputs)
+}
+
+func isExtendedVK(vk uint16) bool {
+	switch vk {
+	case keymap.VKLeft, keymap.VKUp, keymap.VKRight, keymap.VKDown, keymap.VKDelete, keymap.VKLWin:
+		return true
+	}
+	return false
+}
+
+type winRect struct {
+	left, top, right, bottom int32
+}
+
+type bitmapInfoHeader struct {
+	biSize          uint32
+	biWidth         int32
+	biHeight        int32
+	biPlanes        uint16
+	biBitCount      uint16
+	biCompression   uint32
+	biSizeImage     uint32
+	biXPelsPerMeter int32
+	biYPelsPerMeter int32
+	biClrUsed       uint32
+	biClrImportant  uint32
+}
+
+type dropFiles struct {
+	pFiles uint32
+	ptX    int32
+	ptY    int32
+	fNC    uint32
+	fWide  uint32
+}
+
+type Driver struct {
+	mu      sync.Mutex
+	remX    float64
+	remY    float64
+	scrollX float64
+	scrollY float64
+	clipMu  sync.Mutex
+}
+
+func NewDriver() *Driver {
+	return &Driver{}
+}
+
+func (d *Driver) MoveMouse(dx, dy float64) {
+	d.mu.Lock()
+	d.remX += dx
+	d.remY += dy
+	ix := math.Trunc(d.remX)
+	iy := math.Trunc(d.remY)
+	d.remX -= ix
+	d.remY -= iy
+	d.mu.Unlock()
+	if ix == 0 && iy == 0 {
+		return
+	}
+	sendInputs([]winInput{mouseInput(winMouseInput{
+		dx:      int32(ix),
+		dy:      int32(iy),
+		dwFlags: mouseEventMove,
+	})})
+}
+
+func (d *Driver) Scroll(dx, dy float64) {
+	d.mu.Lock()
+	d.scrollX += dx * 8.0 // Smooth pixel-to-WHEEL_DELTA scaling
+	d.scrollY += dy * 8.0
+	ix := math.Trunc(d.scrollX)
+	iy := math.Trunc(d.scrollY)
+	d.scrollX -= ix
+	d.scrollY -= iy
+	d.mu.Unlock()
+	var inputs []winInput
+	if iy != 0 {
+		inputs = append(inputs, mouseInput(winMouseInput{
+			mouseData: uint32(int32(iy)),
+			dwFlags:   mouseEventWheel,
+		}))
+	}
+	if ix != 0 {
+		inputs = append(inputs, mouseInput(winMouseInput{
+			mouseData: uint32(int32(-ix)),
+			dwFlags:   mouseEventHWheel,
+		}))
+	}
+	sendInputs(inputs)
+}
+
+func (d *Driver) MouseClick(button string) {
+	var down, up uint32
+	switch button {
+	case "right":
+		down, up = mouseEventRightDown, mouseEventRightUp
+	case "middle":
+		down, up = mouseEventMiddleDown, mouseEventMiddleUp
+	default:
+		down, up = mouseEventLeftDown, mouseEventLeftUp
+	}
+	sendInputs([]winInput{
+		mouseInput(winMouseInput{dwFlags: down}),
+		mouseInput(winMouseInput{dwFlags: up}),
+	})
+}
+
+func (d *Driver) MouseButton(button string, isDown bool) {
+	var flag uint32
+	switch button {
+	case "right":
+		if isDown {
+			flag = mouseEventRightDown
+		} else {
+			flag = mouseEventRightUp
+		}
+	case "middle":
+		if isDown {
+			flag = mouseEventMiddleDown
+		} else {
+			flag = mouseEventMiddleUp
+		}
+	default:
+		if isDown {
+			flag = mouseEventLeftDown
+		} else {
+			flag = mouseEventLeftUp
+		}
+	}
+	sendInputs([]winInput{mouseInput(winMouseInput{dwFlags: flag})})
+}
+
+func (d *Driver) KeyTap(macKey uint16, mods uint8, processName string) {
+	mapped, ok := keymap.MapKeyTap(macKey, mods, processName)
+	if !ok {
+		return
+	}
+	if mapped.Kind == keymap.ActionLockScreen {
+		d.LockScreen()
+		return
+	}
+	var inputs []winInput
+	for _, m := range mapped.Modifiers {
+		var f uint32
+		if isExtendedVK(m) {
+			f = keyEventExtended
+		}
+		inputs = append(inputs, keyInput(winKeyboardInput{wVk: m, dwFlags: f}))
+	}
+	var vf uint32
+	if isExtendedVK(mapped.VK) {
+		vf = keyEventExtended
+	}
+	inputs = append(inputs,
+		keyInput(winKeyboardInput{wVk: mapped.VK, dwFlags: vf}),
+		keyInput(winKeyboardInput{wVk: mapped.VK, dwFlags: vf | keyEventKeyUp}),
+	)
+	for i := len(mapped.Modifiers) - 1; i >= 0; i-- {
+		m := mapped.Modifiers[i]
+		var f uint32 = keyEventKeyUp
+		if isExtendedVK(m) {
+			f |= keyEventExtended
+		}
+		inputs = append(inputs, keyInput(winKeyboardInput{wVk: m, dwFlags: f}))
+	}
+	sendInputs(inputs)
+}
+
+func (d *Driver) KeyState(macKey uint16, mods uint8, isDown bool, processName string) {
+	mapped, ok := keymap.MapKeyTap(macKey, mods, processName)
+	if !ok || mapped.Kind != keymap.ActionKeyChord {
+		return
+	}
+	var f uint32
+	if isExtendedVK(mapped.VK) {
+		f |= keyEventExtended
+	}
+	if !isDown {
+		f |= keyEventKeyUp
+	}
+	sendInputs([]winInput{keyInput(winKeyboardInput{wVk: mapped.VK, dwFlags: f})})
+}
+
+func (d *Driver) ModifierTap(macKey uint16) {
+	vk, ok := keymap.MapModifierTap(macKey)
+	if !ok {
+		return
+	}
+	sendInputs([]winInput{
+		keyInput(winKeyboardInput{wVk: vk}),
+		keyInput(winKeyboardInput{wVk: vk, dwFlags: keyEventKeyUp}),
+	})
+}
+
+func (d *Driver) MediaKey(key string) {
+	vk, ok := keymap.MapMediaKey(key)
+	if !ok {
+		return
+	}
+	sendInputs([]winInput{
+		keyInput(winKeyboardInput{wVk: vk, dwFlags: keyEventExtended}),
+		keyInput(winKeyboardInput{wVk: vk, dwFlags: keyEventExtended | keyEventKeyUp}),
+	})
+}
+
+func (d *Driver) LockScreen() {
+	_, _, _ = procLockWorkStation.Call()
+}
+
+func (d *Driver) SleepDisplay() {
+	_, _, _ = procSendMessageW.Call(hwndBroadcast, wmSysCommand, scMonitorPower, 2)
+}
+
+func (d *Driver) WakeDisplay() {
+	d.MoveMouse(1, 0)
+	d.MoveMouse(-1, 0)
+}
+
+func (d *Driver) SleepMachine() {
+	_, _, _ = procSetSuspendState.Call(0, 0, 0)
+}
+
+func (d *Driver) sendCtrlV(pressReturn bool) bool {
+	inputs := []winInput{
+		keyInput(winKeyboardInput{wVk: keymap.VKLControl}),
+		keyInput(winKeyboardInput{wVk: 'V'}),
+		keyInput(winKeyboardInput{wVk: 'V', dwFlags: keyEventKeyUp}),
+		keyInput(winKeyboardInput{wVk: keymap.VKLControl, dwFlags: keyEventKeyUp}),
+	}
+	if pressReturn {
+		inputs = append(inputs,
+			keyInput(winKeyboardInput{wVk: keymap.VKReturn}),
+			keyInput(winKeyboardInput{wVk: keymap.VKReturn, dwFlags: keyEventKeyUp}),
+		)
+	}
+	return sendInputs(inputs)
+}
+
+func createClipboardOwnerWindow() uintptr {
+	cls, _ := syscall.UTF16PtrFromString("STATIC")
+	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(cls)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
+	return hwnd
+}
+
+func destroyClipboardOwnerWindow(hwnd uintptr) {
+	if hwnd != 0 {
+		_, _, _ = procDestroyWindow.Call(hwnd)
+	}
+}
+
+func openClipboardRetry(owner uintptr) bool {
+	for i := 0; i < 8; i++ {
+		r, _, _ := procOpenClipboard.Call(owner)
+		if r != 0 {
+			return true
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	return false
+}
+
+func setGlobalBytes(format uintptr, data []byte) bool {
+	h, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(len(data)))
+	if h == 0 {
+		return false
+	}
+	ptr, _, _ := procGlobalLock.Call(h)
+	if ptr == 0 {
+		_, _, _ = procGlobalFree.Call(h)
+		return false
+	}
+	dst := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(data))
+	copy(dst, data)
+	_, _, _ = procGlobalUnlock.Call(h)
+	r, _, _ := procSetClipboardData.Call(format, h)
+	if r == 0 {
+		_, _, _ = procGlobalFree.Call(h)
+		return false
+	}
+	return true
+}
+
+func utf16Bytes(s string) []byte {
+	u, _ := syscall.UTF16FromString(s)
+	out := make([]byte, len(u)*2)
+	for i, v := range u {
+		binary.LittleEndian.PutUint16(out[i*2:], v)
+	}
+	return out
+}
+
+type clipEntry struct {
+	format uintptr
+	data   []byte
+}
+
+func isBackupableClipboardFormat(format uintptr) bool {
+	switch format {
+	case 1, 7, cfDIB, cfUnicodeText, cfHDrop, 17: // CF_TEXT, CF_OEMTEXT, CF_DIB, CF_UNICODETEXT, CF_HDROP, CF_DIBV5
+		return true
+	}
+	// Registered formats (e.g., HTML Format, RTF, custom app formats) are global-memory handles.
+	return format >= 0xC000
+}
+
+func snapshotClipboard() ([]clipEntry, error) {
+	count, _, _ := procCountClipboardFormats.Call()
+	if count == 0 {
+		return nil, nil
+	}
+	var items []clipEntry
+	var format uintptr
+	for {
+		next, _, _ := procEnumClipboardFormats.Call(format)
+		if next == 0 {
+			break
+		}
+		format = next
+		if !isBackupableClipboardFormat(format) {
+			continue
+		}
+		h, _, _ := procGetClipboardData.Call(format)
+		if h == 0 {
+			continue
+		}
+		sz, _, _ := procGlobalSize.Call(h)
+		if sz == 0 || sz > 16<<20 {
+			return nil, errors.New("当前剪贴板内容过大，已取消粘贴以保护原内容")
+		}
+		ptr, _, _ := procGlobalLock.Call(h)
+		if ptr == 0 {
+			continue
+		}
+		cp := make([]byte, sz)
+		copy(cp, unsafe.Slice((*byte)(unsafe.Pointer(ptr)), sz))
+		_, _, _ = procGlobalUnlock.Call(h)
+		items = append(items, clipEntry{format: format, data: cp})
+	}
+	if len(items) == 0 {
+		return nil, errors.New("当前剪贴板包含暂不支持安全还原的内容，已取消粘贴")
+	}
+	return items, nil
+}
+
+func restoreClipboard(items []clipEntry) bool {
+	if r, _, _ := procEmptyClipboard.Call(); r == 0 {
+		return false
+	}
+	ok := true
+	for _, item := range items {
+		if !setGlobalBytes(item.format, item.data) {
+			ok = false
+		}
+	}
+	return ok
+}
+
+func (d *Driver) PasteText(text string, pressReturn bool) (bool, string) {
+	d.clipMu.Lock()
+	defer d.clipMu.Unlock()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	owner := createClipboardOwnerWindow()
+	defer destroyClipboardOwnerWindow(owner)
+	if !openClipboardRetry(owner) {
+		return false, "无法打开 Windows 剪贴板"
+	}
+	backup, err := snapshotClipboard()
+	if err != nil {
+		_, _, _ = procCloseClipboard.Call()
+		return false, err.Error()
+	}
+	if r, _, _ := procEmptyClipboard.Call(); r == 0 {
+		_, _, _ = procCloseClipboard.Call()
+		return false, "清空剪贴板失败"
+	}
+	ok := setGlobalBytes(cfUnicodeText, utf16Bytes(text))
+	if !ok {
+		// Restore immediately while the original clipboard open transaction is still held.
+		_ = restoreClipboard(backup)
+		_, _, _ = procCloseClipboard.Call()
+		return false, "写入剪贴板失败"
+	}
+	expectedSeq, _, _ := procGetClipboardSequenceNumber.Call()
+	_, _, _ = procCloseClipboard.Call()
+
+	time.Sleep(15 * time.Millisecond)
+	curSeq, _, _ := procGetClipboardSequenceNumber.Call()
+	if curSeq != expectedSeq {
+		return false, "剪贴板已被其他程序修改，已取消粘贴"
+	}
+
+	sent := d.sendCtrlV(pressReturn)
+	if sent {
+		time.Sleep(180 * time.Millisecond)
+	}
+
+	if !openClipboardRetry(owner) {
+		return false, "无法重新打开剪贴板以确认并还原原内容"
+	}
+	restored := true
+	stillOwned := false
+	// Revalidate ownership while the clipboard is open before rollback.
+	curSeq, _, _ = procGetClipboardSequenceNumber.Call()
+	if curSeq == expectedSeq {
+		stillOwned = true
+		restored = restoreClipboard(backup)
+	}
+	_, _, _ = procCloseClipboard.Call()
+
+	if !sent {
+		return false, "系统拒绝输入注入（目标窗口可能以管理员权限运行）"
+	}
+	if stillOwned && !restored {
+		return false, "已粘贴但剪贴板还原失败"
+	}
+	return true, ""
+}
+
+func encodeImageDIB(data []byte) ([]byte, error) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, errors.New("图片解码失败")
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	// Build bottom-up 32bpp CF_DIB for maximum Windows app compatibility.
+	hdrSize := 40
+	pixelBytes := w * h * 4
+	dib := make([]byte, hdrSize+pixelBytes)
+	binary.LittleEndian.PutUint32(dib[0:4], 40)
+	binary.LittleEndian.PutUint32(dib[4:8], uint32(w))
+	binary.LittleEndian.PutUint32(dib[8:12], uint32(h))
+	binary.LittleEndian.PutUint16(dib[12:14], 1)
+	binary.LittleEndian.PutUint16(dib[14:16], 32)
+	for y := 0; y < h; y++ {
+		dstRow := hdrSize + (h-1-y)*w*4
+		for x := 0; x < w; x++ {
+			r, g, bl, a := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			off := dstRow + x*4
+			dib[off+0] = byte(bl >> 8)
+			dib[off+1] = byte(g >> 8)
+			dib[off+2] = byte(r >> 8)
+			dib[off+3] = byte(a >> 8)
+		}
+	}
+	return dib, nil
+}
+
+func (d *Driver) CopyImage(data []byte) (bool, string) {
+	dib, err := encodeImageDIB(data)
+	if err != nil {
+		return false, err.Error()
+	}
+	d.clipMu.Lock()
+	defer d.clipMu.Unlock()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	owner := createClipboardOwnerWindow()
+	defer destroyClipboardOwnerWindow(owner)
+	if !openClipboardRetry(owner) {
+		return false, "无法打开 Windows 剪贴板"
+	}
+	_, _, _ = procEmptyClipboard.Call()
+	ok := setGlobalBytes(cfDIB, dib)
+	_, _, _ = procCloseClipboard.Call()
+	if !ok {
+		return false, "写入图片剪贴板失败"
+	}
+	return true, ""
+}
+
+func (d *Driver) PasteImage(data []byte) (bool, string) {
+	dib, err := encodeImageDIB(data)
+	if err != nil {
+		return false, err.Error()
+	}
+	d.clipMu.Lock()
+	defer d.clipMu.Unlock()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	owner := createClipboardOwnerWindow()
+	defer destroyClipboardOwnerWindow(owner)
+	if !openClipboardRetry(owner) {
+		return false, "无法打开 Windows 剪贴板"
+	}
+	_, _, _ = procEmptyClipboard.Call()
+	ok := setGlobalBytes(cfDIB, dib)
+	expectedSeq, _, _ := procGetClipboardSequenceNumber.Call()
+	_, _, _ = procCloseClipboard.Call()
+	if !ok {
+		return false, "写入图片剪贴板失败"
+	}
+	time.Sleep(20 * time.Millisecond)
+	if curSeq, _, _ := procGetClipboardSequenceNumber.Call(); curSeq != expectedSeq {
+		return false, "剪贴板已被其他程序修改，已取消粘贴"
+	}
+	if !d.sendCtrlV(false) {
+		return false, "系统拒绝输入注入（目标窗口可能以管理员权限运行）"
+	}
+	return true, ""
+}
+
+func (d *Driver) PasteFile(path string) (bool, string) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return false, err.Error()
+	}
+	u, err := syscall.UTF16FromString(abs)
+	if err != nil {
+		return false, err.Error()
+	}
+	// Double null-terminated UTF-16 path list.
+	hdr := dropFiles{
+		pFiles: uint32(unsafe.Sizeof(dropFiles{})),
+		fWide:  1,
+	}
+	buf := make([]byte, int(hdr.pFiles)+(len(u)+1)*2)
+	*(*dropFiles)(unsafe.Pointer(&buf[0])) = hdr
+	for i, v := range u {
+		binary.LittleEndian.PutUint16(buf[int(hdr.pFiles)+i*2:], v)
+	}
+	d.clipMu.Lock()
+	defer d.clipMu.Unlock()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	owner := createClipboardOwnerWindow()
+	defer destroyClipboardOwnerWindow(owner)
+	if !openClipboardRetry(owner) {
+		return false, "无法打开 Windows 剪贴板"
+	}
+	_, _, _ = procEmptyClipboard.Call()
+	ok := setGlobalBytes(cfHDrop, buf)
+	expectedSeq, _, _ := procGetClipboardSequenceNumber.Call()
+	_, _, _ = procCloseClipboard.Call()
+	if !ok {
+		return false, "写入文件剪贴板失败"
+	}
+	time.Sleep(20 * time.Millisecond)
+	if curSeq, _, _ := procGetClipboardSequenceNumber.Call(); curSeq != expectedSeq {
+		return false, "剪贴板已被其他程序修改，已取消粘贴"
+	}
+	if !d.sendCtrlV(false) {
+		return false, "系统拒绝输入注入（目标窗口可能以管理员权限运行）"
+	}
+	return true, ""
+}
+
+func windowTitle(hwnd uintptr) string {
+	n, _, _ := procGetWindowTextLengthW.Call(hwnd)
+	if n == 0 {
+		return ""
+	}
+	buf := make([]uint16, n+1)
+	_, _, _ = procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	return syscall.UTF16ToString(buf)
+}
+
+func windowProcessName(hwnd uintptr) string {
+	var pid uint32
+	_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == 0 {
+		return ""
+	}
+	h, _, _ := procOpenProcess.Call(processQueryLimited|processVMRead, 0, uintptr(pid))
+	if h == 0 {
+		return ""
+	}
+	defer procCloseHandle.Call(h)
+	var buf [260]uint16
+	r, _, _ := procGetModuleBaseNameW.Call(h, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if r == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:r])
+}
+
+func (d *Driver) ForegroundApp() host.AppInfo {
+	hwnd, _, _ := procGetForegroundWindow.Call()
+	if hwnd == 0 {
+		return host.AppInfo{Name: "Desktop", BundleID: "windows.desktop"}
+	}
+	proc := windowProcessName(hwnd)
+	name := strings.TrimSuffix(proc, ".exe")
+	if name == "" {
+		name = windowTitle(hwnd)
+	}
+	if name == "" {
+		name = "Windows"
+	}
+	return host.AppInfo{
+		Name:        name,
+		BundleID:    "win:" + strings.ToLower(proc),
+		ProcessName: proc,
+	}
+}
+
+type enumAppsCtx struct {
+	fg   uintptr
+	apps []protocol.RunningApp
+}
+
+type enumCaptureCtx struct {
+	width  int
+	height int
+	wins   []protocol.CaptureWindow
+}
+
+// Package-level callbacks registered once to avoid leaking syscall callback slots.
+var (
+	enumAppsCallback = syscall.NewCallback(func(hwnd uintptr, lParam uintptr) uintptr {
+		ctx := (*enumAppsCtx)(unsafe.Pointer(lParam))
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		if vis == 0 {
+			return 1
+		}
+		title := windowTitle(hwnd)
+		if title == "" {
+			return 1
+		}
+		proc := windowProcessName(hwnd)
+		display := title
+		if len(display) > 48 {
+			display = display[:48]
+		}
+		if proc != "" {
+			display = strings.TrimSuffix(proc, ".exe") + " · " + display
+		}
+		ctx.apps = append(ctx.apps, protocol.RunningApp{
+			BundleIdentifier: "hwnd:" + strconv.FormatUint(uint64(hwnd), 10),
+			Name:             display,
+			IsFrontmost:      hwnd == ctx.fg,
+		})
+		return 1
+	})
+
+	enumCaptureWindowsCallback = syscall.NewCallback(func(hwnd uintptr, lParam uintptr) uintptr {
+		ctx := (*enumCaptureCtx)(unsafe.Pointer(lParam))
+		if len(ctx.wins) >= protocol.MaxCaptureWins {
+			return 0
+		}
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		if vis == 0 {
+			return 1
+		}
+		title := windowTitle(hwnd)
+		if title == "" {
+			return 1
+		}
+		var rc winRect
+		r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+		if r == 0 {
+			return 1
+		}
+		fw := float64(rc.right-rc.left) / float64(ctx.width)
+		fh := float64(rc.bottom-rc.top) / float64(ctx.height)
+		if fw < 0.05 || fh < 0.05 {
+			return 1
+		}
+		fr := protocol.NormalizedRect{
+			X:      float64(rc.left) / float64(ctx.width),
+			Y:      float64(rc.top) / float64(ctx.height),
+			Width:  fw,
+			Height: fh,
+		}.Clamped()
+		ctx.wins = append(ctx.wins, protocol.CaptureWindow{Title: title, Frame: fr})
+		return 1
+	})
+)
+
+func (d *Driver) RunningApps() []protocol.RunningApp {
+	ctx := enumAppsCtx{fg: 0}
+	ctx.fg, _, _ = procGetForegroundWindow.Call()
+	_, _, _ = procEnumWindows.Call(enumAppsCallback, uintptr(unsafe.Pointer(&ctx)))
+	runtime.KeepAlive(&ctx)
+	if len(ctx.apps) > 40 {
+		ctx.apps = ctx.apps[:40]
+	}
+	return ctx.apps
+}
+
+func (d *Driver) ActivateApp(id string) {
+	if !strings.HasPrefix(id, "hwnd:") {
+		return
+	}
+	val, err := strconv.ParseUint(strings.TrimPrefix(id, "hwnd:"), 10, 64)
+	if err != nil || val == 0 {
+		return
+	}
+	hwnd := uintptr(val)
+	_, _, _ = procShowWindow.Call(hwnd, swRestore)
+	_, _, _ = procSetForegroundWindow.Call(hwnd)
+}
+
+func (d *Driver) CaptureScreen(_ uint32) (image.Image, []protocol.CaptureDisplay, []protocol.CaptureWindow, error) {
+	w, _, _ := procGetSystemMetrics.Call(smCXScreen)
+	h, _, _ := procGetSystemMetrics.Call(smCYScreen)
+	width, height := int(w), int(h)
+	if width <= 0 || height <= 0 {
+		return nil, nil, nil, errors.New("无法获取主显示器分辨率")
+	}
+	screenDC, _, _ := procGetDC.Call(0)
+	if screenDC == 0 {
+		return nil, nil, nil, errors.New("无法获取屏幕 DC")
+	}
+	defer procReleaseDC.Call(0, screenDC)
+	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
+	defer procDeleteDC.Call(memDC)
+	bmp, _, _ := procCreateCompatibleBitmap.Call(screenDC, uintptr(width), uintptr(height))
+	defer procDeleteObject.Call(bmp)
+	oldObj, _, _ := procSelectObject.Call(memDC, bmp)
+
+	ok, _, _ := procBitBlt.Call(memDC, 0, 0, uintptr(width), uintptr(height), screenDC, 0, 0, srcCopy)
+	// Win32 requires bmp to be deselected from memDC before calling GetDIBits.
+	_, _, _ = procSelectObject.Call(memDC, oldObj)
+	if ok == 0 {
+		return nil, nil, nil, errors.New("BitBlt 截图失败")
+	}
+	// Negative biHeight produces top-down BGRA scanlines matching Go image.RGBA.
+	bmi := bitmapInfoHeader{
+		biSize:     uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+		biWidth:    int32(width),
+		biHeight:   int32(-height),
+		biPlanes:   1,
+		biBitCount: 32,
+	}
+	pix := make([]byte, width*height*4)
+	rows, _, _ := procGetDIBits.Call(memDC, bmp, 0, uintptr(height), uintptr(unsafe.Pointer(&pix[0])), uintptr(unsafe.Pointer(&bmi)), 0)
+	if rows == 0 {
+		return nil, nil, nil, errors.New("GetDIBits 读取像素失败")
+	}
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for i := 0; i < len(pix); i += 4 {
+		img.Pix[i+0] = pix[i+2] // R
+		img.Pix[i+1] = pix[i+1] // G
+		img.Pix[i+2] = pix[i+0] // B
+		img.Pix[i+3] = 255      // A
+	}
+
+	displays := []protocol.CaptureDisplay{{
+		ID:          0,
+		Name:        "主显示器",
+		PixelWidth:  width,
+		PixelHeight: height,
+		IsPrimary:   true,
+	}}
+	ctx := enumCaptureCtx{width: width, height: height}
+	_, _, _ = procEnumWindows.Call(enumCaptureWindowsCallback, uintptr(unsafe.Pointer(&ctx)))
+	runtime.KeepAlive(&ctx)
+	return img, displays, ctx.wins, nil
+}
+
+func (d *Driver) ConfirmPairing(clientName, deviceCode string) bool {
+	title, _ := syscall.UTF16PtrFromString("云板（YunPad）配对请求")
+	msg, _ := syscall.UTF16PtrFromString(
+		"设备「" + clientName + "」请求控制此 Windows 电脑。\n\n配对码：" + deviceCode + "\n\n核对手机屏幕上的 6 位配对码一致后，点击「是」允许并记住。",
+	)
+	res, _, _ := procMessageBoxW.Call(0, uintptr(unsafe.Pointer(msg)), uintptr(unsafe.Pointer(title)), mbYesNo|mbIconQuestion|mbTopMost)
+	return res == idYes
+}

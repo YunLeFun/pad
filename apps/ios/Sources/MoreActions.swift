@@ -427,6 +427,9 @@ struct MoreActions<Gestures: View, Volume: View>: View {
     private func tile(_ item: QuickAction) -> some View {
         let key = item.button
         let enabled = item.supported && (connected || key.command == .wakeDisplay)
+        let isWindows = PadActionVisuals.isWindowsBundleID(frontmostBundleID)
+        let displayedSubtitle = PadActionVisuals.adaptedLegend(key.subtitle, isWindows: isWindows)
+            .replacingOccurrences(of: "↩", with: "⏎")
         return Button {
             run(key)
         } label: {
@@ -434,7 +437,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
                 glyph(item)
                 Text(key.title).font(.subheadline.weight(.medium))
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(0.8)
-                Text(key.subtitle.replacingOccurrences(of: "↩", with: "⏎"))
+                Text(displayedSubtitle)
                     .font(.caption).foregroundStyle(.secondary)
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(0.75)
             }
@@ -448,7 +451,7 @@ struct MoreActions<Gestures: View, Volume: View>: View {
         .buttonStyle(PadPressStyle())
         .disabled(!enabled)
         .opacity(connected && !item.supported ? 0.5 : 1)
-        .accessibilityLabel("\(key.title)，\(key.subtitle)")
+        .accessibilityLabel("\(key.title)，\(displayedSubtitle)")
         .accessibilityIdentifier("yunpad.deck.\(key.id)")
     }
 

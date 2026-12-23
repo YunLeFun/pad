@@ -166,6 +166,48 @@ public enum PadActionVisuals {
         default: button.subtitle
         }
     }
+
+    public static func isWindowsBundleID(_ bundleID: String?) -> Bool {
+        let normalized = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return normalized.hasPrefix("win:") || normalized.hasPrefix("windows.")
+    }
+
+    /// Converts macOS modifier glyphs (`⌘`, `⌃`, `⌥`, `⇧`) into Windows legends when connected to Windows.
+    public static func adaptedLegend(_ legend: String, isWindows: Bool) -> String {
+        guard isWindows, !legend.isEmpty else { return legend }
+        switch legend {
+        case "⌃⌘Q": return "Win+L"
+        case "⌘Space", "⌘␣": return "Win"
+        case "⌘Tab": return "Alt+Tab"
+        case "⇧⌘Tab", "⌘⇧Tab": return "Alt+Shift+Tab"
+        case "⌘Q": return "Alt+F4"
+        default: break
+        }
+        var hasCtrl = false
+        var hasAlt = false
+        var hasShift = false
+        var rest = ""
+        for ch in legend {
+            switch ch {
+            case "⌘", "⌃": hasCtrl = true
+            case "⌥": hasAlt = true
+            case "⇧": hasShift = true
+            default: rest.append(ch)
+            }
+        }
+        guard hasCtrl || hasAlt || hasShift else { return legend }
+        var parts: [String] = []
+        if hasCtrl { parts.append("Ctrl") }
+        if hasAlt { parts.append("Alt") }
+        if hasShift { parts.append("Shift") }
+        let key = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty { parts.append(key) }
+        return parts.joined(separator: "+")
+    }
+
+    public static func keyLegend(for button: PadDeckButton, isWindows: Bool) -> String {
+        adaptedLegend(keyLegend(for: button), isWindows: isWindows)
+    }
 }
 
 /// Platform-neutral catalog entry combining a deck command with its visual color token.

@@ -112,7 +112,7 @@ extension ContentView {
                         .minimumScaleFactor(0.85)
                     Spacer(minLength: 6)
                     if !dynamicTypeSize.isAccessibilitySize {
-                        Text(shortcut.rawValue.replacingOccurrences(of: "↩", with: "⏎"))
+                        Text(PadActionVisuals.adaptedLegend(shortcut.rawValue, isWindows: isWindowsHost).replacingOccurrences(of: "↩", with: "⏎"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .fixedSize()

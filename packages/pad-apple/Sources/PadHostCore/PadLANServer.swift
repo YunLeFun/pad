@@ -306,7 +306,12 @@ public final class PadLANServer {
             parameters.defaultProtocolStack.transportProtocol = tcpOptions
 
             let listener = try NWListener(using: parameters)
-            listener.service = NWListener.Service(name: hostNameProvider(), type: PadServiceConstants.bonjourTCPType)
+            let txt = NWTXTRecord(["os": "macos", "v": "\(PadServiceConstants.protocolVersion)"])
+            listener.service = NWListener.Service(
+                name: hostNameProvider(),
+                type: PadServiceConstants.bonjourTCPType,
+                txtRecord: txt
+            )
 
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 Task { @MainActor [weak self] in

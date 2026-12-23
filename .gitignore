@@ -21,3 +21,13 @@ DerivedData/
 node_modules/
 apps/site/.vitepress/dist/
 apps/site/.vitepress/cache/
+
+# Android / Gradle
+apps/android/.gradle/
+apps/android/local.properties
+apps/android/.idea/
+*.keystore
+*.jks
+
+# Windows host build artifacts
+apps/windows/dist/

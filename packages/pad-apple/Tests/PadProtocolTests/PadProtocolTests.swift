@@ -749,3 +749,18 @@ func actionAppearanceAndCatalog() {
     #expect(try decoder.decode(PadCommand.self, from: encoder.encode(legacy)) ==
         .helloAck(accepted: true, status: .authorized, hostName: "Mac", protocolVersion: version, reason: nil))
 }
+
+@Test func adaptsShortcutLegendsForWindowsHosts() {
+    #expect(PadActionVisuals.isWindowsBundleID("win:code.exe"))
+    #expect(PadActionVisuals.isWindowsBundleID("windows.desktop"))
+    #expect(!PadActionVisuals.isWindowsBundleID("com.openai.codex"))
+    #expect(PadActionVisuals.adaptedLegend("⌘Z", isWindows: false) == "⌘Z")
+    #expect(PadActionVisuals.adaptedLegend("⌘Z", isWindows: true) == "Ctrl+Z")
+    #expect(PadActionVisuals.adaptedLegend("⇧⌘Z", isWindows: true) == "Ctrl+Shift+Z")
+    #expect(PadActionVisuals.adaptedLegend("⌘Tab", isWindows: true) == "Alt+Tab")
+    #expect(PadActionVisuals.adaptedLegend("⌃⌘Q", isWindows: true) == "Win+L")
+    #expect(PadActionVisuals.adaptedLegend("⌘Space", isWindows: true) == "Win")
+    #expect(PadActionVisuals.adaptedLegend("⌘Q", isWindows: true) == "Alt+F4")
+    #expect(PadActionVisuals.adaptedLegend("⌃⇧Tab", isWindows: true) == "Ctrl+Shift+Tab")
+    #expect(PadActionVisuals.adaptedLegend("⌘↩", isWindows: true) == "Ctrl+↩")
+}

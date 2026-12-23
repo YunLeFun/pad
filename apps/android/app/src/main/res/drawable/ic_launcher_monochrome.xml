@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.0703125"
+        android:scaleY="0.0703125"
+        android:translateX="18"
+        android:translateY="18">
+        <!-- Subtle PadSurface outline -->
+        <path
+            android:fillColor="@android:color/transparent"
+            android:pathData="M350,204H674C830,204 878,252 878,408V616C878,772 830,820 674,820H350C194,820 146,772 146,616V408C146,252 194,204 350,204Z"
+            android:strokeAlpha="0.35"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="26" />
+
+        <!-- VoiceWave.svg -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M312,424A36,36 0 0,1 348,460V500A36,36 0 0,1 276,500V460A36,36 0 0,1 312,424Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M412,360A36,36 0 0,1 448,396V564A36,36 0 0,1 376,564V396A36,36 0 0,1 412,360Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M512,296A36,36 0 0,1 548,332V628A36,36 0 0,1 476,628V332A36,36 0 0,1 512,296Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M612,360A36,36 0 0,1 648,396V564A36,36 0 0,1 576,564V396A36,36 0 0,1 612,360Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M712,424A36,36 0 0,1 748,460V500A36,36 0 0,1 676,500V460A36,36 0 0,1 712,424Z" />
+
+        <!-- TouchBar.svg -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M412,718H612A16,16 0 0,1 628,734A16,16 0 0,1 612,750H412A16,16 0 0,1 396,734A16,16 0 0,1 412,718Z" />
+    </group>
+</vector>

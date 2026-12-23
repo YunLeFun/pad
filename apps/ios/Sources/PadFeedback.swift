@@ -324,7 +324,7 @@ struct TouchpadConnectionStage: View {
                     Image(systemName: "chevron.right.2")
                         .font(.caption)
                         .symbolEffect(.pulse, isActive: !reduceMotion)
-                    Image(systemName: hostSymbol(hostName))
+                    Image(systemName: hostSymbol(hostName, isWindows: client.isConnectedHostWindows))
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -383,7 +383,7 @@ struct TouchpadConnectionStage: View {
             } label: {
                 VStack(spacing: compact ? 6 : 10) {
                     if !ultraCompact {
-                        Image(systemName: hostSymbol(host.name))
+                        Image(systemName: hostSymbol(host.name, isWindows: host.isWindows))
                             .font(.system(size: compact ? 24 : 30, weight: .light))
                             .foregroundStyle(Color.accentColor)
                     }
@@ -439,7 +439,7 @@ struct TouchpadConnectionStage: View {
                     onConnectHost(host)
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: hostSymbol(host.name))
+                        Image(systemName: hostSymbol(host.name, isWindows: host.isWindows))
                             .foregroundStyle(host.name == client.lastConnectedHostName ? Color.accentColor : Color.secondary)
                         Text(host.name)
                             .font(.subheadline.weight(.medium))
@@ -567,6 +567,8 @@ struct CloudBadge: View {
 
 enum HostSelection {
     case connect(PadDiscoveredHost)
+    case connectSaved(PadSavedHost)
+    case connectDirect(host: String, port: UInt16, name: String?)
     case wake(PadSavedHost)
 }
 
@@ -577,10 +579,24 @@ struct HostPicker: View {
     let disconnect: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var removing: PadSavedHost?
+    @State private var directHost = ""
+    @State private var directPort = ""
+    @State private var directName = ""
 
     private var nearby: [PadDiscoveredHost] {
         let names = Set(client.savedHosts.map(\.name))
         return client.discoveredHosts.filter { !names.contains($0.name) }
+    }
+
+    private var parsedDirectPort: UInt16? {
+        guard let value = UInt16(directPort.trimmingCharacters(in: .whitespacesAndNewlines)), value > 0 else {
+            return nil
+        }
+        return value
+    }
+
+    private var canConnectDirect: Bool {
+        !directHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && parsedDirectPort != nil
     }
 
     var body: some View {
@@ -598,19 +614,49 @@ struct HostPicker: View {
                         Text("常用设备")
                     } footer: {
                         if let notice = client.standaloneWakeNotice { Text(notice) }
-                        Text("每台 Mac 分别保存按键布局。长按首页电脑图标可快速切换，左滑可移除记录。")
+                        Text("每台电脑分别保存按键布局。长按首页电脑图标可快速切换，左滑可移除记录。")
                     }
                 }
-                Section("附近的 Mac") {
+                Section("附近的电脑（Mac / Windows）") {
                     ForEach(nearby) { host in
                         Button { select(.connect(host)) } label: {
-                            Label(host.name, systemImage: hostSymbol(host.name))
+                            HStack {
+                                Label(host.name, systemImage: hostSymbol(host.name, isWindows: host.isWindows))
+                                Spacer()
+                                Text(host.isWindows ? "Windows" : "Mac")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     if nearby.isEmpty {
-                        Text(client.discoveryIssue?.title ?? "暂未发现其他 Mac").foregroundStyle(.secondary)
+                        Text(client.discoveryIssue?.title ?? "暂未发现其他电脑").foregroundStyle(.secondary)
                     }
                     Button("重新搜索", systemImage: "arrow.clockwise") { client.retryDiscovery() }
+                }
+                Section {
+                    TextField("IP 地址或主机名（如 192.168.1.20）", text: $directHost)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    TextField("端口号（见 Windows 托盘连接信息）", text: $directPort)
+                        .keyboardType(.numberPad)
+                    TextField("备注名称（可选）", text: $directName)
+                    Button {
+                        guard let port = parsedDirectPort else { return }
+                        select(.connectDirect(
+                            host: directHost,
+                            port: port,
+                            name: directName.isEmpty ? nil : directName
+                        ))
+                    } label: {
+                        Label("直连此电脑", systemImage: "cable.connector.horizontal")
+                    }
+                    .disabled(!canConnectDirect)
+                } header: {
+                    Text("手动直连（Windows / 跨网段）")
+                } footer: {
+                    Text("当路由器开启 AP 隔离或防火墙拦截 mDNS 发现时，可输入电脑的局域网 IP 和端口直接连接。")
                 }
                 if client.activeSessionID != nil || client.wakeAttempt != nil {
                     Button(client.isConnected ? "断开连接" : "取消连接", role: .destructive) {
@@ -618,7 +664,7 @@ struct HostPicker: View {
                     }
                 }
             }
-            .navigationTitle("连接 Mac")
+            .navigationTitle("连接电脑")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
@@ -632,7 +678,7 @@ struct HostPicker: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: { host in
-                Text("将从这台 iPhone 移除 \(host.name) 的连接记录并断开与它的连接。Mac 端的信任设置不变。")
+                Text("将从这台 iPhone 移除 \(host.name) 的连接记录并断开与它的连接。电脑端的信任设置不变。")
             }
         }
     }
@@ -640,14 +686,25 @@ struct HostPicker: View {
     private func savedRow(_ host: PadSavedHost) -> some View {
         let current = client.isConnected && client.layoutHostID == host.id
         let live = client.discoveredHosts.first { $0.name == host.name }
+        let isWindows = host.isWindows || live?.isWindows == true || (current && client.isConnectedHostWindows)
+        let platformLabel = isWindows ? "Windows" : "Mac"
         let waking = client.standaloneWakeID == host.id || client.wakeTargetName == host.name
+        let statusText: String = if current {
+            "\(platformLabel) · 已连接 · \(layoutName)"
+        } else if waking {
+            "\(platformLabel) · 正在唤醒…"
+        } else if let directHost = host.directHost, let directPort = host.directPort, host.isDirect {
+            "\(platformLabel) · 直连 · \(directHost):\(directPort)"
+        } else {
+            "\(platformLabel) · \(live == nil ? "离线" : "已发现")"
+        }
         return HStack(spacing: 12) {
-            Image(systemName: hostSymbol(host.name))
+            Image(systemName: hostSymbol(host.name, isWindows: isWindows))
                 .font(.title3).foregroundStyle(current ? Color.accentColor : .secondary)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
                 Text(host.name).font(.body.weight(.medium))
-                Text(current ? "已连接 · \(layoutName)" : waking ? "正在唤醒…" : live == nil ? "离线" : "已发现")
+                Text(statusText)
                     .font(.caption).foregroundStyle(.secondary)
                 if current, let app = client.hostFrontmostApp {
                     Text("前台应用 · " + app).font(.caption).foregroundStyle(.secondary)
@@ -657,24 +714,34 @@ struct HostPicker: View {
             if current {
                 Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
             } else {
-                if let live {
-                    Button(client.isConnected ? "切换" : "连接") { select(.connect(live)) }
-                        .buttonStyle(.bordered)
-                }
-                Menu {
-                    Button("仅唤醒", systemImage: "sun.max") { client.wakeOnly(host) }
-                        .disabled(client.standaloneWakeID != nil || client.wakeAttempt != nil)
-                    Button("唤醒并连接", systemImage: "bolt.horizontal") { select(.wake(host)) }
-                } label: {
-                    if live == nil {
-                        Label("唤醒", systemImage: "sun.max")
-                    } else {
-                        Image(systemName: "sun.max").frame(minWidth: 32, minHeight: 32)
+                if live != nil || host.isDirect {
+                    Button(client.isConnected ? "切换" : "连接") {
+                        if host.isDirect {
+                            select(.connectSaved(host))
+                        } else if let live {
+                            select(.connect(live))
+                        } else {
+                            select(.connectSaved(host))
+                        }
                     }
+                    .buttonStyle(.bordered)
                 }
-                .accessibilityLabel("唤醒 \(host.name)")
-                .buttonStyle(.bordered)
-                .disabled(client.wakeTargetName == host.name)
+                if !host.isDirect {
+                    Menu {
+                        Button("仅唤醒", systemImage: "sun.max") { client.wakeOnly(host) }
+                            .disabled(client.standaloneWakeID != nil || client.wakeAttempt != nil)
+                        Button("唤醒并连接", systemImage: "bolt.horizontal") { select(.wake(host)) }
+                    } label: {
+                        if live == nil {
+                            Label("唤醒", systemImage: "sun.max")
+                        } else {
+                            Image(systemName: "sun.max").frame(minWidth: 32, minHeight: 32)
+                        }
+                    }
+                    .accessibilityLabel("唤醒 \(host.name)")
+                    .buttonStyle(.bordered)
+                    .disabled(client.wakeTargetName == host.name)
+                }
             }
         }
         .controlSize(.small)

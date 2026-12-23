@@ -214,6 +214,7 @@ struct ContentView: View {
     }
 
     private var isCodex: Bool { appProfile.kind == .codex }
+    var isWindowsHost: Bool { PadActionVisuals.isWindowsBundleID(client.hostFrontmostBundleID) }
     @AppStorage("yunpad.keysOnly") private var keysOnly = false
     @State private var padMode = PadTouchpadMode.pointer
     @State private var focusNavActiveSessionID: UUID?
@@ -1297,12 +1298,16 @@ struct ContentView: View {
         touchpadHandle.reset()
         let name = switch target {
         case .connect(let host): host.name
+        case .connectSaved(let host): host.name
+        case let .connectDirect(host, port, name): name ?? "\(host):\(port)"
         case .wake(let host): host.name
         }
         if reminders.enabled, name != client.lastConnectedHostName { reminders.disable(client) }
         showHosts = false
         switch target {
         case .connect(let host): client.connect(to: host)
+        case .connectSaved(let host): client.connect(toSaved: host)
+        case let .connectDirect(host, port, name): client.connectDirect(host: host, port: port, displayName: name)
         case .wake(let host): client.wakeAndConnect(to: host)
         }
     }
@@ -1321,7 +1326,9 @@ struct ContentView: View {
                     ForEach(client.savedHosts) { host in
                         if host.name != connectedHostName {
                             if let live = client.discoveredHosts.first(where: { $0.name == host.name }) {
-                                Button(host.name, systemImage: hostSymbol(host.name)) { selectHost(.connect(live)) }
+                                Button(host.name, systemImage: hostSymbol(host.name, isWindows: host.isWindows || live.isWindows)) { selectHost(.connect(live)) }
+                            } else if host.isDirect {
+                                Button(host.name, systemImage: "cable.connector.horizontal") { selectHost(.connectSaved(host)) }
                             } else {
                                 Button("唤醒并连接 \(host.name)", systemImage: "sun.max") { selectHost(.wake(host)) }
                             }
@@ -1330,17 +1337,17 @@ struct ContentView: View {
                 }
             }
             Button("所有设备", systemImage: "desktopcomputer") { showHosts = true }
-            Button("重新搜索 Mac", systemImage: "arrow.clockwise") { client.retryDiscovery() }
+            Button("重新搜索电脑", systemImage: "arrow.clockwise") { client.retryDiscovery() }
             if client.activeSessionID != nil || client.wakeAttempt != nil {
                 Button("断开连接", systemImage: "xmark.circle", role: .destructive, action: disconnectHost)
             }
         } label: {
-            Label(connectedHostName ?? "连接 Mac", systemImage: hostSymbol(connectedHostName ?? ""))
+            Label(connectedHostName ?? "连接电脑", systemImage: hostSymbol(connectedHostName ?? "", isWindows: client.isConnectedHostWindows))
                 .labelStyle(.iconOnly)
         } primaryAction: {
             showHosts = true
         }
-        .accessibilityHint("轻点查看所有设备，长按快速切换常用 Mac")
+        .accessibilityHint("轻点查看所有设备，长按快速切换常用电脑")
         .accessibilityIdentifier("yunpad.hostMenu")
     }
 
@@ -1630,7 +1637,7 @@ struct ContentView: View {
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
                 }
             }
-            Text(item.legend).font(.caption2).foregroundStyle(.secondary)
+            Text(PadActionVisuals.adaptedLegend(item.legend, isWindows: isWindowsHost)).font(.caption2).foregroundStyle(.secondary)
         }
         .lineLimit(1)
         .frame(minWidth: width, maxWidth: 164, minHeight: 44)
@@ -1861,7 +1868,7 @@ struct ContentView: View {
                         Text(action.title)
                             .font(.subheadline.weight(.medium))
                         Spacer(minLength: 6)
-                        Text(action.subtitle)
+                        Text(PadActionVisuals.adaptedLegend(action.subtitle, isWindows: isWindowsHost))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .fixedSize()
@@ -1885,7 +1892,7 @@ struct ContentView: View {
 
     private func keyLegend(_ button: PadDeckButton) -> String {
         if ["tab", "shift-tab"].contains(button.id) {
-            return PadActionVisuals.keyLegend(for: button)
+            return PadActionVisuals.keyLegend(for: button, isWindows: isWindowsHost)
         }
         return button.title
     }
