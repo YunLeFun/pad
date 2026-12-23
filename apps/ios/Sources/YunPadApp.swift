@@ -141,7 +141,7 @@ struct ContentView: View {
     @AppStorage(PadMinimalStyle.enabledStorageKey) var minimalMode = false
     @AppStorage(PadMinimalStyle.styleStorageKey) var minimalStyle = PadMinimalStyle.touchpad
     @AppStorage(PadMinimalStyle.touchpadHeightRatioStorageKey) var minimalTouchpadHeightRatio = PadMinimalStyle.defaultTouchpadHeightRatio
-    @AppStorage(PadMinimalStyle.touchpadWidthRatioStorageKey) var minimalTouchpadWidthRatio = PadMinimalStyle.defaultTouchpadWidthRatio
+    @AppStorage(PadMinimalStyle.touchpadWidthRatioStorageKey) var minimalTouchpadWidthRatio = 0.0
     @GestureState var minimalResizeOffset: CGFloat = 0
     @State var minimalUtilities = PadMinimalUtilities.load()
     @State var showMinimalInput = false

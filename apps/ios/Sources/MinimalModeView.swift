@@ -164,15 +164,30 @@ extension ContentView {
                 }
 
                 if !isInputFocused {
-                    minimalCoreDock(
-                        catalog: catalog,
-                        heroHeight: computedHeroHeight,
-                        smallHeight: baseUtilityHeight,
-                        spacing: keySpacing,
-                        stackHeroes: stackHeroes,
-                        tallHero: tallHero,
-                        connected: connected
-                    )
+                    if !useCustomPortrait && !split {
+                        ScrollView {
+                            minimalCoreDock(
+                                catalog: catalog,
+                                heroHeight: computedHeroHeight,
+                                smallHeight: baseUtilityHeight,
+                                spacing: keySpacing,
+                                stackHeroes: stackHeroes,
+                                tallHero: tallHero,
+                                connected: connected
+                            )
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                    } else {
+                        minimalCoreDock(
+                            catalog: catalog,
+                            heroHeight: computedHeroHeight,
+                            smallHeight: baseUtilityHeight,
+                            spacing: keySpacing,
+                            stackHeroes: stackHeroes,
+                            tallHero: tallHero,
+                            connected: connected
+                        )
+                    }
                 }
             }
             .frame(width: split ? (showSplitGrip ? dockWidth : min(400, proxy.size.width * 0.46)) : nil)
@@ -187,7 +202,7 @@ extension ContentView {
         sizing: PadMinimalTouchpadSizing
     ) -> some View {
         let preference = split ? $minimalTouchpadWidthRatio : $minimalTouchpadHeightRatio
-        let defaultRatio = split ? PadMinimalStyle.defaultTouchpadWidthRatio : PadMinimalStyle.defaultTouchpadHeightRatio
+        let defaultRatio = split ? 0.0 : PadMinimalStyle.defaultTouchpadHeightRatio
         func commitDrag(_ delta: CGFloat) {
             preference.wrappedValue = sizing.committedRatio(afterDrag: Double(delta), total: Double(total), split: split)
             HapticEngine.shared.play(.caretTick)
@@ -315,12 +330,13 @@ extension ContentView {
                     .layoutPriority(1)
                 }
             } else {
-                VStack(spacing: gap) {
+                let shortHeight = !isInputFocused && proxy.size.height < 480
+                let content = VStack(spacing: gap) {
                     if isInputFocused {
                         Spacer(minLength: 0)
                     } else if let voiceItem = catalog["voice-f6"] {
                         minimalGiantVoiceButton(voiceItem)
-                            .frame(maxWidth: .infinity, minHeight: 160, maxHeight: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: shortHeight ? 132 : 160, maxHeight: .infinity)
                             .overlay(alignment: .top) { volumeToastOverlay }
                             .disabled(!voiceItem.supported || !connected)
                             .opacity(voiceItem.supported && connected ? 1 : 0.45)
@@ -351,6 +367,12 @@ extension ContentView {
                         }
                         .glassGroup()
                     }
+                }
+                if shortHeight {
+                    ScrollView { content }
+                        .scrollBounceBehavior(.basedOnSize)
+                } else {
+                    content
                 }
             }
         }
@@ -501,13 +523,15 @@ extension ContentView {
         connected: Bool
     ) -> some View {
         if id == PadMinimalUtilities.keyboardID {
+            let enabled = client.pendingApprovalRequest == nil
             minimalKeyboardButton(height: height)
-                .disabled(!connected)
-                .opacity(connected ? 1 : 0.45)
+                .disabled(!enabled)
+                .opacity(enabled ? 1 : 0.45)
         } else if let item = catalog[id] {
+            let enabled = item.supported && (connected || (item.button.command == .wakeDisplay && client.pendingApprovalRequest == nil))
             deckButtonView(item, height: height, hero: false)
-                .disabled(!item.supported || !connected)
-                .opacity(item.supported && connected ? 1 : 0.45)
+                .disabled(!enabled)
+                .opacity(enabled ? 1 : 0.45)
         }
     }
 
@@ -556,7 +580,15 @@ extension ContentView {
         let button = item.button
         let phone = client.usesPhoneMicrophone(preferred: phoneDictation)
         let listening = phone ? client.phoneMicrophoneRecording : client.voiceInputActive
+        let connecting = phone && client.phoneMicrophoneActive && !listening
         let secondaryVoice = !listening
+        let subtitle = if listening {
+            "轻点结束听写"
+        } else if connecting {
+            "正在连接 · 轻点取消"
+        } else {
+            phone ? "轻点开始 · 长按切换麦克风" : "F6 · 轻点开始 · 长按设置"
+        }
         let fill = phone ? PhoneMicrophoneIcon.tint(recording: listening) : (listening ? Color.red : Color.accentColor.opacity(0.14))
         let open = {
             HapticEngine.shared.play(.caretTick)
@@ -579,7 +611,7 @@ extension ContentView {
                 Text(heroTitle(button))
                     .font(.title2.weight(.bold))
                     .contentTransition(.opacity)
-                Text(listening ? "轻点结束听写" : (phone ? "轻点开始 · 长按切换麦克风" : "F6 · 轻点开始 · 长按设置"))
+                Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(secondaryVoice ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.white.opacity(0.85)))
             }

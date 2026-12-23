@@ -384,14 +384,21 @@ import PadClientCore
     )
     #expect(!tight.canResize)
 
-    // Default split dock width caps at 420pt on large iPads while still honoring custom user ratios.
+    // Default split dock width (savedRatio <= 0) caps at 420pt on large iPads while manual 0.56 is honored.
     let ipadDefault = PadMinimalTouchpadSizing.resolveSplit(
         contentWidth: 1320,
-        savedRatio: PadMinimalStyle.defaultTouchpadWidthRatio,
+        savedRatio: 0,
         dragOffset: 0
     )
     #expect(ipadDefault.canResize)
     #expect(1320 - ipadDefault.committedExtent == 420)
+
+    let ipadManualDefaultRatio = PadMinimalTouchpadSizing.resolveSplit(
+        contentWidth: 1200,
+        savedRatio: PadMinimalStyle.defaultTouchpadWidthRatio,
+        dragOffset: 0
+    )
+    #expect(abs(ipadManualDefaultRatio.committedExtent - 672) < 0.0001)
 
     let ipadCustom = PadMinimalTouchpadSizing.resolveSplit(
         contentWidth: 1320,

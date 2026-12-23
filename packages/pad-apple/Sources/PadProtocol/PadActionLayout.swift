@@ -154,11 +154,13 @@ public struct PadMinimalTouchpadSizing: Equatable, Sendable {
         )
         let maxExtent = max(minExtent, availableMax)
         let canResize = availableMax > minExtent + 8
-        let clampedSaved = PadMinimalStyle.clampedTouchpadRatio(savedRatio, split: true)
-        let isDefault = abs(clampedSaved - PadMinimalStyle.defaultTouchpadWidthRatio) < 0.0001
-        let baseSavedWidth = isDefault
-            ? max(clampedSaved * contentWidth, contentWidth - maxDefaultDockWidth)
-            : clampedSaved * contentWidth
+        let baseSavedWidth: Double
+        if savedRatio <= 0 {
+            let defaultWidth = PadMinimalStyle.defaultTouchpadWidthRatio * contentWidth
+            baseSavedWidth = max(defaultWidth, contentWidth - maxDefaultDockWidth)
+        } else {
+            baseSavedWidth = PadMinimalStyle.clampedTouchpadRatio(savedRatio, split: true) * contentWidth
+        }
         let committed = min(maxExtent, max(minExtent, baseSavedWidth))
         let current = min(maxExtent, max(minExtent, committed + dragOffset))
         return Self(

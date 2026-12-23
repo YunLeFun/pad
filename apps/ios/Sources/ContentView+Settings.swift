@@ -253,12 +253,12 @@ extension ContentView {
                     .accessibilityIdentifier("yunpad.settings.minimalUtilities")
                     Button("恢复默认触控板大小") {
                         minimalTouchpadHeightRatio = PadMinimalStyle.defaultTouchpadHeightRatio
-                        minimalTouchpadWidthRatio = PadMinimalStyle.defaultTouchpadWidthRatio
+                        minimalTouchpadWidthRatio = 0
                         HapticEngine.shared.play(.caretTick)
                     }
                     .disabled(
                         minimalTouchpadHeightRatio == PadMinimalStyle.defaultTouchpadHeightRatio &&
-                        minimalTouchpadWidthRatio == PadMinimalStyle.defaultTouchpadWidthRatio
+                        minimalTouchpadWidthRatio <= 0
                     )
                     .accessibilityIdentifier("yunpad.settings.minimalResetSize")
                 } header: {
