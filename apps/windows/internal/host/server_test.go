@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/jpeg"
+	"image/png"
 	"net"
 	"path/filepath"
 	"sync"
@@ -80,6 +81,12 @@ func (f *fakeDriver) PasteImage(_ []byte) (bool, string) {
 	return true, ""
 }
 func (f *fakeDriver) PasteFile(_ string) (bool, string) { return true, "" }
+var testIconPNG = func() []byte {
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4)))
+	return buf.Bytes()
+}()
+
 func (f *fakeDriver) ForegroundApp() AppInfo {
 	f.mu.Lock()
 	bid := f.fgBundleID
@@ -87,7 +94,7 @@ func (f *fakeDriver) ForegroundApp() AppInfo {
 	if bid == "" {
 		bid = "win:code.exe"
 	}
-	return AppInfo{Name: "Code", BundleID: bid, ProcessName: "code.exe"}
+	return AppInfo{Name: "Code", BundleID: bid, ProcessName: "code.exe", IconPNG: testIconPNG}
 }
 func (f *fakeDriver) RunningApps() []protocol.RunningApp { return nil }
 func (f *fakeDriver) ActivateApp(_ string)               {}
@@ -179,8 +186,16 @@ func TestFullV2HandshakeMotionAndPaste(t *testing.T) {
 	if c := readEnc(); c.Name != "helloAck" {
 		t.Fatalf("expected authorized helloAck, got %s", c.Name)
 	}
-	if c := readEnc(); c.Name != "hostState" {
-		t.Fatalf("expected hostState, got %s", c.Name)
+	hsCmd := readEnc()
+	if hsCmd.Name != "hostState" {
+		t.Fatalf("expected hostState, got %s", hsCmd.Name)
+	}
+	var hsPayload protocol.HostStatePayload
+	if err := json.Unmarshal(hsCmd.Body, &hsPayload); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(hsPayload.IconPNG, testIconPNG) {
+		t.Fatalf("expected hostState iconPNG len=%d, got len=%d", len(testIconPNG), len(hsPayload.IconPNG))
 	}
 	offerCmd := readEnc()
 	if offerCmd.Name != "motionOffer" {

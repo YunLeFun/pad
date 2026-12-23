@@ -10,6 +10,7 @@ type AppInfo struct {
 	Name        string
 	BundleID    string
 	ProcessName string
+	IconPNG     []byte
 }
 
 // OSDriver abstracts OS-specific input, clipboard, window, power, and screen capture calls.

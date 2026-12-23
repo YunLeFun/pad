@@ -582,6 +582,7 @@ func (sess *session) sendHostState() {
 		HostName:         sess.server.HostName,
 		AppName:          app.Name,
 		BundleIdentifier: app.BundleID,
+		IconPNG:          app.IconPNG,
 		ExtendedKeys:     protocol.BoolPtr(true),
 		MediaKeys:        protocol.BoolPtr(true),
 		ImagePaste:       protocol.BoolPtr(true),
@@ -605,7 +606,7 @@ func (sess *session) watchForegroundApp() {
 		case <-ticker.C:
 			cur := sess.server.Driver.ForegroundApp()
 			prev := sess.getApp()
-			if cur.Name != prev.Name || cur.BundleID != prev.BundleID {
+			if cur.Name != prev.Name || cur.BundleID != prev.BundleID || (len(prev.IconPNG) == 0 && len(cur.IconPNG) > 0) {
 				sess.setApp(cur)
 				sess.sendHostState()
 			}

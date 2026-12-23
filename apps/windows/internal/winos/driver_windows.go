@@ -8,7 +8,7 @@ import (
 	"errors"
 	"image"
 	_ "image/jpeg"
-	_ "image/png"
+	"image/png"
 	"math"
 	"path/filepath"
 	"runtime"
@@ -50,6 +50,10 @@ var (
 	procSetForegroundWindow        = user32.NewProc("SetForegroundWindow")
 	procGetWindowRect              = user32.NewProc("GetWindowRect")
 	procDestroyWindow              = user32.NewProc("DestroyWindow")
+	procSendMessageTimeoutW        = user32.NewProc("SendMessageTimeoutW")
+	procGetClassLongPtrW           = user32.NewProc("GetClassLongPtrW")
+	procDrawIconEx                 = user32.NewProc("DrawIconEx")
+	procDestroyIcon                = user32.NewProc("DestroyIcon")
 	procLockWorkStation            = user32.NewProc("LockWorkStation")
 	procSendMessageW               = user32.NewProc("SendMessageW")
 	procMessageBoxW                = user32.NewProc("MessageBoxW")
@@ -62,11 +66,13 @@ var (
 	procGlobalUnlock = kernel32.NewProc("GlobalUnlock")
 	procGlobalFree   = kernel32.NewProc("GlobalFree")
 	procGlobalSize   = kernel32.NewProc("GlobalSize")
-	procOpenProcess  = kernel32.NewProc("OpenProcess")
-	procCloseHandle  = kernel32.NewProc("CloseHandle")
+	procOpenProcess                = kernel32.NewProc("OpenProcess")
+	procCloseHandle                = kernel32.NewProc("CloseHandle")
+	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
 
 	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
 	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
+	procCreateDIBSection       = gdi32.NewProc("CreateDIBSection")
 	procSelectObject           = gdi32.NewProc("SelectObject")
 	procBitBlt                 = gdi32.NewProc("BitBlt")
 	procGetDIBits              = gdi32.NewProc("GetDIBits")
@@ -75,6 +81,7 @@ var (
 
 	procGetModuleBaseNameW = psapi.NewProc("GetModuleBaseNameW")
 	procSetSuspendState    = powrprof.NewProc("SetSuspendState")
+	procExtractIconExW     = shell32.NewProc("ExtractIconExW")
 )
 
 const (
@@ -117,6 +124,19 @@ const (
 	mbIconQuestion = 0x0020
 	mbTopMost      = 0x00040000
 	idYes          = 6
+
+	wmGetIcon       = 0x007F
+	iconSmall       = 0
+	iconBig         = 1
+	iconSmall2      = 2
+	smtoAbortIfHung = 0x0002
+	gclpHIcon       = ^uintptr(13) // -14
+	gclpHIconSM     = ^uintptr(33) // -34
+	diMask          = 0x0001
+	diNormal        = 0x0003
+	dibRGBColors    = 0
+	maxIconBytes    = 16_384
+	maxTotalIcons   = 384 * 1024
 )
 
 // On 64-bit Windows (amd64/arm64), INPUT is exactly 40 bytes (4-byte type + 4-byte pad + 32-byte union).
@@ -205,16 +225,20 @@ type dropFiles struct {
 }
 
 type Driver struct {
-	mu      sync.Mutex
-	remX    float64
-	remY    float64
-	scrollX float64
-	scrollY float64
-	clipMu  sync.Mutex
+	mu        sync.Mutex
+	remX      float64
+	remY      float64
+	scrollX   float64
+	scrollY   float64
+	clipMu    sync.Mutex
+	iconMu    sync.Mutex
+	iconCache map[string][]byte
 }
 
 func NewDriver() *Driver {
-	return &Driver{}
+	return &Driver{
+		iconCache: make(map[string][]byte),
+	}
 }
 
 func (d *Driver) MoveMouse(dx, dy float64) {
@@ -747,12 +771,203 @@ func windowProcessName(hwnd uintptr) string {
 	return syscall.UTF16ToString(buf[:r])
 }
 
+func windowProcessPath(hwnd uintptr) (string, string) {
+	var pid uint32
+	_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == 0 {
+		return "", ""
+	}
+	h, _, _ := procOpenProcess.Call(processQueryLimited, 0, uintptr(pid))
+	if h != 0 {
+		defer procCloseHandle.Call(h)
+		var buf [1024]uint16
+		size := uint32(len(buf))
+		r, _, _ := procQueryFullProcessImageNameW.Call(h, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+		if r != 0 && size > 0 {
+			full := syscall.UTF16ToString(buf[:size])
+			return full, filepath.Base(full)
+		}
+	}
+	return "", windowProcessName(hwnd)
+}
+
+func queryWindowIcon(hwnd uintptr, iconType uintptr) uintptr {
+	var res uintptr
+	r, _, _ := procSendMessageTimeoutW.Call(hwnd, wmGetIcon, iconType, 0, smtoAbortIfHung, 50, uintptr(unsafe.Pointer(&res)))
+	if r != 0 {
+		return res
+	}
+	return 0
+}
+
+func resolveWindowHIcon(hwnd uintptr, exePath string) (hIcon uintptr, owned bool) {
+	if h := queryWindowIcon(hwnd, iconBig); h != 0 {
+		return h, false
+	}
+	if h := queryWindowIcon(hwnd, iconSmall2); h != 0 {
+		return h, false
+	}
+	if h := queryWindowIcon(hwnd, iconSmall); h != 0 {
+		return h, false
+	}
+	if h, _, _ := procGetClassLongPtrW.Call(hwnd, gclpHIcon); h != 0 {
+		return h, false
+	}
+	if h, _, _ := procGetClassLongPtrW.Call(hwnd, gclpHIconSM); h != 0 {
+		return h, false
+	}
+	if exePath != "" {
+		if p, err := syscall.UTF16PtrFromString(exePath); err == nil {
+			var hLarge uintptr
+			count, _, _ := procExtractIconExW.Call(uintptr(unsafe.Pointer(p)), 0, uintptr(unsafe.Pointer(&hLarge)), 0, 1)
+			if count > 0 && hLarge != 0 {
+				return hLarge, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func renderIconSurface(hIcon uintptr, size int, flags uintptr, fillByte byte) ([]byte, bool) {
+	screenDC, _, _ := procGetDC.Call(0)
+	if screenDC == 0 {
+		return nil, false
+	}
+	defer procReleaseDC.Call(0, screenDC)
+	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
+	if memDC == 0 {
+		return nil, false
+	}
+	defer procDeleteDC.Call(memDC)
+
+	bmi := bitmapInfoHeader{
+		biSize:     uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+		biWidth:    int32(size),
+		biHeight:   int32(-size), // Top-down DIB
+		biPlanes:   1,
+		biBitCount: 32,
+	}
+	var bitsPtr unsafe.Pointer
+	bmp, _, _ := procCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bmi)), dibRGBColors, uintptr(unsafe.Pointer(&bitsPtr)), 0, 0)
+	if bmp == 0 || bitsPtr == nil {
+		return nil, false
+	}
+	defer procDeleteObject.Call(bmp)
+
+	byteLen := size * size * 4
+	raw := unsafe.Slice((*byte)(bitsPtr), byteLen)
+	for i := range raw {
+		raw[i] = fillByte
+	}
+
+	oldObj, _, _ := procSelectObject.Call(memDC, bmp)
+	r, _, _ := procDrawIconEx.Call(memDC, 0, 0, hIcon, uintptr(size), uintptr(size), 0, 0, flags)
+	_, _, _ = procSelectObject.Call(memDC, oldObj)
+	if r == 0 {
+		return nil, false
+	}
+	out := make([]byte, byteLen)
+	copy(out, raw)
+	return out, true
+}
+
+func renderHIconToPNG(hIcon uintptr, size int) []byte {
+	pix, ok := renderIconSurface(hIcon, size, diNormal, 0x00)
+	if !ok {
+		return nil
+	}
+	hasAlpha := false
+	hasColor := false
+	for i := 0; i < len(pix); i += 4 {
+		if pix[i+3] != 0 {
+			hasAlpha = true
+			break
+		}
+		if pix[i+0] != 0 || pix[i+1] != 0 || pix[i+2] != 0 {
+			hasColor = true
+		}
+	}
+	if !hasAlpha && hasColor {
+		// Legacy 1-bit mask icon: draw DI_MASK on white background to recover transparency.
+		if mask, mok := renderIconSurface(hIcon, size, diMask, 0xFF); mok {
+			for i := 0; i < len(pix); i += 4 {
+				if mask[i+0] == 0 {
+					pix[i+3] = 255
+				} else {
+					pix[i+0], pix[i+1], pix[i+2], pix[i+3] = 0, 0, 0, 0
+				}
+			}
+		} else {
+			for i := 0; i < len(pix); i += 4 {
+				if pix[i+0] != 0 || pix[i+1] != 0 || pix[i+2] != 0 {
+					pix[i+3] = 255
+				}
+			}
+		}
+	}
+	if !hasAlpha && !hasColor {
+		return nil
+	}
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	for i := 0; i < len(pix); i += 4 {
+		img.Pix[i+0] = pix[i+2] // R
+		img.Pix[i+1] = pix[i+1] // G
+		img.Pix[i+2] = pix[i+0] // B
+		img.Pix[i+3] = pix[i+3] // A
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+func (d *Driver) extractIconPNG(hwnd uintptr, exePath string) []byte {
+	key := strings.ToLower(strings.TrimSpace(exePath))
+	if key == "" {
+		key = "hwnd:" + strconv.FormatUint(uint64(hwnd), 10)
+	}
+	d.iconMu.Lock()
+	if cached, ok := d.iconCache[key]; ok {
+		d.iconMu.Unlock()
+		return cached
+	}
+	d.iconMu.Unlock()
+
+	hIcon, owned := resolveWindowHIcon(hwnd, exePath)
+	if hIcon == 0 {
+		return nil
+	}
+	if owned {
+		defer procDestroyIcon.Call(hIcon)
+	}
+
+	pngBytes := renderHIconToPNG(hIcon, 48)
+	if len(pngBytes) > maxIconBytes {
+		pngBytes = renderHIconToPNG(hIcon, 32)
+	}
+	if len(pngBytes) == 0 || len(pngBytes) > maxIconBytes {
+		return nil
+	}
+
+	d.iconMu.Lock()
+	if len(d.iconCache) >= 64 {
+		for k := range d.iconCache {
+			delete(d.iconCache, k)
+			break
+		}
+	}
+	d.iconCache[key] = pngBytes
+	d.iconMu.Unlock()
+	return pngBytes
+}
+
 func (d *Driver) ForegroundApp() host.AppInfo {
 	hwnd, _, _ := procGetForegroundWindow.Call()
 	if hwnd == 0 {
 		return host.AppInfo{Name: "Desktop", BundleID: "windows.desktop"}
 	}
-	proc := windowProcessName(hwnd)
+	exePath, proc := windowProcessPath(hwnd)
 	name := strings.TrimSuffix(proc, ".exe")
 	if name == "" {
 		name = windowTitle(hwnd)
@@ -764,12 +979,19 @@ func (d *Driver) ForegroundApp() host.AppInfo {
 		Name:        name,
 		BundleID:    "win:" + strings.ToLower(proc),
 		ProcessName: proc,
+		IconPNG:     d.extractIconPNG(hwnd, exePath),
 	}
 }
 
+type enumAppEntry struct {
+	hwnd    uintptr
+	exePath string
+	app     protocol.RunningApp
+}
+
 type enumAppsCtx struct {
-	fg   uintptr
-	apps []protocol.RunningApp
+	fg      uintptr
+	entries []enumAppEntry
 }
 
 type enumCaptureCtx struct {
@@ -782,6 +1004,9 @@ type enumCaptureCtx struct {
 var (
 	enumAppsCallback = syscall.NewCallback(func(hwnd uintptr, lParam uintptr) uintptr {
 		ctx := (*enumAppsCtx)(unsafe.Pointer(lParam))
+		if len(ctx.entries) >= 40 {
+			return 0
+		}
 		vis, _, _ := procIsWindowVisible.Call(hwnd)
 		if vis == 0 {
 			return 1
@@ -790,7 +1015,7 @@ var (
 		if title == "" {
 			return 1
 		}
-		proc := windowProcessName(hwnd)
+		exePath, proc := windowProcessPath(hwnd)
 		display := title
 		if len(display) > 48 {
 			display = display[:48]
@@ -798,10 +1023,14 @@ var (
 		if proc != "" {
 			display = strings.TrimSuffix(proc, ".exe") + " · " + display
 		}
-		ctx.apps = append(ctx.apps, protocol.RunningApp{
-			BundleIdentifier: "hwnd:" + strconv.FormatUint(uint64(hwnd), 10),
-			Name:             display,
-			IsFrontmost:      hwnd == ctx.fg,
+		ctx.entries = append(ctx.entries, enumAppEntry{
+			hwnd:    hwnd,
+			exePath: exePath,
+			app: protocol.RunningApp{
+				BundleIdentifier: "hwnd:" + strconv.FormatUint(uint64(hwnd), 10),
+				Name:             display,
+				IsFrontmost:      hwnd == ctx.fg,
+			},
 		})
 		return 1
 	})
@@ -845,10 +1074,19 @@ func (d *Driver) RunningApps() []protocol.RunningApp {
 	ctx.fg, _, _ = procGetForegroundWindow.Call()
 	_, _, _ = procEnumWindows.Call(enumAppsCallback, uintptr(unsafe.Pointer(&ctx)))
 	runtime.KeepAlive(&ctx)
-	if len(ctx.apps) > 40 {
-		ctx.apps = ctx.apps[:40]
+	apps := make([]protocol.RunningApp, 0, len(ctx.entries))
+	totalIconBytes := 0
+	for _, entry := range ctx.entries {
+		app := entry.app
+		if totalIconBytes < maxTotalIcons {
+			if pngBytes := d.extractIconPNG(entry.hwnd, entry.exePath); len(pngBytes) > 0 && totalIconBytes+len(pngBytes) <= maxTotalIcons {
+				app.IconPNG = pngBytes
+				totalIconBytes += len(pngBytes)
+			}
+		}
+		apps = append(apps, app)
 	}
-	return ctx.apps
+	return apps
 }
 
 func (d *Driver) ActivateApp(id string) {

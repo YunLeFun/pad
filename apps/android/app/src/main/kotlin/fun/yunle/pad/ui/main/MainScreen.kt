@@ -496,7 +496,7 @@ private fun TopStatusBar(
             }
 
             if (state.isConnected && !state.hostFrontmostApp.isNullOrBlank()) {
-                val appBmp = remember(state.hostAppIcon) {
+                val appBmp = remember(state.hostFrontmostBundleID, state.hostAppIcon) {
                     state.hostAppIcon?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
                 }
                 Surface(
