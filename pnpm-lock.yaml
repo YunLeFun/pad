@@ -9,6 +9,10 @@ importers:
   .: {}
 
   apps/site:
+    dependencies:
+      '@yunlefun/types':
+        specifier: ^0.2.2
+        version: 0.2.2
     devDependencies:
       typescript:
         specifier: ^5.8.0
@@ -594,6 +598,9 @@ packages:
 
   '@vueuse/shared@12.8.2':
     resolution: {integrity: sha512-dznP38YzxZoNloI0qpEfpkms8knDtaoQ6Y/sfS0L7Yki4zh40LFHEhur0odJC6xTHG5dxWVPiUWBXn+wCG2s5w==}
+
+  '@yunlefun/types@0.2.2':
+    resolution: {integrity: sha512-nxoGGAj61wDYHy88gs3QBTcqSBDAla+IFuW9WnNzsKq/iwECybNGJVvLQ+/PWvCihq0obM8AspV05c2HnKlOGg==}
 
   algoliasearch@5.68.0:
     resolution: {integrity: sha512-a+yQLFThLYFkd+VWw8q4Itwk0lIKAaKnAstgow2ogWwtOa9JR0qQP4xMD63aln0Mt4TkntveiGZuYR66ycNfzg==}
@@ -1389,6 +1396,8 @@ snapshots:
       vue: 3.5.48(typescript@5.9.3)
     transitivePeerDependencies:
       - typescript
+
+  '@yunlefun/types@0.2.2': {}
 
   algoliasearch@5.68.0:
     dependencies:
