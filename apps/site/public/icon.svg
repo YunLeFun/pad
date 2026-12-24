@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <clipPath id="squircle">
+      <path d="M300 0H724C952 0 1024 72 1024 300V724C1024 952 952 1024 724 1024H300C72 1024 0 952 0 724V300C0 72 72 0 300 0Z"/>
+    </clipPath>
+    <linearGradient id="bg" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#27BEFF"/>
+      <stop offset="100%" stop-color="#185EF0"/>
+    </linearGradient>
+    <linearGradient id="outer-rim" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="pad-rim" x1="512" y1="204" x2="512" y2="820" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.50"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+    </linearGradient>
+    <filter id="pad-shadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#07225C" flood-opacity="0.22"/>
+    </filter>
+    <filter id="wave-shadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#07225C" flood-opacity="0.20"/>
+    </filter>
+    <filter id="bar-shadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#07225C" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#squircle)">
+    <!-- Background gradient matching assets/brand/AppIcon.icon/icon.json (#27BEFF -> #185EF0) -->
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+
+    <!-- PadSurface.svg (glass translucency 0.44 + subtle rim and neutral shadow) -->
+    <g filter="url(#pad-shadow)">
+      <path
+        d="M350 204H674C830 204 878 252 878 408V616C878 772 830 820 674 820H350C194 820 146 772 146 616V408C146 252 194 204 350 204Z"
+        fill="#88D6FF"
+        fill-opacity="0.44"
+        stroke="url(#pad-rim)"
+        stroke-width="8"
+      />
+    </g>
+
+    <!-- VoiceWave.svg (5 symmetrical rounded vertical pills) -->
+    <g fill="#FFFFFF" filter="url(#wave-shadow)">
+      <rect x="276" y="424" width="72" height="112" rx="36"/>
+      <rect x="376" y="360" width="72" height="240" rx="36"/>
+      <rect x="476" y="296" width="72" height="368" rx="36"/>
+      <rect x="576" y="360" width="72" height="240" rx="36"/>
+      <rect x="676" y="424" width="72" height="112" rx="36"/>
+    </g>
+
+    <!-- TouchBar.svg (glass translucency 0.28 -> opacity 0.72) -->
+    <g filter="url(#bar-shadow)">
+      <rect x="396" y="718" width="232" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.72"/>
+    </g>
+
+    <!-- Subtle Liquid Glass inner rim -->
+    <path
+      d="M300 0H724C952 0 1024 72 1024 300V724C1024 952 952 1024 724 1024H300C72 1024 0 952 0 724V300C0 72 72 0 300 0Z"
+      stroke="url(#outer-rim)"
+      stroke-width="16"
+    />
+  </g>
+</svg>

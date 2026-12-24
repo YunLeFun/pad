@@ -16,7 +16,7 @@ const byKeyboard = (event: MouseEvent) => event.detail === 0
   <div class="yun-home">
     <header class="yun-header">
       <a class="yun-brand" href="/">
-        <img class="yun-brand-icon" src="/wave.svg" alt="">
+        <img class="yun-brand-icon" src="/icon.svg" alt="">
         <span>云板</span>
       </a>
       <nav class="yun-nav" aria-label="主导航">
@@ -87,9 +87,10 @@ const byKeyboard = (event: MouseEvent) => event.detail === 0
 
 .yun-brand-icon {
   width: 1.5em;
-  border-radius: 28%;
-  background: linear-gradient(145deg, #249fff, #034dff);
-  box-shadow: inset 0 1px 2px #fff9, 0 6px 16px #0876fa27;
+  height: 1.5em;
+  display: block;
+  flex-shrink: 0;
+  filter: drop-shadow(0 6px 14px rgba(24, 94, 240, 0.22));
 }
 
 .yun-nav {

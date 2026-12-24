@@ -26,7 +26,7 @@ const props = withDefaults(defineProps<Props>(), {
     <div class="yun-theater" :class="{ 'is-linked': props.linked }">
       <div class="yun-monitor">
         <div class="yun-menubar">
-          <img class="yun-logo yun-menubar-logo" src="/wave.svg" alt="">
+          <img class="yun-logo yun-menubar-logo" src="/icon.svg" alt="">
           <span class="yun-menubar-host">Mac</span>
           <span class="yun-menu-slot">
             <slot name="menu">{{ props.menuLabel }}</slot>
@@ -160,6 +160,7 @@ const props = withDefaults(defineProps<Props>(), {
 .yun-menubar-logo {
   width: 16px;
   height: 16px;
+  filter: drop-shadow(0 1px 2px rgba(24, 94, 240, 0.18));
 }
 
 .yun-menubar-host {

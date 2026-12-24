@@ -125,7 +125,7 @@ function onMirrorClick(event: MouseEvent) {
         </button>
       </template>
       <template v-else>
-        <img class="yun-logo" src="/wave.svg" alt="">
+        <img class="yun-logo" src="/icon.svg" alt="">
         <span class="yun-mirror-label">看屏已关闭</span>
       </template>
     </template>

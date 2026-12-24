@@ -48,7 +48,7 @@ function toggleMove() {
     </template>
 
     <template #phone>
-      <img class="yun-logo" src="/wave.svg" alt="">
+      <img class="yun-logo" src="/icon.svg" alt="">
       <span class="yun-sofa-note">仅传控制指令</span>
       <button type="button" class="yun-btn yun-btn-sm" @click="toggleMove">移动指针</button>
     </template>

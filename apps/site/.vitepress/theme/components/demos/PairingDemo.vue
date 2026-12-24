@@ -44,7 +44,7 @@ const statusText = computed(() => [
           <button type="button" class="yun-btn yun-btn-primary yun-btn-sm" @click="stepIndex = 1">授予辅助功能</button>
         </template>
         <template v-else-if="stepIndex === 1">
-          <img class="yun-logo" src="/wave.svg" alt="">
+          <img class="yun-logo" src="/icon.svg" alt="">
           <span>等待 iPhone 选择这台 Mac</span>
         </template>
         <template v-else-if="stepIndex === 2">
@@ -53,14 +53,14 @@ const statusText = computed(() => [
           <button type="button" class="yun-btn yun-btn-primary yun-btn-sm" @click="stepIndex = 3">允许并记住</button>
         </template>
         <template v-else>
-          <img class="yun-logo" src="/wave.svg" alt="">
+          <img class="yun-logo" src="/icon.svg" alt="">
           <b>已信任 iPhone</b>
         </template>
       </div>
     </template>
 
     <template #phone>
-      <img class="yun-logo" src="/wave.svg" alt="">
+      <img class="yun-logo" src="/icon.svg" alt="">
       <template v-if="stepIndex === 0">
         <span>云板</span>
         <small class="yun-pair-sub">等待 Mac</small>

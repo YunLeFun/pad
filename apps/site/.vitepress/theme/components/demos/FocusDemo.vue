@@ -198,7 +198,7 @@ watch(() => [props.aiming, props.story], () => {
         <span class="yun-aim-tip">指针模式<br>移动到电视上的<br>「允许」并点击</span>
       </template>
       <template v-else-if="exited">
-        <img class="yun-logo" src="/wave.svg" alt="">
+        <img class="yun-logo" src="/icon.svg" alt="">
         <span class="yun-aim-tip">焦点已关闭</span>
       </template>
       <div v-else class="yun-dpad">

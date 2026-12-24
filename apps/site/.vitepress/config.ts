@@ -9,7 +9,9 @@ export default defineConfig({
   appearance: false,
   lastUpdated: true,
   head: [
-    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/wave.svg' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/icon.svg' }],
+    ['link', { rel: 'icon', href: '/favicon.ico', sizes: '32x32' }],
+    ['link', { rel: 'apple-touch-icon', sizes: '180x180', href: '/apple-touch-icon.png' }],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:site_name', content: '云板 · YunPad' }],
     ['meta', { property: 'og:title', content: '云板 · 用 iPhone 掌控 Mac' }],
@@ -33,7 +35,7 @@ export default defineConfig({
     )
   },
   themeConfig: {
-    logo: '/wave.svg',
+    logo: '/icon.svg',
     siteTitle: '云板',
     nav: [
       { text: '使用指南', link: '/guide/', activeMatch: '^/guide/' },

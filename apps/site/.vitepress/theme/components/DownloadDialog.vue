@@ -86,13 +86,13 @@ defineExpose({ show, dismiss })
 
     <div class="yun-dl-body">
       <div class="yun-direct" aria-label="iPhone 与 Mac 本地直连">
-        <div class="yun-direct-phone"><img class="yun-logo" src="/wave.svg" alt=""></div>
+        <div class="yun-direct-phone"><img class="yun-logo" src="/icon.svg" alt=""></div>
         <svg class="yun-direct-arc" viewBox="0 0 180 80" aria-hidden="true">
           <path d="M2 68Q90 -42 178 68" />
           <path class="yun-direct-pulse" d="M2 68Q90 -42 178 68" />
         </svg>
         <b class="yun-direct-label">本地直连</b>
-        <div class="yun-direct-mac"><img class="yun-logo" src="/wave.svg" alt=""></div>
+        <div class="yun-direct-mac"><img class="yun-logo" src="/icon.svg" alt=""></div>
       </div>
 
       <div class="yun-dl-grid">

@@ -83,9 +83,7 @@ html:has(.yun-home) body::before {
   width: 26px;
   height: 26px;
   padding: 0;
-  border-radius: 7px;
-  background: linear-gradient(145deg, #249fff, #034dff);
-  box-shadow: 0 1px 2px rgba(3, 77, 255, 0.25), inset 0 0 0 0.5px rgba(255, 255, 255, 0.35);
+  filter: drop-shadow(0 1px 2px rgba(24, 94, 240, 0.22));
 }
 
 /* Search button pill in navbar */
@@ -688,10 +686,9 @@ html:has(dialog[open]) {
 .yun-logo {
   width: 34px;
   height: 34px;
-  border-radius: 26%;
-  background: linear-gradient(145deg, #21aaff, #0041ed);
-  box-shadow: var(--yun-edge);
+  display: block;
   flex-shrink: 0;
+  filter: drop-shadow(0 4px 10px rgba(24, 94, 240, 0.2));
 }
 
 .yun-digits {
