@@ -1,0 +1,218 @@
+name: Apple Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [ios, macos]
+        required: true
+        description: Target platform
+      mode:
+        type: choice
+        options: [verify, publish]
+        default: verify
+        required: true
+        description: Verify unsigned Release or sign and publish
+      tag:
+        type: string
+        description: New macOS release tag (e.g. macos-v0.1.2)
+      notes:
+        type: string
+        description: Release notes or TestFlight instructions (required to publish)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-release-${{ inputs.platform }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    env:
+      MODE: ${{ inputs.mode }}
+      PLATFORM: ${{ inputs.platform }}
+      TAG: ${{ inputs.tag }}
+      NOTES: ${{ inputs.notes }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check inputs
+        run: |
+          [[ "${GITHUB_REF}" == "refs/heads/main" ]] || { echo "Run Apple Release from main" >&2; exit 1; }
+          [[ "${MODE}" == "verify" ]] && exit 0
+          [[ "${NOTES}" =~ [^[:space:]] ]] || { echo "Release notes required" >&2; exit 1; }
+          if [[ "${PLATFORM}" == "macos" ]]; then
+            [[ "${TAG}" =~ ^macos-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid macOS tag (expected macos-vX.Y.Z)" >&2; exit 1; }
+            VERSION="${TAG#macos-v}"
+            echo "Target macOS version: ${VERSION}"
+          fi
+
+  build-and-publish:
+    needs: validate
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    environment: ${{ inputs.mode == 'publish' && format('apple-{0}', inputs.platform) || 'apple-verify' }}
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      PLATFORM: ${{ inputs.platform }}
+      MODE: ${{ inputs.mode }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install build tools
+        run: |
+          command -v xcodegen || brew install xcodegen
+          if [[ "${MODE}" == "publish" && "${PLATFORM}" == "ios" ]]; then
+            command -v asc || brew install asc
+          fi
+
+      - name: Run shared checks
+        run: pnpm check
+
+      - name: Validate R2 config for macOS publish
+        id: r2_config
+        if: inputs.mode == 'publish' && inputs.platform == 'macos'
+        uses: YunLeFun/ylf/.github/actions/publish-release-r2@79f08b6b78128655809cd8b4fcdd11e820c09fc9 # release-r2-v0.1.0
+        env:
+          RELEASE_S3_ENDPOINT: ${{ secrets.RELEASE_S3_ENDPOINT }}
+          RELEASE_S3_BUCKET: ${{ secrets.RELEASE_S3_BUCKET }}
+          RELEASE_S3_ACCESS_KEY_ID: ${{ secrets.RELEASE_S3_ACCESS_KEY_ID }}
+          RELEASE_S3_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_S3_SECRET_ACCESS_KEY }}
+          RELEASE_REQUIRE_R2: ${{ vars.RELEASE_REQUIRE_R2 }}
+        with:
+          command: validate-r2-config
+          product: pad
+          platform: macos
+          tag: ${{ inputs.tag }}
+
+      - name: Import signing certificate & ASC key
+        if: inputs.mode == 'publish'
+        env:
+          APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
+          APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          SIGN_DIR="${RUNNER_TEMP}/signing"
+          mkdir -p "${SIGN_DIR}"
+          KEYCHAIN="${SIGN_DIR}/release.keychain-db"
+          KC_PW="$(openssl rand -hex 24)"
+          security create-keychain -p "${KC_PW}" "${KEYCHAIN}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN}"
+          security unlock-keychain -p "${KC_PW}" "${KEYCHAIN}"
+          printf '%s' "${APPLE_P12_BASE64}" | base64 --decode > "${SIGN_DIR}/cert.p12"
+          security import "${SIGN_DIR}/cert.p12" -k "${KEYCHAIN}" -P "${APPLE_P12_PASSWORD}" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "${KC_PW}" "${KEYCHAIN}" >/dev/null
+          security list-keychains -d user -s "${KEYCHAIN}" login.keychain-db
+          printf '%s' "${ASC_PRIVATE_KEY_BASE64}" | base64 --decode > "${SIGN_DIR}/AuthKey_${ASC_KEY_ID}.p8"
+          mkdir -p "${HOME}/.asc"
+          cat > "${HOME}/.asc/config.json" <<JSON
+          {"key_id":"${ASC_KEY_ID}","issuer_id":"${ASC_ISSUER_ID}","private_key_path":"${SIGN_DIR}/AuthKey_${ASC_KEY_ID}.p8"}
+          JSON
+          printf 'DEVELOPMENT_TEAM = %s\n' "${TEAM_ID}" > apps/mac/Config/Local.xcconfig
+          printf 'DEVELOPMENT_TEAM = %s\n' "${TEAM_ID}" > apps/ios/Config/Local.xcconfig
+
+      - name: Build, notarize & package macOS DMG
+        id: mac_dmg
+        if: inputs.mode == 'publish' && inputs.platform == 'macos'
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#macos-v}"
+          pnpm release:mac --notarize-asc --out release-assets
+          DMG="release-assets/YunPadMac-${VERSION}.dmg"
+          test -f "${DMG}"
+          echo "dmg_name=YunPadMac-${VERSION}.dmg" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Generate dual R2 and GitHub disaster-recovery manifests (macOS)
+        if: inputs.mode == 'publish' && inputs.platform == 'macos'
+        uses: YunLeFun/ylf/.github/actions/publish-release-r2@79f08b6b78128655809cd8b4fcdd11e820c09fc9 # release-r2-v0.1.0
+        with:
+          command: generate-manifests
+          product: pad
+          platform: macos
+          tag: ${{ inputs.tag }}
+          version: ${{ steps.mac_dmg.outputs.version }}
+          minimum-version: macOS 14.0+
+          repo: ${{ github.repository }}
+          assets-dir: release-assets
+          r2-meta-dir: r2-meta
+          assets-json: '[{"id":"macos-universal-dmg","kind":"dmg","arch":"universal","label":"下载 macOS DMG","fileName":"${{ steps.mac_dmg.outputs.dmg_name }}"}]'
+
+      - name: Retain macOS DMG & manifests for retries
+        if: inputs.mode == 'publish' && inputs.platform == 'macos'
+        uses: actions/upload-artifact@v4
+        with:
+          name: yunpad-macos-${{ inputs.tag }}
+          path: |
+            release-assets/
+            r2-meta/
+          retention-days: 30
+
+      - name: Export & upload iOS IPA to TestFlight
+        if: inputs.mode == 'publish' && inputs.platform == 'ios'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          pnpm export:ios --out "${RUNNER_TEMP}/ios-export"
+          IPA="$(find "${RUNNER_TEMP}/ios-export" -name '*.ipa' | head -n1)"
+          test -f "${IPA}"
+          xcrun altool --upload-app --type ios --file "${IPA}" \
+            --apiKey "${ASC_KEY_ID}" --apiIssuer "${ASC_ISSUER_ID}"
+
+      - name: Publish macOS GitHub Release (refusing conflicting asset replacement)
+        if: inputs.mode == 'publish' && inputs.platform == 'macos'
+        uses: YunLeFun/ylf/.github/actions/publish-release-r2@79f08b6b78128655809cd8b4fcdd11e820c09fc9 # release-r2-v0.1.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          command: publish-github
+          product: pad
+          platform: macos
+          tag: ${{ inputs.tag }}
+          repo: ${{ github.repository }}
+          title: YunPad macOS v${{ steps.mac_dmg.outputs.version }}
+          notes: ${{ inputs.notes }}
+          assets-dir: release-assets
+          github-manifest: release-assets/clients-macos-github.json
+
+      - name: Publish immutable DMG & update clients-latest.json on R2
+        if: inputs.mode == 'publish' && inputs.platform == 'macos' && steps.r2_config.outputs.r2_enabled == 'true'
+        uses: YunLeFun/ylf/.github/actions/publish-release-r2@79f08b6b78128655809cd8b4fcdd11e820c09fc9 # release-r2-v0.1.0
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RELEASE_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_S3_SECRET_ACCESS_KEY }}
+          RELEASE_S3_ENDPOINT: ${{ secrets.RELEASE_S3_ENDPOINT }}
+          RELEASE_S3_BUCKET: ${{ secrets.RELEASE_S3_BUCKET }}
+        with:
+          command: publish-r2
+          product: pad
+          platform: macos
+          tag: ${{ inputs.tag }}
+          assets-dir: release-assets
+          manifest: r2-meta/clients-macos.json
+          checksums: r2-meta/SHA256SUMS.txt
+          bucket: ${{ secrets.RELEASE_S3_BUCKET }}
+          endpoint: ${{ secrets.RELEASE_S3_ENDPOINT }}
+
+      - name: Clean up temporary credentials
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP}/signing" "${HOME}/.asc/config.json" apps/mac/Config/Local.xcconfig apps/ios/Config/Local.xcconfig

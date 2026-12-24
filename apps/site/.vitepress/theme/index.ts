@@ -2,6 +2,7 @@ import DefaultTheme from 'vitepress/theme'
 import type { Theme } from 'vitepress'
 import Layout from './Layout.vue'
 import DocDemoCard from './components/DocDemoCard.vue'
+import PadDownloadTable from './components/PadDownloadTable.vue'
 import PairingDemo from './components/demos/PairingDemo.vue'
 import TouchpadDemo from './components/demos/TouchpadDemo.vue'
 import CaretDemo from './components/demos/CaretDemo.vue'
@@ -18,6 +19,7 @@ const theme: Theme = {
   Layout,
   enhanceApp({ app }) {
     app.component('DocDemoCard', DocDemoCard)
+    app.component('PadDownloadTable', PadDownloadTable)
     app.component('PairingDemo', PairingDemo)
     app.component('TouchpadDemo', TouchpadDemo)
     app.component('CaretDemo', CaretDemo)

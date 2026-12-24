@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { nextTick, onUnmounted, shallowRef, useTemplateRef } from 'vue'
+import { usePadReleases } from '../composables/usePadReleases'
 import { useReducedMotion } from '../composables/useReducedMotion'
+
+const releases = usePadReleases()
 
 const dialogRef = useTemplateRef<HTMLDialogElement>('dialog')
 const closeRef = useTemplateRef<HTMLButtonElement>('closeBtn')
@@ -101,7 +104,7 @@ defineExpose({ show, dismiss })
           <small class="yun-dl-card-sub">iOS 17.0 及以上</small>
           <a
             class="yun-btn yun-btn-primary yun-dl-action"
-            href="https://testflight.apple.com/join/7fDMkuy6"
+            :href="releases.iosTestFlightUrl"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -110,12 +113,38 @@ defineExpose({ show, dismiss })
         </div>
         <div class="yun-dl-card">
           <b class="yun-dl-card-title">Mac 菜单栏伴侣端</b>
-          <small class="yun-dl-card-sub">macOS 14.0 及以上 · Apple 已公证</small>
+          <small class="yun-dl-card-sub">{{ releases.macos.minimumVersion || 'macOS 14.0 及以上 · Apple 已公证' }}</small>
           <a
             class="yun-btn yun-btn-primary yun-dl-action"
-            href="https://github.com/YunLeFun/pad/releases/download/v0.1.0/YunPadMac-0.1.0.dmg"
+            :href="releases.macos.assets[0]?.url"
           >
-            下载 v0.1.0 DMG
+            下载 v{{ releases.macos.version }} DMG
+          </a>
+        </div>
+        <div v-if="releases.windows" class="yun-dl-card">
+          <b class="yun-dl-card-title">Windows 宿主端</b>
+          <small class="yun-dl-card-sub">{{ releases.windows.minimumVersion || 'Windows 10/11' }} · v{{ releases.windows.version }}</small>
+          <a
+            v-for="(asset, idx) in releases.windows.assets"
+            :key="asset.id"
+            class="yun-btn yun-dl-action"
+            :class="idx === 0 ? 'yun-btn-primary' : ''"
+            :href="asset.url"
+          >
+            {{ asset.label }}
+          </a>
+        </div>
+        <div v-if="releases.android" class="yun-dl-card">
+          <b class="yun-dl-card-title">Android 客户端</b>
+          <small class="yun-dl-card-sub">{{ releases.android.minimumVersion || 'Android 9.0+' }} · v{{ releases.android.version }}</small>
+          <a
+            v-for="(asset, idx) in releases.android.assets"
+            :key="asset.id"
+            class="yun-btn yun-dl-action"
+            :class="idx === 0 ? 'yun-btn-primary' : ''"
+            :href="asset.url"
+          >
+            {{ asset.label }}
           </a>
         </div>
       </div>
@@ -286,7 +315,7 @@ defineExpose({ show, dismiss })
 
 .yun-dl-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
   margin: 16px 0;
 }

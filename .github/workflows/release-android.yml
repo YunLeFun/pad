@@ -1,0 +1,191 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'android-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. android-v0.1.1)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-android
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build Signed APK & Publish
+    runs-on: ubuntu-latest
+    environment: release-android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Validate release tag, versionName/versionCode & signing secrets
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          KEYSTORE_B64: ${{ secrets.YUNLE_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.YUNLE_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.YUNLE_ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.YUNLE_ANDROID_KEY_PASSWORD }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${INPUT_TAG}"
+          fi
+          if ! [[ "${TAG}" =~ ^android-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "Invalid Android release tag: ${TAG} (expected android-vX.Y.Z)" >&2
+            exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}"
+          GRADLE="apps/android/app/build.gradle.kts"
+          if ! grep -Fq "versionName = \"${VERSION}\"" "${GRADLE}"; then
+            echo "Tag version ${VERSION} does not match versionName in ${GRADLE}" >&2
+            exit 1
+          fi
+          VERSION_CODE="$(grep -Eo 'versionCode\s*=\s*[0-9]+' "${GRADLE}" | head -n1 | grep -Eo '[0-9]+')"
+          if [[ -z "${VERSION_CODE}" || "${VERSION_CODE}" -le 0 ]]; then
+            echo "Invalid versionCode in ${GRADLE}" >&2
+            exit 1
+          fi
+          if [[ -z "${KEYSTORE_B64}" || -z "${KEYSTORE_PW}" || -z "${KEY_ALIAS}" || -z "${KEY_PW}" ]]; then
+            echo "Missing required Android signing secrets (YUNLE_ANDROID_KEYSTORE_*)." >&2
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "version_code=${VERSION_CODE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Validate R2 release configuration
+        id: r2_config
+        uses: YunLeFun/ylf/.github/actions/publish-release-r2@79f08b6b78128655809cd8b4fcdd11e820c09fc9 # release-r2-v0.1.0
+        env:
+          RELEASE_S3_ENDPOINT: ${{ secrets.RELEASE_S3_ENDPOINT }}
+          RELEASE_S3_BUCKET: ${{ secrets.RELEASE_S3_BUCKET }}
+          RELEASE_S3_ACCESS_KEY_ID: ${{ secrets.RELEASE_S3_ACCESS_KEY_ID }}
+          RELEASE_S3_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_S3_SECRET_ACCESS_KEY }}
+          RELEASE_REQUIRE_R2: ${{ vars.RELEASE_REQUIRE_R2 }}
+        with:
+          command: validate-r2-config
+          product: pad
+          platform: android
+          tag: ${{ steps.meta.outputs.tag }}
+
+      - name: Decode Android keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.YUNLE_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          KEYSTORE_PATH="${RUNNER_TEMP}/yunle-release.jks"
+          printf '%s' "${KEYSTORE_B64}" | base64 --decode > "${KEYSTORE_PATH}"
+          echo "YUNLE_ANDROID_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "${GITHUB_ENV}"
+
+      - name: Test and build signed release APK
+        env:
+          YUNLE_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.YUNLE_ANDROID_KEYSTORE_PASSWORD }}
+          YUNLE_ANDROID_KEY_ALIAS: ${{ secrets.YUNLE_ANDROID_KEY_ALIAS }}
+          YUNLE_ANDROID_KEY_PASSWORD: ${{ secrets.YUNLE_ANDROID_KEY_PASSWORD }}
+        run: |
+          pnpm android:test
+          cd apps/android && ./gradlew :app:assembleRelease
+
+      - name: Verify APK signature identity & remove temporary keystore
+        if: always()
+        env:
+          EXPECTED_CERT_SHA256: ${{ secrets.YUNLE_ANDROID_EXPECTED_CERT_SHA256 }}
+        run: |
+          rm -f "${RUNNER_TEMP}/yunle-release.jks"
+          APK="apps/android/app/build/outputs/apk/release/app-release.apk"
+          if [[ -f "${APK}" ]]; then
+            APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n1)"
+            CERT_OUT="$("${APKSIGNER}" verify --print-certs "${APK}")"
+            echo "${CERT_OUT}"
+            if [[ -n "${EXPECTED_CERT_SHA256}" ]]; then
+              NORMALIZED_EXPECTED="$(echo "${EXPECTED_CERT_SHA256}" | tr '[:upper:]' '[:lower:]' | tr -d ':')"
+              if ! echo "${CERT_OUT}" | tr '[:upper:]' '[:lower:]' | grep -Fq "${NORMALIZED_EXPECTED}"; then
+                echo "APK signing certificate SHA-256 does not match YUNLE_ANDROID_EXPECTED_CERT_SHA256" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+      - name: Package release assets
+        run: |
+          mkdir -p release-assets
+          cp apps/android/app/build/outputs/apk/release/app-release.apk "release-assets/YunPad-${{ steps.meta.outputs.tag }}.apk"
+
+      - name: Generate dual R2 and GitHub disaster-recovery manifests
+        uses: YunLeFun/ylf/.github/actions/publish-release-r2@79f08b6b78128655809cd8b4fcdd11e820c09fc9 # release-r2-v0.1.0
+        with:
+          command: generate-manifests
+          product: pad
+          platform: android
+          tag: ${{ steps.meta.outputs.tag }}
+          version: ${{ steps.meta.outputs.version }}
+          version-code: ${{ steps.meta.outputs.version_code }}
+          minimum-version: Android 9.0+
+          repo: ${{ github.repository }}
+          assets-dir: release-assets
+          r2-meta-dir: r2-meta
+          assets-json: '[{"id":"android-apk","kind":"apk","arch":"universal","label":"下载 Android APK","fileName":"YunPad-${{ steps.meta.outputs.tag }}.apk"}]'
+
+      - name: Retain signed APK & manifests for retries
+        uses: actions/upload-artifact@v4
+        with:
+          name: yunpad-android-${{ steps.meta.outputs.tag }}
+          path: |
+            release-assets/
+            r2-meta/
+          retention-days: 30
+
+      - name: Publish GitHub Release (refusing conflicting asset replacement)
+        uses: YunLeFun/ylf/.github/actions/publish-release-r2@79f08b6b78128655809cd8b4fcdd11e820c09fc9 # release-r2-v0.1.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          command: publish-github
+          product: pad
+          platform: android
+          tag: ${{ steps.meta.outputs.tag }}
+          repo: ${{ github.repository }}
+          title: YunPad Android v${{ steps.meta.outputs.version }}
+          notes: 云板 Android 客户端 v${{ steps.meta.outputs.version }}（已签名 APK、SHA256SUMS.txt 与 GitHub 灾备清单）。
+          assets-dir: release-assets
+          github-manifest: release-assets/clients-android-github.json
+
+      - name: Publish immutable APK & update clients-latest.json on R2
+        if: steps.r2_config.outputs.r2_enabled == 'true'
+        uses: YunLeFun/ylf/.github/actions/publish-release-r2@79f08b6b78128655809cd8b4fcdd11e820c09fc9 # release-r2-v0.1.0
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RELEASE_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_S3_SECRET_ACCESS_KEY }}
+          RELEASE_S3_ENDPOINT: ${{ secrets.RELEASE_S3_ENDPOINT }}
+          RELEASE_S3_BUCKET: ${{ secrets.RELEASE_S3_BUCKET }}
+        with:
+          command: publish-r2
+          product: pad
+          platform: android
+          tag: ${{ steps.meta.outputs.tag }}
+          assets-dir: release-assets
+          manifest: r2-meta/clients-android.json
+          checksums: r2-meta/SHA256SUMS.txt
+          bucket: ${{ secrets.RELEASE_S3_BUCKET }}
+          endpoint: ${{ secrets.RELEASE_S3_ENDPOINT }}
