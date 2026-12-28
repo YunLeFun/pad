@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Exact 1:1 port of assets/brand/AppIcon.icon mapped into the 72x72dp safe zone -->
+    <group
+        android:scaleX="0.0703125"
+        android:scaleY="0.0703125"
+        android:translateX="18"
+        android:translateY="18">
+        <!-- PadSurface.svg (translucency 0.44) -->
+        <path
+            android:fillAlpha="0.44"
+            android:fillColor="#88D6FF"
+            android:pathData="M350,204H674C830,204 878,252 878,408V616C878,772 830,820 674,820H350C194,820 146,772 146,616V408C146,252 194,204 350,204Z" />
+
+        <!-- VoiceWave.svg (5 rounded vertical pills) -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M312,424A36,36 0 0,1 348,460V500A36,36 0 0,1 276,500V460A36,36 0 0,1 312,424Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M412,360A36,36 0 0,1 448,396V564A36,36 0 0,1 376,564V396A36,36 0 0,1 412,360Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M512,296A36,36 0 0,1 548,332V628A36,36 0 0,1 476,628V332A36,36 0 0,1 512,296Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M612,360A36,36 0 0,1 648,396V564A36,36 0 0,1 576,564V396A36,36 0 0,1 612,360Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M712,424A36,36 0 0,1 748,460V500A36,36 0 0,1 676,500V460A36,36 0 0,1 712,424Z" />
+
+        <!-- TouchBar.svg (translucency 0.28 -> opacity 0.72) -->
+        <path
+            android:fillAlpha="0.72"
+            android:fillColor="#FFFFFF"
+            android:pathData="M412,718H612A16,16 0 0,1 628,734A16,16 0 0,1 612,750H412A16,16 0 0,1 396,734A16,16 0 0,1 412,718Z" />
+    </group>
+
+    <!-- Unified DEV diagonal ribbon overlay mapped to the 72x72dp safe zone with bleed -->
+    <group
+        android:scaleX="1.125"
+        android:scaleY="1.125"
+        android:translateX="18"
+        android:translateY="18">
+        <path
+            android:fillAlpha="0.92"
+            android:fillColor="#FFFFFF"
+            android:pathData="M13,80L80,13L80,30L30,80Z" />
+        <group
+            android:rotation="-45"
+            android:scaleX="0.88"
+            android:scaleY="0.88"
+            android:translateX="50.75"
+            android:translateY="50.75">
+            <group
+                android:translateX="-32.7"
+                android:translateY="-47">
+                <path
+                    android:fillColor="#073677"
+                    android:fillType="evenOdd"
+                    android:pathData="M19,42.5h4a4.5,4.5 0,0,1 0,9h-4z M21.5,44.7v4.6H23a2.3,2.3 0,0,0 0,-4.6z M29,42.5h7v2.1h-4.5V46h4v2h-4v1.4H36v2.1h-7z M37,42.5h2.7l2,6.1 2,-6.1h2.7l-3.3,9h-2.8z" />
+            </group>
+        </group>
+    </group>
+</vector>

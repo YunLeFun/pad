@@ -1,4 +1,5 @@
 APP_BUNDLE_IDENTIFIER = fun.yunle.pad.mac
+APP_DISPLAY_NAME = 云板
 DEVELOPMENT_TEAM =
 CODE_SIGN_STYLE = Automatic
 

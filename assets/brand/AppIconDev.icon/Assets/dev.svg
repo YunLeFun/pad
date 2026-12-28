@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <path fill="#FFFFFF" fill-opacity="0.92" d="M29 64 64 29V46L46 64Z"/>
+  <path fill="#073677" fill-rule="evenodd" transform="translate(50.75 50.75) rotate(-45) scale(.88) translate(-32.7 -47)"
+    d="M19 42.5h4a4.5 4.5 0 0 1 0 9h-4z M21.5 44.7v4.6H23a2.3 2.3 0 0 0 0-4.6z M29 42.5h7v2.1h-4.5V46h4v2h-4v1.4H36v2.1h-7z M37 42.5h2.7l2 6.1 2-6.1h2.7l-3.3 9h-2.8z"/>
+</svg>
