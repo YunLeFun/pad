@@ -41,7 +41,7 @@ jobs:
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
         github.event.workflow_run.head_sha == github.sha))
-    runs-on: macos-latest
+    runs-on: ${{ vars.APPLE_USE_MACOS_15 == 'true' && 'macos-15' || 'macos-latest' }}
     timeout-minutes: 90
     permissions:
       contents: write
@@ -53,6 +53,11 @@ jobs:
       TAG: ${{ inputs.tag }}
       NOTES: ${{ inputs.notes || format('云板内测 · {0}', github.event.workflow_run.display_title) }}
     steps:
+      - name: Select Xcode 26 on the alternate runner
+        if: vars.APPLE_USE_MACOS_15 == 'true'
+        run: |
+          test -d /Applications/Xcode_26.3.app/Contents/Developer
+          echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
