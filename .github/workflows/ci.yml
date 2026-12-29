@@ -28,7 +28,7 @@ jobs:
         with:
           node-version: '24'
       - name: Install XcodeGen
-        run: command -v xcodegen || brew install xcodegen
+        run: bash scripts/ci/apple-tools.sh
       - name: Run Apple checks
         run: |
           # Keep timer-sensitive MainActor tests from starving each other on shared runners.

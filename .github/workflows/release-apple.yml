@@ -61,6 +61,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Install build tools
+        if: inputs.restore != true
+        run: |
+          bash scripts/ci/apple-tools.sh
+          if [[ "$MODE" == publish && "$PLATFORM" == macos ]]; then
+            command -v aws || brew install awscli
+          fi
+
       - name: Verify source and release inputs
         shell: bash
         run: |
@@ -85,17 +93,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-
-      - name: Install build tools
-        if: inputs.restore != true
-        run: |
-          command -v xcodegen || brew install xcodegen
-          if [[ "$MODE" == publish && "$PLATFORM" == macos ]]; then
-            command -v aws || brew install awscli
-          fi
-          if [[ "${MODE}" == "publish" && "${PLATFORM}" == "ios" ]]; then
-            command -v asc || brew install asc
-          fi
 
       - name: Run shared checks
         if: github.event_name == 'workflow_dispatch' && inputs.restore != true
