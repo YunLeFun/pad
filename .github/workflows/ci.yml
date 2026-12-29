@@ -35,7 +35,12 @@ jobs:
       - name: Install XcodeGen
         run: command -v xcodegen || brew install xcodegen
       - name: Run Apple checks
-        run: pnpm check
+        run: |
+          # Keep timer-sensitive MainActor tests from starving each other on shared runners.
+          pnpm apple:test --no-parallel
+          pnpm generate
+          pnpm mac:build
+          pnpm ios:build
 
   windows:
     name: Windows host tests & cross-compile

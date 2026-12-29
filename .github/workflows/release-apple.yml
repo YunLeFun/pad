@@ -104,7 +104,12 @@ jobs:
 
       - name: Run shared checks
         if: github.event_name == 'workflow_dispatch' && inputs.restore != true
-        run: pnpm check
+        run: |
+          # Keep timer-sensitive MainActor tests from starving each other on shared runners.
+          pnpm apple:test --no-parallel
+          pnpm generate
+          pnpm mac:build
+          pnpm ios:build
 
       - name: Validate R2 config for macOS publish
         id: r2_config
