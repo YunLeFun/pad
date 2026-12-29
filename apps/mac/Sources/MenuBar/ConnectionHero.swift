@@ -137,6 +137,14 @@ struct ConnectionHero: View {
                 Text("已连接")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
+                if let label = server.linkInfo?.medium.shortLabel {
+                    Text("·")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Text(label)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
                 Text("·")
                     .font(.caption)
                     .foregroundStyle(.tertiary)

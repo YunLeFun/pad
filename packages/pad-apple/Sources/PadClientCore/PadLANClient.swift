@@ -11,17 +11,70 @@ public struct PadDiscoveredHost: Identifiable, Hashable, Sendable {
     public let name: String
     public let endpoint: NWEndpoint
     public let platform: String?
+    public let prefersPeerToPeer: Bool
 
     public var isWindows: Bool {
         platform?.lowercased() == "windows"
     }
 
-    public init(name: String, endpoint: NWEndpoint, platform: String? = nil) {
+    public init(
+        name: String,
+        endpoint: NWEndpoint,
+        platform: String? = nil,
+        prefersPeerToPeer: Bool = false
+    ) {
         self.id = name
         self.name = name
         self.endpoint = endpoint
         self.platform = platform
+        self.prefersPeerToPeer = prefersPeerToPeer
     }
+}
+
+private func clientLinkInfo(from path: NWPath?, peerToPeerEnabled: Bool) -> PadLinkInfo? {
+    guard let path, path.status == .satisfied else { return nil }
+    var remoteAddress: String?
+    var scopeInterface: String?
+    if case let .hostPort(host, _) = path.remoteEndpoint {
+        let rawHost: String
+        switch host {
+        case let .ipv4(address): rawHost = "\(address)"
+        case let .ipv6(address): rawHost = "\(address)"
+        case let .name(name, _): rawHost = name
+        @unknown default: rawHost = "\(host)"
+        }
+        if let pct = rawHost.firstIndex(of: "%") {
+            remoteAddress = String(rawHost[..<pct])
+            let scope = String(rawHost[rawHost.index(after: pct)...])
+            if !scope.isEmpty { scopeInterface = scope }
+        } else {
+            remoteAddress = rawHost
+        }
+    }
+    let matchedInterface = scopeInterface.flatMap { name in
+        path.availableInterfaces.first { $0.name == name }
+    } ?? path.availableInterfaces.first
+    let interfaceName = scopeInterface ?? matchedInterface?.name
+    let isWired: Bool
+    let isWiFi: Bool
+    let isLoopback: Bool
+    if let matchedInterface {
+        isWired = matchedInterface.type == .wiredEthernet
+        isWiFi = matchedInterface.type == .wifi
+        isLoopback = matchedInterface.type == .loopback
+    } else {
+        isWired = path.usesInterfaceType(.wiredEthernet)
+        isWiFi = path.usesInterfaceType(.wifi)
+        isLoopback = path.usesInterfaceType(.loopback)
+    }
+    return PadLinkInfo.classify(
+        interfaceName: interfaceName,
+        isWired: isWired,
+        isWiFi: isWiFi,
+        isLoopback: isLoopback,
+        remoteAddress: remoteAddress,
+        peerToPeerEnabled: peerToPeerEnabled
+    )
 }
 
 public enum PadConnectionState: Equatable, Sendable {
@@ -42,6 +95,7 @@ enum PadClientTransportState: Sendable {
 
 enum PadDiscoveryState: Sendable {
     case ready
+    case waitingIssue(PadNetworkIssue)
     case failed(String)
     case failedIssue(PadNetworkIssue)
     case cancelled
@@ -51,6 +105,8 @@ enum PadDiscoveryState: Sendable {
 /// callback properties with main-actor teardown.
 protocol PadClientTransport: AnyObject, Sendable {
     var remoteHost: NWEndpoint.Host? { get }
+    var linkInfo: PadLinkInfo? { get }
+    func setPathUpdateHandler(_ handler: (@Sendable (PadLinkInfo?) -> Void)?)
     func start(
         queue: DispatchQueue,
         onStateChange: @escaping @Sendable (PadClientTransportState) -> Void
@@ -62,6 +118,8 @@ protocol PadClientTransport: AnyObject, Sendable {
 
 extension PadClientTransport {
     var remoteHost: NWEndpoint.Host? { nil }
+    var linkInfo: PadLinkInfo? { nil }
+    func setPathUpdateHandler(_ handler: (@Sendable (PadLinkInfo?) -> Void)?) {}
 }
 
 protocol PadDiscoveryBrowser: AnyObject, Sendable {
@@ -79,16 +137,33 @@ final class NWPadClientTransport: PadClientTransport, @unchecked Sendable {
         return host
     }
 
-    private let connection: NWConnection
+    var linkInfo: PadLinkInfo? {
+        clientLinkInfo(from: connection.currentPath, peerToPeerEnabled: includePeerToPeer)
+    }
 
-    init(endpoint: NWEndpoint) {
+    private let connection: NWConnection
+    private let includePeerToPeer: Bool
+
+    init(endpoint: NWEndpoint, includePeerToPeer: Bool) {
+        self.includePeerToPeer = includePeerToPeer
         let parameters = NWParameters.tcp
         parameters.serviceClass = .responsiveData
-        parameters.includePeerToPeer = !UserDefaults.standard.bool(forKey: "yunpad.localNetworkOnly")
+        parameters.includePeerToPeer = includePeerToPeer
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
         parameters.defaultProtocolStack.transportProtocol = tcpOptions
         self.connection = NWConnection(to: endpoint, using: parameters)
+    }
+
+    func setPathUpdateHandler(_ handler: (@Sendable (PadLinkInfo?) -> Void)?) {
+        guard let handler else {
+            connection.pathUpdateHandler = nil
+            return
+        }
+        let p2p = includePeerToPeer
+        connection.pathUpdateHandler = { path in
+            handler(clientLinkInfo(from: path, peerToPeerEnabled: p2p))
+        }
     }
 
     func start(
@@ -135,7 +210,7 @@ private final class NWPadDiscoveryBrowser: PadDiscoveryBrowser, @unchecked Senda
     init() {
         let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(type: PadServiceConstants.bonjourTCPType, domain: nil)
         let parameters = NWParameters()
-        parameters.includePeerToPeer = !UserDefaults.standard.bool(forKey: "yunpad.localNetworkOnly")
+        parameters.includePeerToPeer = true
         self.browser = NWBrowser(for: descriptor, using: parameters)
     }
 
@@ -153,16 +228,32 @@ private final class NWPadDiscoveryBrowser: PadDiscoveryBrowser, @unchecked Senda
                        !os.isEmpty {
                         platform = os
                     }
-                    return PadDiscoveredHost(name: name, endpoint: result.endpoint, platform: platform)
+                    let hasInfrastructure = result.interfaces.contains {
+                        let lower = $0.name.lowercased()
+                        return !lower.hasPrefix("awdl") && !lower.hasPrefix("llw")
+                    }
+                    let prefersPeerToPeer = !result.interfaces.isEmpty && !hasInfrastructure
+                    return PadDiscoveredHost(
+                        name: name,
+                        endpoint: result.endpoint,
+                        platform: platform,
+                        prefersPeerToPeer: prefersPeerToPeer
+                    )
                 }
                 return nil
-            }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            }.sorted {
+                let cmp = $0.name.localizedCaseInsensitiveCompare($1.name)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return ($0.prefersPeerToPeer ? 1 : 0) < ($1.prefersPeerToPeer ? 1 : 0)
+            }
             onResultsChange(hosts)
         }
         browser.stateUpdateHandler = { state in
             switch state {
             case .ready:
                 onStateChange(.ready)
+            case let .waiting(error):
+                onStateChange(.waitingIssue(PadNetworkIssue.from(nwError: error, isDiscovery: true)))
             case let .failed(error):
                 onStateChange(.failedIssue(PadNetworkIssue.from(nwError: error, isDiscovery: true)))
             case .cancelled:
@@ -213,6 +304,10 @@ public final class PadLANClient {
     public static let clientIDKey = "yunpad.clientID"
 
     public private(set) var discoveredHosts: [PadDiscoveredHost] = []
+    public private(set) var isRefreshingDiscovery = false
+    public private(set) var discoveryRefreshRevision: UInt64 = 0
+    public private(set) var linkInfo: PadLinkInfo?
+    public private(set) var isBrowsingPausedForLink = false
     public internal(set) var connectionState: PadConnectionState = .disconnected
     public private(set) var isControlChannelEncrypted = false
     public private(set) var discoveryError: String?
@@ -334,12 +429,20 @@ public final class PadLANClient {
     @ObservationIgnored private let autoReconnectInterval: TimeInterval
     @ObservationIgnored private let browserRetryInterval: TimeInterval
     @ObservationIgnored private let transientBrowserRetryInterval: TimeInterval
+    @ObservationIgnored private let discoveryRefreshDuration: Duration
+    @ObservationIgnored private let keepBrowsingWhileConnected: Bool
+    @ObservationIgnored private let lanFallbackTimeout: Duration
     @ObservationIgnored let pasteAckTimeout: Duration
     @ObservationIgnored private let now: @Sendable () -> Date
 
     @ObservationIgnored private var browser: (any PadDiscoveryBrowser)?
     @ObservationIgnored private var isBrowsingDesired = false
+    @ObservationIgnored private var isHostPickerOpen = false
     @ObservationIgnored private var browserRetryTask: Task<Void, Never>?
+    @ObservationIgnored private var discoveryRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var lanFallbackTask: Task<Void, Never>?
+    @ObservationIgnored private var activeConnectionReachedReady = false
+    @ObservationIgnored private var activeConnectionUsedPeerToPeer = false
     @ObservationIgnored private var consecutiveTransientDiscoveryFailures = 0
     @ObservationIgnored var connection: (any PadClientTransport)?
     @ObservationIgnored private var connectingHostName: String?
@@ -362,6 +465,7 @@ public final class PadLANClient {
         _ key: Data,
         _ sink: PadLiveViewVideoSink,
         _ sinkGeneration: UInt64,
+        _ includePeerToPeer: Bool,
         _ onFirstFrameReady: @escaping @Sendable () -> Void,
         _ onRequestKeyframe: @escaping @Sendable () -> Void,
         _ onStats: @escaping @Sendable (PadLiveViewStats) -> Void,
@@ -394,14 +498,17 @@ public final class PadLANClient {
         self.init(
             clientName: clientName,
             defaults: defaults,
-            transportFactory: { NWPadClientTransport(endpoint: $0.endpoint) },
+            transportFactory: { NWPadClientTransport(endpoint: $0.endpoint, includePeerToPeer: $0.prefersPeerToPeer) },
             browserFactory: { NWPadDiscoveryBrowser() },
             autoReconnectInterval: 2.0,
             browserRetryInterval: 2.0,
             transientBrowserRetryInterval: 0.2,
             pasteAckTimeout: .seconds(5),
             now: { Date() },
-            identity: ControlIdentity.loadOrCreate(clientID: resolvedID)
+            identity: ControlIdentity.loadOrCreate(clientID: resolvedID),
+            discoveryRefreshDuration: .milliseconds(1800),
+            keepBrowsingWhileConnected: false,
+            lanFallbackTimeout: .milliseconds(700)
         )
     }
 
@@ -416,7 +523,7 @@ public final class PadLANClient {
         pasteAckTimeout: Duration = .seconds(5),
         now: @escaping @Sendable () -> Date = { Date() },
         identity: ControlIdentity = ControlIdentity(),
-        liveViewReceiverFactory: @escaping LiveViewReceiverFactory = { streamID, host, port, key, sink, sinkGeneration, onFirstFrameReady, onRequestKeyframe, onStats, onDisconnect in
+        liveViewReceiverFactory: @escaping LiveViewReceiverFactory = { streamID, host, port, key, sink, sinkGeneration, includePeerToPeer, onFirstFrameReady, onRequestKeyframe, onStats, onDisconnect in
             LiveViewReceiver(
                 streamID: streamID,
                 host: host,
@@ -424,12 +531,16 @@ public final class PadLANClient {
                 key: key,
                 sink: sink,
                 sinkGeneration: sinkGeneration,
+                includePeerToPeer: includePeerToPeer,
                 onFirstFrameReady: onFirstFrameReady,
                 onRequestKeyframe: onRequestKeyframe,
                 onStats: onStats,
                 onDisconnect: onDisconnect
             )
-        }
+        },
+        discoveryRefreshDuration: Duration = .milliseconds(1800),
+        keepBrowsingWhileConnected: Bool = true,
+        lanFallbackTimeout: Duration = .milliseconds(700)
     ) {
         self.clientName = clientName
         self.defaults = defaults
@@ -438,6 +549,9 @@ public final class PadLANClient {
         self.autoReconnectInterval = autoReconnectInterval
         self.browserRetryInterval = browserRetryInterval
         self.transientBrowserRetryInterval = transientBrowserRetryInterval
+        self.discoveryRefreshDuration = discoveryRefreshDuration
+        self.keepBrowsingWhileConnected = keepBrowsingWhileConnected
+        self.lanFallbackTimeout = lanFallbackTimeout
         self.pasteAckTimeout = pasteAckTimeout
         self.now = now
         self.identity = identity
@@ -462,6 +576,8 @@ public final class PadLANClient {
         probeTimeout?.cancel()
         reconnectTask?.cancel()
         browserRetryTask?.cancel()
+        discoveryRefreshTask?.cancel()
+        lanFallbackTask?.cancel()
         for pending in pendingPasteRequests.values {
             pending.timeoutTask.cancel()
         }
@@ -513,6 +629,13 @@ public final class PadLANClient {
                         self.consecutiveTransientDiscoveryFailures = 0
                         self.discoveryError = nil
                         self.discoveryIssue = nil
+                    case let .waitingIssue(issue):
+                        self.discoveredHosts = []
+                        if issue.kind != .transientReset {
+                            self.discoveryIssue = issue
+                            self.discoveryError = issue.technicalDetail
+                            self.finishDiscoveryRefresh()
+                        }
                     case let .failed(message):
                         self.handleDiscoveryFailure(
                             issue: PadNetworkIssue.from(message: message, isDiscovery: true),
@@ -530,16 +653,44 @@ public final class PadLANClient {
         )
     }
 
-    /// Recreate the browser and transport with the selected interface policy.
-    public func reloadNetworkPreference() {
-        cancelWake()
-        stopBrowsing()
-        terminateConnection(reason: .switchingHost, expectedSessionID: activeSessionID)
-        startBrowsing()
+    /// Pauses background discovery while connected over a non-AWDL link and the host picker is closed.
+    public func setHostPickerOpen(_ open: Bool) {
+        isHostPickerOpen = open
+        updateBrowsingPolicyForConnection()
+    }
+
+    private func updateBrowsingPolicyForConnection() {
+        guard !keepBrowsingWhileConnected else { return }
+        let shouldPause = isConnected
+            && !isHostPickerOpen
+            && !isRefreshingDiscovery
+            && (linkInfo?.medium.requiresPeerToPeer != true)
+        if shouldPause {
+            browserRetryTask?.cancel()
+            browserRetryTask = nil
+            let activeBrowser = browser
+            browser = nil
+            isBrowsingPausedForLink = true
+            activeBrowser?.cancel()
+        } else if isBrowsingPausedForLink {
+            isBrowsingPausedForLink = false
+            if sceneActive {
+                startBrowsing()
+            }
+        }
+    }
+
+    private func finishDiscoveryRefresh() {
+        discoveryRefreshTask?.cancel()
+        discoveryRefreshTask = nil
+        isRefreshingDiscovery = false
+        updateBrowsingPolicyForConnection()
     }
 
     public func stopBrowsing() {
+        finishDiscoveryRefresh()
         isBrowsingDesired = false
+        isBrowsingPausedForLink = false
         consecutiveTransientDiscoveryFailures = 0
         browserRetryTask?.cancel()
         browserRetryTask = nil
@@ -556,8 +707,29 @@ public final class PadLANClient {
         discoveryError = nil
         discoveryIssue = nil
         consecutiveTransientDiscoveryFailures = 0
+        discoveryRefreshRevision &+= 1
+        isRefreshingDiscovery = true
+        let revision = discoveryRefreshRevision
+        let duration = discoveryRefreshDuration
+        discoveryRefreshTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: duration)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.discoveryRefreshRevision == revision else { return }
+            self.isRefreshingDiscovery = false
+            self.discoveryRefreshTask = nil
+            self.updateBrowsingPolicyForConnection()
+        }
         startBrowsing()
         attemptAutoReconnectIfNeeded()
+    }
+
+    /// Triggers a fresh discovery pass and awaits completion of its active scan window.
+    public func refreshDiscovery() async {
+        retryDiscovery()
+        await discoveryRefreshTask?.value
     }
 
     private func cancelProbe() {
@@ -578,7 +750,10 @@ public final class PadLANClient {
 
     public func handleScenePhaseActive() {
         sceneActive = true
-        startBrowsing()
+        if !isBrowsingPausedForLink {
+            startBrowsing()
+        }
+        updateBrowsingPolicyForConnection()
         attemptAutoReconnectIfNeeded()
         guard isConnected, let session = activeSessionID, probeID == nil else { return }
         let id = UUID()
@@ -755,15 +930,24 @@ public final class PadLANClient {
 
     private func beginConnection(
         to host: PadDiscoveredHost,
-        directEndpoint: (host: String, port: UInt16)? = nil
+        directEndpoint: (host: String, port: UInt16)? = nil,
+        forcePeerToPeer: Bool = false
     ) {
         userDisconnected = false
         suppressAutoReconnect = false
         intendedHostName = host.name
         terminateConnection(reason: .switchingHost, expectedSessionID: activeSessionID)
 
+        let usePeerToPeer = forcePeerToPeer || host.prefersPeerToPeer
+        let attemptHost = PadDiscoveredHost(
+            name: host.name,
+            endpoint: host.endpoint,
+            platform: host.platform,
+            prefersPeerToPeer: usePeerToPeer
+        )
+
         let sessionID = UUID()
-        let transport = transportFactory(host)
+        let transport = transportFactory(attemptHost)
         self.activeSessionID = sessionID
         self.connection = transport
         self.connectingHostName = host.name
@@ -771,7 +955,34 @@ public final class PadLANClient {
         self.connectingHostPlatform = host.platform ?? savedHosts.first(where: { $0.name == host.name })?.platform
         self.frameBuffer = PadFrameBuffer()
         self.connectionIssue = nil
+        self.linkInfo = nil
+        self.activeConnectionReachedReady = false
+        self.activeConnectionUsedPeerToPeer = usePeerToPeer
         self.connectionState = .connecting(hostName: host.name)
+
+        transport.setPathUpdateHandler { [weak self] info in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeSessionID == sessionID else { return }
+                self.linkInfo = info
+                self.updateBrowsingPolicyForConnection()
+            }
+        }
+
+        if !usePeerToPeer {
+            let timeout = lanFallbackTimeout
+            lanFallbackTask = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: timeout)
+                } catch {
+                    return
+                }
+                guard let self,
+                      !Task.isCancelled,
+                      self.activeSessionID == sessionID,
+                      !self.activeConnectionReachedReady else { return }
+                self.beginConnection(to: host, directEndpoint: directEndpoint, forcePeerToPeer: true)
+            }
+        }
 
         transport.start(queue: networkQueue) { [weak self] state in
             Task { @MainActor [weak self] in
@@ -781,6 +992,10 @@ public final class PadLANClient {
                     break
                 case .ready:
                     guard let activeTransport = self.connection else { return }
+                    self.activeConnectionReachedReady = true
+                    self.lanFallbackTask?.cancel()
+                    self.lanFallbackTask = nil
+                    self.linkInfo = activeTransport.linkInfo
                     let handshake = ControlHandshake()
                     self.pendingHandshake = handshake
                     let hello = PadCommand.hello(
@@ -794,14 +1009,30 @@ public final class PadLANClient {
                     _ = self.sendRaw(hello, sessionID: sessionID)
                     self.receiveLoop(on: activeTransport, sessionID: sessionID)
                 case let .failed(message):
+                    let issue = PadNetworkIssue.from(message: message, isDiscovery: false)
+                    if !self.activeConnectionReachedReady,
+                       !self.activeConnectionUsedPeerToPeer,
+                       issue.kind != .localNetworkDenied,
+                       issue.kind != .transientReset {
+                        self.lanFallbackTask?.cancel()
+                        self.lanFallbackTask = nil
+                        self.beginConnection(to: host, directEndpoint: directEndpoint, forcePeerToPeer: true)
+                        return
+                    }
                     self.terminateConnection(
-                        reason: .transportLost(
-                            errorMessage: message,
-                            issue: PadNetworkIssue.from(message: message, isDiscovery: false)
-                        ),
+                        reason: .transportLost(errorMessage: message, issue: issue),
                         expectedSessionID: sessionID
                     )
                 case let .failedIssue(issue):
+                    if !self.activeConnectionReachedReady,
+                       !self.activeConnectionUsedPeerToPeer,
+                       issue.kind != .localNetworkDenied,
+                       issue.kind != .transientReset {
+                        self.lanFallbackTask?.cancel()
+                        self.lanFallbackTask = nil
+                        self.beginConnection(to: host, directEndpoint: directEndpoint, forcePeerToPeer: true)
+                        return
+                    }
                     self.terminateConnection(
                         reason: .transportLost(errorMessage: issue.technicalDetail, issue: issue),
                         expectedSessionID: sessionID
@@ -905,10 +1136,16 @@ public final class PadLANClient {
         }
 
         cancelProbe()
+        lanFallbackTask?.cancel()
+        lanFallbackTask = nil
+        activeConnectionReachedReady = false
+        activeConnectionUsedPeerToPeer = false
+        linkInfo = nil
         // Never carry a permission prompt across sessions.
         pendingLiveResume?.prompt = false
         liveConfig = nil
         let previousConnection = connection
+        previousConnection?.setPathUpdateHandler(nil)
         let previousSessionID = activeSessionID
         connection = nil
         pendingHandshake = nil
@@ -1008,6 +1245,12 @@ public final class PadLANClient {
         if case .transportLost = reason {
             attemptAutoReconnectIfNeeded()
         }
+        if isBrowsingPausedForLink {
+            isBrowsingPausedForLink = false
+            if sceneActive {
+                startBrowsing()
+            }
+        }
     }
 
     private func receiveLoop(on transport: any PadClientTransport, sessionID: UUID) {
@@ -1075,7 +1318,13 @@ public final class PadLANClient {
             guard isConnected, motionSender == nil, key.count == 32, port > 0,
                   let host = (connection as? NWPadClientTransport)?.remoteHost,
                   let endpointPort = NWEndpoint.Port(rawValue: port) else { return }
-            motionSender = MotionSender(host: host, port: endpointPort, key: key, queue: networkQueue) { [weak self] control in
+            motionSender = MotionSender(
+                host: host,
+                port: endpointPort,
+                key: key,
+                queue: networkQueue,
+                includePeerToPeer: linkInfo?.medium.requiresPeerToPeer ?? false
+            ) { [weak self] control in
                 guard let self, self.activeSessionID == sessionID else { return }
                 self.flushPendingMove(sessionID: sessionID)
                 _ = self.sendRaw(control, sessionID: sessionID)
@@ -1130,6 +1379,7 @@ public final class PadLANClient {
                 lastAutoReconnectAttempt = nil
                 connectionIssue = nil
                 connectionState = .connected(hostName: displayHost)
+                updateBrowsingPolicyForConnection()
             case .pendingApproval:
                 pendingHandshake = nil
                 cancelWake()
@@ -1341,17 +1591,19 @@ public final class PadLANClient {
             }
             discoveryIssue = issue
             discoveryError = issue.technicalDetail
+            finishDiscoveryRefresh()
             scheduleBrowserRetryIfNeeded()
         } else {
             consecutiveTransientDiscoveryFailures = 0
             discoveryIssue = issue
             discoveryError = issue.technicalDetail
+            finishDiscoveryRefresh()
             scheduleBrowserRetryIfNeeded()
         }
     }
 
     private func scheduleBrowserRetryIfNeeded(delay: TimeInterval? = nil) {
-        guard isBrowsingDesired, browser == nil, browserRetryTask == nil else { return }
+        guard isBrowsingDesired, !isBrowsingPausedForLink, browser == nil, browserRetryTask == nil else { return }
         let interval = delay ?? browserRetryInterval
         browserRetryTask = Task { @MainActor [weak self] in
             do {

@@ -45,6 +45,7 @@ final class LiveViewReceiver: PadLiveViewReceiving, @unchecked Sendable {
         key: Data,
         sink: PadLiveViewVideoSink,
         sinkGeneration: UInt64,
+        includePeerToPeer: Bool = false,
         establishmentTimeout: TimeInterval = 10.0,
         onFirstFrameReady: @escaping @Sendable () -> Void,
         onRequestKeyframe: @escaping @Sendable () -> Void,
@@ -62,7 +63,10 @@ final class LiveViewReceiver: PadLiveViewReceiving, @unchecked Sendable {
         self.onRequestKeyframe = onRequestKeyframe
         self.onStats = onStats
         self.onDisconnect = onDisconnect
-        self.connection = NWConnection(to: .hostPort(host: host, port: port), using: LiveViewWire.parameters())
+        self.connection = NWConnection(
+            to: .hostPort(host: host, port: port),
+            using: LiveViewWire.parameters(includePeerToPeer: includePeerToPeer)
+        )
     }
 
     deinit {

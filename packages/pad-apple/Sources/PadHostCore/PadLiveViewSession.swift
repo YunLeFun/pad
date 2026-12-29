@@ -181,13 +181,14 @@ final class MacLiveViewSession: PadLiveViewHostSession, @unchecked Sendable {
         config: PadLiveViewConfig,
         initialResolved: ResolvedCaptureTarget?,
         initialSnapshot: PadLiveViewHostSnapshot,
+        includePeerToPeer: Bool = false,
         onEvent: @escaping @Sendable (PadLiveViewHostEvent) -> Void
     ) async throws -> MacLiveViewSession {
         let key = LiveViewWire.newKey()
         let wire = LiveViewWire(key: key)
         let listener: NWListener
         do {
-            listener = try NWListener(using: LiveViewWire.parameters())
+            listener = try NWListener(using: LiveViewWire.parameters(includePeerToPeer: includePeerToPeer))
         } catch {
             throw PadLiveViewProviderError.streamFailed("启动画面传输端口失败：\(error.localizedDescription)")
         }

@@ -12,9 +12,9 @@ public struct MotionWire: Sendable {
         SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
     }
 
-    public static func parameters() -> NWParameters {
+    public static func parameters(includePeerToPeer: Bool = false) -> NWParameters {
         let parameters = NWParameters.udp
-        parameters.includePeerToPeer = !UserDefaults.standard.bool(forKey: "yunpad.localNetworkOnly")
+        parameters.includePeerToPeer = includePeerToPeer
         parameters.serviceClass = .responsiveData
         return parameters
     }

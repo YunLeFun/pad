@@ -295,7 +295,6 @@ extension ContentView {
                                 .font(.footnote).foregroundStyle(.secondary)
                             reminderSettings
                             Toggle("敏感按键身份确认", isOn: $requireBiometricForSensitiveKeys)
-                            Toggle("仅用局域网", isOn: $localNetworkOnly)
                             Text("开启身份确认后，自定义快捷键也需验证。").font(.footnote)
                         }.navigationTitle("连接与安全")
                     } label: { Label("连接与安全", systemImage: "lock.shield") }

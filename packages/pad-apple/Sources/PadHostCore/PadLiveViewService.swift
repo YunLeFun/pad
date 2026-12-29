@@ -80,6 +80,23 @@ public protocol PadLiveViewProviding: Sendable {
         config: PadLiveViewConfig,
         onEvent: @escaping @Sendable (PadLiveViewHostEvent) -> Void
     ) async throws -> any PadLiveViewHostSession
+    func startLiveView(
+        streamID: String,
+        config: PadLiveViewConfig,
+        includePeerToPeer: Bool,
+        onEvent: @escaping @Sendable (PadLiveViewHostEvent) -> Void
+    ) async throws -> any PadLiveViewHostSession
+}
+
+public extension PadLiveViewProviding {
+    func startLiveView(
+        streamID: String,
+        config: PadLiveViewConfig,
+        includePeerToPeer: Bool,
+        onEvent: @escaping @Sendable (PadLiveViewHostEvent) -> Void
+    ) async throws -> any PadLiveViewHostSession {
+        try await startLiveView(streamID: streamID, config: config, onEvent: onEvent)
+    }
 }
 
 /// Guarantees strictly monotonically increasing microsecond PTS values for VideoToolbox.
@@ -305,6 +322,20 @@ public struct MacLiveViewProvider: PadLiveViewProviding {
         config: PadLiveViewConfig,
         onEvent: @escaping @Sendable (PadLiveViewHostEvent) -> Void
     ) async throws -> any PadLiveViewHostSession {
+        try await startLiveView(
+            streamID: streamID,
+            config: config,
+            includePeerToPeer: false,
+            onEvent: onEvent
+        )
+    }
+
+    public func startLiveView(
+        streamID: String,
+        config: PadLiveViewConfig,
+        includePeerToPeer: Bool,
+        onEvent: @escaping @Sendable (PadLiveViewHostEvent) -> Void
+    ) async throws -> any PadLiveViewHostSession {
         guard hasScreenCapturePermission else {
             throw PadLiveViewProviderError.permissionDenied
         }
@@ -345,6 +376,7 @@ public struct MacLiveViewProvider: PadLiveViewProviding {
             config: sanitizedConfig,
             initialResolved: initialResolved,
             initialSnapshot: initialSnapshot,
+            includePeerToPeer: includePeerToPeer,
             onEvent: onEvent
         )
     }

@@ -6,7 +6,6 @@ import SwiftUI
 struct YunPadPopover: View {
     let server: PadLANServer
     let permissions: PermissionMonitor
-    @Binding var localNetworkOnly: Bool
     let isFloatingPadVisible: Bool
     let onToggleFloatingPad: () -> Void
     let onFocusPairingPanel: () -> Void
@@ -59,10 +58,7 @@ struct YunPadPopover: View {
                 PermissionStrip(permissions: permissions)
             }
 
-            QuickActions(
-                server: server,
-                localNetworkOnly: $localNetworkOnly
-            )
+            QuickActions(server: server)
 
             QuickTriggerBar(server: server)
 

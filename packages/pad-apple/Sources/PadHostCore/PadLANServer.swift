@@ -40,15 +40,72 @@ public struct PadPendingDevice: Identifiable, Equatable, Sendable {
 
 /// Transport seam allowing `PadLANServer` session and trust logic to be unit-tested without sockets.
 public protocol PadHostSessionTransport: AnyObject, Sendable {
+    var linkInfo: PadLinkInfo? { get }
     func send(_ data: Data, completion: @escaping @Sendable (Error?) -> Void)
     func close()
 }
 
+public extension PadHostSessionTransport {
+    var linkInfo: PadLinkInfo? { nil }
+}
+
+private func hostLinkInfo(from path: NWPath?, peerToPeerEnabled: Bool) -> PadLinkInfo? {
+    guard let path, path.status == .satisfied else { return nil }
+    var remoteAddress: String?
+    var scopeInterface: String?
+    if case let .hostPort(host, _) = path.remoteEndpoint {
+        let rawHost: String
+        switch host {
+        case let .ipv4(address): rawHost = "\(address)"
+        case let .ipv6(address): rawHost = "\(address)"
+        case let .name(name, _): rawHost = name
+        @unknown default: rawHost = "\(host)"
+        }
+        if let pct = rawHost.firstIndex(of: "%") {
+            remoteAddress = String(rawHost[..<pct])
+            let scope = String(rawHost[rawHost.index(after: pct)...])
+            if !scope.isEmpty { scopeInterface = scope }
+        } else {
+            remoteAddress = rawHost
+        }
+    }
+    let matchedInterface = scopeInterface.flatMap { name in
+        path.availableInterfaces.first { $0.name == name }
+    } ?? path.availableInterfaces.first
+    let interfaceName = scopeInterface ?? matchedInterface?.name
+    let isWired: Bool
+    let isWiFi: Bool
+    let isLoopback: Bool
+    if let matchedInterface {
+        isWired = matchedInterface.type == .wiredEthernet
+        isWiFi = matchedInterface.type == .wifi
+        isLoopback = matchedInterface.type == .loopback
+    } else {
+        isWired = path.usesInterfaceType(.wiredEthernet)
+        isWiFi = path.usesInterfaceType(.wifi)
+        isLoopback = path.usesInterfaceType(.loopback)
+    }
+    return PadLinkInfo.classify(
+        interfaceName: interfaceName,
+        isWired: isWired,
+        isWiFi: isWiFi,
+        isLoopback: isLoopback,
+        remoteAddress: remoteAddress,
+        peerToPeerEnabled: peerToPeerEnabled
+    )
+}
+
 private final class NWPadHostSessionTransport: PadHostSessionTransport, @unchecked Sendable {
     let connection: NWConnection
+    private let listenerUsedPeerToPeer: Bool
 
-    init(connection: NWConnection) {
+    var linkInfo: PadLinkInfo? {
+        hostLinkInfo(from: connection.currentPath, peerToPeerEnabled: listenerUsedPeerToPeer)
+    }
+
+    init(connection: NWConnection, listenerUsedPeerToPeer: Bool) {
         self.connection = connection
+        self.listenerUsedPeerToPeer = listenerUsedPeerToPeer
     }
 
     func send(_ data: Data, completion: @escaping @Sendable (Error?) -> Void) {
@@ -78,6 +135,8 @@ public final class PadLANServer {
 
     public private(set) var isRunning = false
     public private(set) var listeningPort: UInt16?
+    public private(set) var linkInfo: PadLinkInfo?
+    public private(set) var isPeerToPeerAdvertising = false
     public private(set) var connectedDeviceName: String?
     public private(set) var connectedClientID: String?
     public private(set) var isControlChannelEncrypted = false
@@ -156,6 +215,8 @@ public final class PadLANServer {
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var listenerRetry: Task<Void, Never>?
     @ObservationIgnored private var retrySeconds = 1
+    @ObservationIgnored private var shouldRunListener = false
+    @ObservationIgnored private var listenerUsesPeerToPeer = true
 
     struct PendingApproval {
         let requestID: String
@@ -291,16 +352,23 @@ public final class PadLANServer {
     }
 
     public func start() {
+        shouldRunListener = true
         guard listener == nil else { return }
         DispatchQueue.global(qos: .utility).async {
             MacCGEventInjector.cleanupStaleTemporaryFiles()
         }
+        let includePeerToPeer = !(authorizedSessionID != nil && linkInfo?.medium.requiresPeerToPeer == false)
+        startListener(includePeerToPeer: includePeerToPeer)
+    }
+
+    private func startListener(includePeerToPeer: Bool) {
+        guard shouldRunListener, listener == nil else { return }
         listenerRetry?.cancel()
         listenerRetry = nil
         do {
             let parameters = NWParameters.tcp
             parameters.serviceClass = .responsiveData
-            parameters.includePeerToPeer = !defaults.bool(forKey: "yunpad.localNetworkOnly")
+            parameters.includePeerToPeer = includePeerToPeer
             let tcpOptions = NWProtocolTCP.Options()
             tcpOptions.noDelay = true
             parameters.defaultProtocolStack.transportProtocol = tcpOptions
@@ -312,6 +380,7 @@ public final class PadLANServer {
                 type: PadServiceConstants.bonjourTCPType,
                 txtRecord: txt
             )
+            listenerUsesPeerToPeer = includePeerToPeer
 
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 Task { @MainActor [weak self] in
@@ -333,13 +402,36 @@ public final class PadLANServer {
         }
     }
 
+    private func reconfigureListener(includePeerToPeer: Bool) {
+        guard shouldRunListener, listenerUsesPeerToPeer != includePeerToPeer else { return }
+        listenerRetry?.cancel()
+        listenerRetry = nil
+        listener?.cancel()
+        listener = nil
+        isRunning = false
+        listeningPort = nil
+        isPeerToPeerAdvertising = false
+        startListener(includePeerToPeer: includePeerToPeer)
+    }
+
+    private func updateListenerPeerToPeerPolicy() {
+        guard shouldRunListener else { return }
+        if authorizedSessionID == nil {
+            reconfigureListener(includePeerToPeer: true)
+        } else if let info = linkInfo {
+            reconfigureListener(includePeerToPeer: info.medium.requiresPeerToPeer)
+        }
+    }
+
     // Rebuild only the listener so established sessions survive Bonjour outages.
     private func retryListener(after error: Error) {
         listener?.cancel()
         listener = nil
         isRunning = false
         listeningPort = nil
+        isPeerToPeerAdvertising = false
         lastError = error.localizedDescription
+        guard shouldRunListener else { return }
         let delay = retrySeconds
         retrySeconds = min(delay * 2, 30)
         listenerRetry = Task { [weak self] in
@@ -350,6 +442,9 @@ public final class PadLANServer {
     }
 
     public func stop(completion: (@MainActor () -> Void)? = nil) {
+        shouldRunListener = false
+        isPeerToPeerAdvertising = false
+        linkInfo = nil
         stopReminder()
         listenerRetry?.cancel()
         listenerRetry = nil
@@ -625,10 +720,12 @@ public final class PadLANServer {
             connectedDeviceName = nil
             connectedClientID = nil
             isControlChannelEncrypted = false
+            linkInfo = nil
             cancelled = failPendingApproval(statusMessage: "iPhone 已断开，验证已取消", notifyClient: false)
             clearActiveCapture(for: sessionID)
             cancelHeldButtonLeases()
             releaseTransientInputState()
+            updateListenerPeerToPeerPolicy()
         }
         if pendingDevice?.id == sessionID {
             pendingDevice = nil
@@ -728,9 +825,19 @@ public final class PadLANServer {
 
     private func acceptConnection(_ connection: NWConnection) {
         let sessionID = UUID()
-        let transport = NWPadHostSessionTransport(connection: connection)
+        let usedP2P = listenerUsesPeerToPeer
+        let transport = NWPadHostSessionTransport(connection: connection, listenerUsedPeerToPeer: usedP2P)
         guard registerSession(id: sessionID, transport: transport) else {
             return
+        }
+
+        connection.pathUpdateHandler = { [weak self] path in
+            let info = hostLinkInfo(from: path, peerToPeerEnabled: usedP2P)
+            Task { @MainActor [weak self] in
+                guard let self, self.authorizedSessionID == sessionID else { return }
+                self.linkInfo = info
+                self.updateListenerPeerToPeerPolicy()
+            }
         }
 
         connection.stateUpdateHandler = { [weak self, weak connection] state in
@@ -738,6 +845,10 @@ public final class PadLANServer {
                 guard let self, let connection else { return }
                 switch state {
                 case .ready:
+                    if self.authorizedSessionID == sessionID {
+                        self.linkInfo = self.sessions[sessionID]?.transport.linkInfo
+                        self.updateListenerPeerToPeerPolicy()
+                    }
                     self.receiveLoop(on: connection, sessionID: sessionID)
                 case let .failed(error):
                     self.sessionDidClose(sessionID, errorMessage: error.localizedDescription)
@@ -978,6 +1089,8 @@ public final class PadLANServer {
         connectedDeviceName = clientName
         connectedClientID = clientID
         isControlChannelEncrypted = session.controlChannel != nil
+        linkInfo = session.transport.linkInfo
+        updateListenerPeerToPeerPolicy()
 
         send(
             .helloAck(
@@ -992,7 +1105,8 @@ public final class PadLANServer {
         pushHostState()
         guard session.supportsMotion else { return }
         let id = session.id
-        motionListener = try? MotionListener(queue: networkQueue) { [weak self] port, key in
+        let includeP2P = linkInfo?.medium.requiresPeerToPeer ?? false
+        motionListener = try? MotionListener(queue: networkQueue, includePeerToPeer: includeP2P) { [weak self] port, key in
             guard let self, self.authorizedSessionID == id, let active = self.sessions[id] else { return }
             self.send(.motionOffer(port: port, key: key), to: active)
         } apply: { [weak self] sample in
@@ -1328,12 +1442,19 @@ public final class PadLANServer {
             isRunning = true
             retrySeconds = 1
             listeningPort = listener?.port?.rawValue
+            isPeerToPeerAdvertising = listenerUsesPeerToPeer
             lastError = nil
+        case let .waiting(error):
+            isRunning = false
+            listeningPort = nil
+            isPeerToPeerAdvertising = false
+            lastError = error.localizedDescription
         case let .failed(error):
             retryListener(after: error)
         case .cancelled:
             isRunning = false
             listeningPort = nil
+            isPeerToPeerAdvertising = false
         default:
             break
         }
@@ -1442,10 +1563,12 @@ public final class PadLANServer {
             connectedDeviceName = nil
             connectedClientID = nil
             isControlChannelEncrypted = false
+            linkInfo = nil
             cancelled = failPendingApproval(statusMessage: "iPhone 已断开，验证已取消", notifyClient: false)
             clearActiveCapture(for: sessionID)
             cancelHeldButtonLeases()
             releaseTransientInputState()
+            updateListenerPeerToPeerPolicy()
         }
         if pendingDevice?.id == sessionID {
             pendingDevice = nil

@@ -129,9 +129,14 @@ private final class FakePasteboardAccess: PadPasteboardAccess {
 }
 
 private final class FakeHostTransport: PadHostSessionTransport, @unchecked Sendable {
+    var linkInfo: PadLinkInfo?
     private let lock = NSLock()
     private var _sentCommands: [PadCommand] = []
     private var _closed = false
+
+    init(linkInfo: PadLinkInfo? = nil) {
+        self.linkInfo = linkInfo
+    }
 
     var sentCommands: [PadCommand] {
         lock.withLock { _sentCommands }
@@ -1216,6 +1221,77 @@ private func recoversFromBonjourFailureUntilStopped() async throws {
     #expect(server.listeningPort == nil)
 }
 
+@Test("Listener waiting state surfaces error and recovers on ready without tearing down")
+@MainActor
+private func listenerWaitingStateSurfacesAndRecovers() async throws {
+    let (defaults, suite) = makeIsolatedDefaults()
+    let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults, hostNameProvider: { "TestMac" },
+                              observeWorkspace: false, commandScheduler: { $0() })
+    defer {
+        server.stop()
+        cleanupTestDefaults(defaults, suite: suite)
+    }
+    server.start()
+    for _ in 0..<300 {
+        if server.listeningPort != nil { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let initialPort = try #require(server.listeningPort)
+    #expect(server.isRunning)
+
+    server.handleListenerState(.waiting(.dns(Int32(kDNSServiceErr_PolicyDenied))))
+    #expect(!server.isRunning)
+    #expect(server.listeningPort == nil)
+    #expect(server.lastError != nil)
+
+    server.handleListenerState(.ready)
+    #expect(server.isRunning)
+    #expect(server.listeningPort == initialPort)
+    #expect(server.lastError == nil)
+}
+
+@Test("Listener releases peer-to-peer advertising on non-AWDL authorized links and restores on disconnect")
+@MainActor
+private func listenerReleasesPeerToPeerOnNonAWDLLink() async throws {
+    let (defaults, suite) = makeIsolatedDefaults()
+    let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults, hostNameProvider: { "TestMac" },
+                              observeWorkspace: false, commandScheduler: { $0() })
+    defer {
+        server.stop()
+        cleanupTestDefaults(defaults, suite: suite)
+    }
+    func waitForListenerReady() async throws {
+        for _ in 0..<300 {
+            if server.isRunning, server.listeningPort != nil { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(server.isRunning)
+    }
+
+    server.start()
+    try await waitForListenerReady()
+    #expect(server.isPeerToPeerAdvertising)
+
+    let sessionID = UUID()
+    let usbTransport = FakeHostTransport(
+        linkInfo: PadLinkInfo(medium: .usbOrWired, interfaceName: "en9", remoteAddress: "fe80::5", peerToPeerActive: true)
+    )
+    server.registerSession(id: sessionID, transport: usbTransport)
+    server.handleIncomingCommand(
+        .hello(clientID: "iphone-usb", clientName: "My iPhone", protocolVersion: PadServiceConstants.protocolVersion),
+        from: sessionID
+    )
+    server.approvePendingDevice(id: sessionID)
+    try await waitForListenerReady()
+    #expect(!server.isPeerToPeerAdvertising)
+    #expect(server.linkInfo?.medium == .usbOrWired)
+
+    server.sessionDidClose(sessionID)
+    try await waitForListenerReady()
+    #expect(server.isPeerToPeerAdvertising)
+    #expect(server.linkInfo == nil)
+}
+
 @Test @MainActor
 private func loopbackMotion() async throws {
     let (defaults, suite) = makeIsolatedDefaults()
@@ -1807,6 +1883,8 @@ struct PadHostLiveViewTests {
         private var _permitted: Bool
         var hasScreenCapturePermission: Bool { lock.withLock { _permitted } }
         var targets: [PadLiveViewTargetItem]
+        private var _requestedPeerToPeer: Bool?
+        var requestedPeerToPeer: Bool? { lock.withLock { _requestedPeerToPeer } }
         var lastSession: MockLiveViewSession?
         var createdSessions: [MockLiveViewSession] = []
         var onStart: (@Sendable (String, PadLiveViewConfig) async throws -> MockLiveViewSession)?
@@ -1828,6 +1906,16 @@ struct PadHostLiveViewTests {
         func listTargets() async throws -> [PadLiveViewTargetItem] {
             guard hasScreenCapturePermission else { throw PadLiveViewProviderError.permissionDenied }
             return targets
+        }
+
+        func startLiveView(
+            streamID: String,
+            config: PadLiveViewConfig,
+            includePeerToPeer: Bool,
+            onEvent: @escaping @Sendable (PadLiveViewHostEvent) -> Void
+        ) async throws -> any PadLiveViewHostSession {
+            lock.withLock { _requestedPeerToPeer = includePeerToPeer }
+            return try await startLiveView(streamID: streamID, config: config, onEvent: onEvent)
         }
 
         func startLiveView(
@@ -2058,7 +2146,7 @@ struct PadHostLiveViewTests {
 
         // Pair trusted session.
         let trustedID = UUID()
-        let trustedTransport = FakeHostTransport()
+        let trustedTransport = FakeHostTransport(linkInfo: PadLinkInfo(medium: .peerToPeer))
         let trustedClientID = "LIVEVIEW-CLIENT-123456"
         server.registerSession(id: trustedID, transport: trustedTransport)
         server.handleIncomingCommand(
@@ -2099,6 +2187,7 @@ struct PadHostLiveViewTests {
         }
         #expect(server.isLiveViewActive)
         #expect(server.liveViewTargetTitle == "Codex")
+        #expect(provider.requestedPeerToPeer == true)
 
         let offer = trustedTransport.sentCommands.compactMap { cmd -> (String, UInt16)? in
             if case let .liveViewOffer(req, sid, port, _, _) = cmd, req == "s-1" {

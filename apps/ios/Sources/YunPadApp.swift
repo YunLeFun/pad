@@ -18,13 +18,6 @@ private final class ReminderAppDelegate: NSObject, UIApplicationDelegate {
 @main
 struct YunPadApp: App {
     @UIApplicationDelegateAdaptor(ReminderAppDelegate.self) private var reminderDelegate
-    #if DEBUG
-    init() {
-        if ProcessInfo.processInfo.arguments.contains("--motion-lan-only") {
-            UserDefaults.standard.set(true, forKey: "yunpad.localNetworkOnly")
-        }
-    }
-    #endif
 
     var body: some Scene {
         WindowGroup {
@@ -222,7 +215,6 @@ struct ContentView: View {
     @State var authenticationError: String?
     @State private var authenticatingKey = false
     @AppStorage("yunpad.requireBiometricForSensitiveKeys") var requireBiometricForSensitiveKeys = false
-    @AppStorage("yunpad.localNetworkOnly") var localNetworkOnly = false
     @AppStorage("yunpad.naturalScroll") var naturalScroll = true
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.verticalSizeClass) var verticalSizeClass
@@ -744,10 +736,6 @@ struct ContentView: View {
             .onChange(of: phoneDictation) { _, _ in
                 client.stopPhoneMicrophone()
                 syncHardwareVolumeMonitoring()
-            }
-            .onChange(of: localNetworkOnly) { _, _ in
-                touchpadHandle.reset()
-                client.reloadNetworkPreference()
             }
             .onChange(of: keepAwakeWhileConnected) { _, _ in
                 updateIdleTimer()
@@ -1336,7 +1324,10 @@ struct ContentView: View {
                 }
             }
             Button("所有设备", systemImage: "desktopcomputer") { showHosts = true }
-            Button("重新搜索电脑", systemImage: "arrow.clockwise") { client.retryDiscovery() }
+            Button("重新搜索电脑", systemImage: "arrow.clockwise") {
+                HapticEngine.shared.play(.caretTick)
+                client.retryDiscovery()
+            }
             if client.activeSessionID != nil || client.wakeAttempt != nil {
                 Button("断开连接", systemImage: "xmark.circle", role: .destructive, action: disconnectHost)
             }

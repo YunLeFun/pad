@@ -1,13 +1,9 @@
 import PadHostCore
 import SwiftUI
 
-/// Three equal-width quick-action tiles for iPhone microphone setup, LAN-only mode, and phone approval.
+/// Equal-width quick-action tiles for iPhone microphone setup and phone approval.
 struct QuickActions: View {
     let server: PadLANServer
-    @Binding var localNetworkOnly: Bool
-
-    @State private var confirmNetworkRestart = false
-    @State private var pendingLocalNetworkValue: Bool?
 
     private var isConnected: Bool {
         server.connectedDeviceName != nil
@@ -21,7 +17,6 @@ struct QuickActions: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 microphoneTile
-                lanOnlyTile
                 phoneApprovalTile
             }
 
@@ -53,36 +48,6 @@ struct QuickActions: View {
                     .font(.caption2)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if confirmNetworkRestart, let nextValue = pendingLocalNetworkValue {
-                HStack(spacing: 8) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-                    Text("切换将断开当前连接并重启服务")
-                        .font(.caption2)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                    Spacer(minLength: 4)
-                    Button("取消") {
-                        confirmNetworkRestart = false
-                        pendingLocalNetworkValue = nil
-                    }
-                    .controlSize(.mini)
-                    Button("切换") {
-                        localNetworkOnly = nextValue
-                        confirmNetworkRestart = false
-                        pendingLocalNetworkValue = nil
-                        restartServer()
-                    }
-                    .controlSize(.mini)
-                    .buttonStyle(.borderedProminent)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
             if let status = server.lastApprovalStatus {
@@ -136,42 +101,6 @@ struct QuickActions: View {
         .accessibilityLabel(server.configuringMicrophone ? "结束配置 iPhone 麦克风" : "配置 iPhone 麦克风")
     }
 
-    private var lanOnlyTile: some View {
-        let binding = Binding<Bool>(
-            get: { localNetworkOnly },
-            set: { newValue in
-                guard newValue != localNetworkOnly else { return }
-                if isConnected {
-                    pendingLocalNetworkValue = newValue
-                    confirmNetworkRestart = true
-                } else {
-                    localNetworkOnly = newValue
-                    restartServer()
-                }
-            }
-        )
-
-        return Toggle(isOn: binding) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 4) {
-                    Image(systemName: "wifi")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(localNetworkOnly ? YunPadTheme.brandCobalt : .primary)
-                    Spacer(minLength: 0)
-                }
-                Spacer(minLength: 0)
-                Text("仅局域网")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-            }
-        }
-        .toggleStyle(TileSwitchToggleStyle())
-        .accessibilityLabel("仅用局域网")
-        .frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64, alignment: .leading)
-        .quickTileSurface(isActive: localNetworkOnly, tint: YunPadTheme.brandCobalt, interactive: false)
-    }
-
     private var phoneApprovalTile: some View {
         Button {
             _ = server.requestClientApproval(
@@ -209,11 +138,5 @@ struct QuickActions: View {
         .quickTileSurface(isActive: isApprovalPending, tint: YunPadTheme.brandCobalt, interactive: isConnected)
         .help(isConnected ? "推送面容或触控安全验证到已连接的 iPhone" : "连接 iPhone 后可推送安全验证")
         .accessibilityLabel("推送验证到 iPhone")
-    }
-
-    private func restartServer() {
-        server.stop {
-            server.start()
-        }
     }
 }

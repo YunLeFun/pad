@@ -161,6 +161,7 @@ extension PadLANClient {
             key,
             liveViewSink,
             sinkGeneration,
+            linkInfo?.medium.requiresPeerToPeer ?? false,
             { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self,

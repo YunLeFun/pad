@@ -140,6 +140,34 @@ struct DiagnosticsSection: View {
                     monospaced: true
                 )
                 detailRow(
+                    label: "当前通路",
+                    value: server.connectedDeviceName != nil
+                        ? (server.linkInfo?.medium.displayName ?? "本地网络")
+                        : "未连接",
+                    monospaced: false
+                )
+                if let interfaceName = server.linkInfo?.interfaceName, !interfaceName.isEmpty {
+                    detailRow(
+                        label: "网络接口",
+                        value: interfaceName,
+                        monospaced: true
+                    )
+                }
+                if let remoteAddress = server.linkInfo?.remoteAddress, !remoteAddress.isEmpty {
+                    detailRow(
+                        label: "设备地址",
+                        value: remoteAddress,
+                        monospaced: true
+                    )
+                }
+                detailRow(
+                    label: "点对点发现",
+                    value: server.isPeerToPeerAdvertising
+                        ? "已开启（等待连接）"
+                        : (server.connectedDeviceName != nil ? "已自动暂停（低抖动）" : "未启动"),
+                    monospaced: false
+                )
+                detailRow(
                     label: "最近指令",
                     value: server.lastCommandSummary,
                     monospaced: false

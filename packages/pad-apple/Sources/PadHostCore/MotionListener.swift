@@ -13,13 +13,15 @@ final class MotionListener {
     private var peer: NWConnection?
     private let apply: @MainActor (PadMotionSnapshot) -> Bool
 
-    init(queue: DispatchQueue, offer: @escaping @MainActor (UInt16, Data) -> Void,
+    init(queue: DispatchQueue,
+         includePeerToPeer: Bool = false,
+         offer: @escaping @MainActor (UInt16, Data) -> Void,
          apply: @escaping @MainActor (PadMotionSnapshot) -> Bool) throws {
         let key = MotionWire.newKey()
         wire = MotionWire(key: key)
         self.apply = apply
         self.queue = queue
-        listener = try NWListener(using: MotionWire.parameters())
+        listener = try NWListener(using: MotionWire.parameters(includePeerToPeer: includePeerToPeer))
         listener.stateUpdateHandler = { [weak self] state in
             guard case .ready = state else { return }
             Task { @MainActor in

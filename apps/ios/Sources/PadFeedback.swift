@@ -25,6 +25,26 @@ struct LinkDiagnostics: View {
         Section {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 VStack(spacing: 12) {
+                    LabeledContent("连接策略", value: "自动最优")
+                    LabeledContent(
+                        "当前通路",
+                        value: client.isConnected ? (client.linkInfo?.medium.displayName ?? "本地网络") : "未连接"
+                    )
+                    if client.isConnected {
+                        if let interfaceName = client.linkInfo?.interfaceName, !interfaceName.isEmpty {
+                            LabeledContent("本地接口", value: interfaceName)
+                        }
+                        if let remoteAddress = client.linkInfo?.remoteAddress, !remoteAddress.isEmpty {
+                            LabeledContent("电脑地址", value: remoteAddress)
+                        }
+                        LabeledContent(
+                            "点对点扫描",
+                            value: client.isBrowsingPausedForLink
+                                ? "已自动暂停"
+                                : (client.linkInfo?.medium.requiresPeerToPeer == true ? "点对点传输中" : "运行中")
+                        )
+                        Divider()
+                    }
                     LabeledContent("指针与滚动", value: !client.isConnected ? "未连接" : client.usingMotionUDP ? "UDP" : "TCP")
                     if client.isConnected {
                         LabeledContent("点击与按键", value: "TCP")
@@ -46,7 +66,7 @@ struct LinkDiagnostics: View {
         } header: {
             Text("连接质量")
         } footer: {
-            Text("仅统计本次连接最近 120 个 UDP 回包，不含重传。抖动取相邻往返时间之差的绝对值中位数。数据不含屏幕显示延迟。")
+            Text("连接 Mac 时优先使用 USB 或局域网 Wi-Fi，无法连接时会尝试点对点直连（AWDL）。通过 USB 或局域网连接后，云板会自动暂停后台扫描以减少抖动。往返时间统计最近 120 个 UDP 回包，不含重传与屏幕显示延迟。")
         }
     }
 }
@@ -58,6 +78,7 @@ struct ConnectionStatusPopover: View {
     let onDismiss: () -> Void
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var activeIssue: PadNetworkIssue? {
         guard !client.isConnected else { return client.discoveryIssue }
@@ -185,16 +206,7 @@ struct ConnectionStatusPopover: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
 
-                    Button {
-                        onRetry()
-                        onDismiss()
-                    } label: {
-                        Text("重试搜索")
-                            .frame(maxWidth: .infinity, minHeight: 36)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("yunpad.status.retry")
+                    retryButton(title: "重试搜索", prominent: false)
                 }
             } else if let match = rememberedMatch {
                 VStack(spacing: 8) {
@@ -208,28 +220,10 @@ struct ConnectionStatusPopover: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
 
-                    Button {
-                        onRetry()
-                        onDismiss()
-                    } label: {
-                        Text("重新搜索 Mac")
-                            .frame(maxWidth: .infinity, minHeight: 36)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("yunpad.status.retry")
+                    retryButton(title: "重新搜索电脑", prominent: false)
                 }
             } else if !client.isConnected || client.discoveryIssue != nil {
-                Button {
-                    onRetry()
-                    onDismiss()
-                } label: {
-                    Text("重试搜索")
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .accessibilityIdentifier("yunpad.status.retry")
+                retryButton(title: "重试搜索", prominent: true)
             }
 
             if let details = technicalDetails {
@@ -248,6 +242,37 @@ struct ConnectionStatusPopover: View {
         .padding(16)
         .frame(width: 296, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: client.isRefreshingDiscovery)
+    }
+
+    @ViewBuilder
+    private func retryButton(title: String, prominent: Bool) -> some View {
+        let button = Button {
+            HapticEngine.shared.play(.caretTick)
+            onRetry()
+        } label: {
+            Group {
+                if client.isRefreshingDiscovery {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("正在搜索…")
+                    }
+                } else {
+                    Text(title)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 36)
+        }
+        .controlSize(.small)
+        .disabled(client.isRefreshingDiscovery)
+        .accessibilityIdentifier("yunpad.status.retry")
+
+        if prominent {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button.buttonStyle(.bordered)
+        }
     }
 }
 
@@ -487,14 +512,20 @@ struct TouchpadConnectionStage: View {
                     .padButtonStyle(prominent: true)
                     .buttonBorderShape(.capsule)
 
-                    Button("重试搜索") { onRetry() }
+                    Button("重试搜索") {
+                        HapticEngine.shared.play(.caretTick)
+                        onRetry()
+                    }
                         .controlSize(.small)
                         .padButtonStyle()
                         .buttonBorderShape(.capsule)
                         .accessibilityIdentifier("yunpad.stage.retry")
                 }
             } else {
-                Button("重试搜索") { onRetry() }
+                Button("重试搜索") {
+                    HapticEngine.shared.play(.caretTick)
+                    onRetry()
+                }
                     .controlSize(.small)
                     .padButtonStyle()
                     .buttonBorderShape(.capsule)
@@ -578,10 +609,13 @@ struct HostPicker: View {
     let select: (HostSelection) -> Void
     let disconnect: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var removing: PadSavedHost?
     @State private var directHost = ""
     @State private var directPort = ""
     @State private var directName = ""
+    @State private var hasCompletedManualScan = false
 
     private var nearby: [PadDiscoveredHost] {
         let names = Set(client.savedHosts.map(\.name))
@@ -617,7 +651,7 @@ struct HostPicker: View {
                         Text("每台电脑分别保存按键布局。长按首页电脑图标可快速切换，左滑可移除记录。")
                     }
                 }
-                Section("附近的电脑（Mac / Windows）") {
+                Section {
                     ForEach(nearby) { host in
                         Button { select(.connect(host)) } label: {
                             HStack {
@@ -630,9 +664,41 @@ struct HostPicker: View {
                         }
                     }
                     if nearby.isEmpty {
-                        Text(client.discoveryIssue?.title ?? "暂未发现其他电脑").foregroundStyle(.secondary)
+                        nearbyEmptyState
                     }
-                    Button("重新搜索", systemImage: "arrow.clockwise") { client.retryDiscovery() }
+                    Button {
+                        HapticEngine.shared.play(.caretTick)
+                        client.retryDiscovery()
+                    } label: {
+                        if client.isRefreshingDiscovery {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("正在搜索…")
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            HStack {
+                                Label("重新搜索", systemImage: "arrow.clockwise")
+                                Spacer()
+                                if hasCompletedManualScan && nearby.isEmpty && client.discoveryIssue == nil {
+                                    Text("未发现新设备")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                    }
+                    .disabled(client.isRefreshingDiscovery)
+                    .accessibilityIdentifier("yunpad.hostPicker.retry")
+                } header: {
+                    HStack(spacing: 6) {
+                        Text("附近的电脑（Mac / Windows）")
+                        if client.isRefreshingDiscovery {
+                            ProgressView()
+                                .controlSize(.mini)
+                        }
+                    }
                 }
                 Section {
                     TextField("IP 地址或主机名（如 192.168.1.20）", text: $directHost)
@@ -664,6 +730,24 @@ struct HostPicker: View {
                     }
                 }
             }
+            .refreshable {
+                HapticEngine.shared.play(.caretTick)
+                await client.refreshDiscovery()
+            }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: client.isRefreshingDiscovery)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: nearby.map(\.id))
+            .onChange(of: client.isRefreshingDiscovery) { oldValue, newValue in
+                if oldValue && !newValue {
+                    hasCompletedManualScan = true
+                    if !nearby.isEmpty || client.savedHosts.contains(where: { saved in
+                        client.discoveredHosts.contains(where: { $0.name == saved.name })
+                    }) {
+                        HapticEngine.shared.play(.click)
+                    }
+                }
+            }
+            .onAppear { client.setHostPickerOpen(true) }
+            .onDisappear { client.setHostPickerOpen(false) }
             .navigationTitle("连接电脑")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -683,6 +767,57 @@ struct HostPicker: View {
         }
     }
 
+    @ViewBuilder
+    private var nearbyEmptyState: some View {
+        if client.isRefreshingDiscovery {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在搜索附近的电脑…")
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+        } else if let issue = client.discoveryIssue {
+            VStack(alignment: .leading, spacing: 6) {
+                Label {
+                    Text(issue.title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: issue.kind == .localNetworkDenied ? "lock.shield.fill" : "wifi.exclamationmark")
+                        .foregroundStyle(issue.kind == .localNetworkDenied ? .red : .orange)
+                }
+                Text(issue.guidance)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if issue.suggestsOpenSettings {
+                    Button("前往系统设置") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            openURL(url)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .padding(.top, 2)
+                }
+            }
+            .padding(.vertical, 4)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(client.savedHosts.isEmpty ? "暂未发现附近的电脑" : "暂未发现其他电脑")
+                    .foregroundStyle(.secondary)
+                if client.discoveredHosts.isEmpty {
+                    Text("请确认电脑端云板已打开，并允许手机访问「本地网络」。连接 Mac 时也可使用 USB，或开启两端的 Wi-Fi 和蓝牙进行点对点直连。")
+                        .font(.footnote)
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
     private func savedRow(_ host: PadSavedHost) -> some View {
         let current = client.isConnected && client.layoutHostID == host.id
         let live = client.discoveredHosts.first { $0.name == host.name }
@@ -695,8 +830,10 @@ struct HostPicker: View {
             "\(platformLabel) · 正在唤醒…"
         } else if let directHost = host.directHost, let directPort = host.directPort, host.isDirect {
             "\(platformLabel) · 直连 · \(directHost):\(directPort)"
+        } else if live != nil {
+            "\(platformLabel) · 已发现"
         } else {
-            "\(platformLabel) · \(live == nil ? "离线" : "已发现")"
+            "\(platformLabel) · \(client.isRefreshingDiscovery ? "正在搜索…" : "离线")"
         }
         return HStack(spacing: 12) {
             Image(systemName: hostSymbol(host.name, isWindows: isWindows))

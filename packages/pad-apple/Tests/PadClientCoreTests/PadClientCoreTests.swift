@@ -6,12 +6,32 @@ import Testing
 
 private final class FakeClientTransport: PadClientTransport, @unchecked Sendable {
     var remoteHost: NWEndpoint.Host? = .ipv4(.loopback)
+    var linkInfo: PadLinkInfo?
+    private let autoReady: Bool
     private let lock = NSLock()
     private var receiveHandler: (@Sendable (Data?, Bool, String?) -> Void)?
+    private var pathUpdateHandler: (@Sendable (PadLinkInfo?) -> Void)?
     private var pendingEvents: [(Data?, Bool, String?)] = []
     private var _sentCommands: [PadCommand] = []
     private var heldMoves: [@Sendable (String?) -> Void] = []
     private var holdMoves = false
+
+    init(autoReady: Bool = true, linkInfo: PadLinkInfo? = nil) {
+        self.autoReady = autoReady
+        self.linkInfo = linkInfo
+    }
+
+    func setPathUpdateHandler(_ handler: (@Sendable (PadLinkInfo?) -> Void)?) {
+        lock.withLock { pathUpdateHandler = handler }
+    }
+
+    func emitPath(_ info: PadLinkInfo?) {
+        let handler = lock.withLock {
+            linkInfo = info
+            return pathUpdateHandler
+        }
+        handler?(info)
+    }
 
     func pauseMoves() { lock.withLock { holdMoves = true } }
 
@@ -40,7 +60,9 @@ private final class FakeClientTransport: PadClientTransport, @unchecked Sendable
         onStateChange: @escaping @Sendable (PadClientTransportState) -> Void
     ) {
         lock.withLock { _onStateChange = onStateChange }
-        onStateChange(.ready)
+        if autoReady {
+            onStateChange(.ready)
+        }
     }
 
     func send(data: Data, completion: @escaping @Sendable (String?) -> Void) {
@@ -1653,18 +1675,22 @@ struct PadNetworkIssueTests {
         let receivers = Box<[FakeLiveViewReceiver]>([])
         let resetEvents = Box<Int>(0)
 
+        let capturedP2P = Box<[Bool]>([])
         let client = PadLANClient(
             clientName: "Test iPhone",
             defaults: defaults,
             transportFactory: { _ in
-                let t = FakeClientTransport()
+                let t = FakeClientTransport(
+                    linkInfo: PadLinkInfo(medium: .wifiLAN, interfaceName: "en0", remoteAddress: "192.168.1.5", peerToPeerActive: false)
+                )
                 transports.update { $0.append(t) }
                 return t
             },
             browserFactory: { FakeDiscoveryBrowser() },
             autoReconnectInterval: 60.0,
             browserRetryInterval: 60.0,
-            liveViewReceiverFactory: { _, _, _, _, _, _, onFirstFrameReady, _, _, onDisconnect in
+            liveViewReceiverFactory: { _, _, _, _, _, _, includePeerToPeer, onFirstFrameReady, _, _, onDisconnect in
+                capturedP2P.update { $0.append(includePeerToPeer) }
                 let r = FakeLiveViewReceiver(onFirstFrameReady: onFirstFrameReady, onDisconnect: onDisconnect)
                 receivers.update { $0.append(r) }
                 return r
@@ -2287,4 +2313,225 @@ func standaloneWakeDoesNotReconnect() async throws {
     #expect(browser.neighbor(.down) == b2)
     #expect(requests(nil).count == 1)
     client.disconnect()
+}
+
+@Test("Manual discovery retry tracks refresh state and refreshDiscovery awaits completion")
+@MainActor
+func retryDiscoveryRefreshLifecycle() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { cleanupTestDefaults(defaults, suite: suite) }
+    let browsers = Box<[FakeDiscoveryBrowser]>([])
+    let client = PadLANClient(
+        clientName: "Test",
+        defaults: defaults,
+        transportFactory: { _ in FakeClientTransport() },
+        browserFactory: {
+            let b = FakeDiscoveryBrowser()
+            browsers.update { $0.append(b) }
+            return b
+        },
+        discoveryRefreshDuration: .milliseconds(60)
+    )
+    #expect(!client.isRefreshingDiscovery)
+    #expect(client.discoveryRefreshRevision == 0)
+
+    client.retryDiscovery()
+    #expect(client.isRefreshingDiscovery)
+    #expect(client.discoveryRefreshRevision == 1)
+    try await requireEventually { !client.isRefreshingDiscovery }
+    #expect(browsers.get().count == 1)
+
+    await client.refreshDiscovery()
+    #expect(!client.isRefreshingDiscovery)
+    #expect(client.discoveryRefreshRevision == 2)
+    #expect(browsers.get().count == 2)
+}
+
+@Test("Discovery waiting issue surfaces local network denial without recreating the browser")
+@MainActor
+func discoveryWaitingIssueSurfacesWithoutCancellingBrowser() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { cleanupTestDefaults(defaults, suite: suite) }
+    let browsers = Box<[FakeDiscoveryBrowser]>([])
+    let client = PadLANClient(
+        clientName: "Test",
+        defaults: defaults,
+        transportFactory: { _ in FakeClientTransport() },
+        browserFactory: {
+            let b = FakeDiscoveryBrowser(autoReady: false)
+            browsers.update { $0.append(b) }
+            return b
+        },
+        browserRetryInterval: 60.0,
+        discoveryRefreshDuration: .seconds(5)
+    )
+
+    client.retryDiscovery()
+    #expect(client.isRefreshingDiscovery)
+    try await requireEventually { browsers.get().count == 1 }
+    let browser = browsers.get()[0]
+    browser.emitHosts([makeHost("MacA")])
+    try await requireEventually { client.discoveredHosts.count == 1 }
+
+    let deniedIssue = PadNetworkIssue.from(nwError: .dns(-65570), isDiscovery: true)
+    browser.emitState(.waitingIssue(deniedIssue))
+    try await requireEventually {
+        client.discoveryIssue?.kind == .localNetworkDenied
+            && client.discoveryError == deniedIssue.technicalDetail
+            && client.discoveredHosts.isEmpty
+            && !client.isRefreshingDiscovery
+    }
+    #expect(!browser.isCancelled)
+    #expect(browsers.get().count == 1)
+
+    browser.emitState(.ready)
+    try await requireEventually { client.discoveryIssue == nil && client.discoveryError == nil }
+    #expect(browsers.get().count == 1)
+}
+
+@Test("LAN-first connection falls back to AWDL on pre-ready failure or timeout; AWDL-only connects directly")
+@MainActor
+func autoRoutingFallsBackToPeerToPeer() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { cleanupTestDefaults(defaults, suite: suite) }
+
+    let attempts = Box<[(String, Bool)]>([])
+    let transports = Box<[FakeClientTransport]>([])
+    let client = PadLANClient(
+        clientName: "Test",
+        defaults: defaults,
+        transportFactory: { host in
+            attempts.update { $0.append((host.name, host.prefersPeerToPeer)) }
+            let t = FakeClientTransport(autoReady: false)
+            transports.update { $0.append(t) }
+            return t
+        },
+        browserFactory: { FakeDiscoveryBrowser() },
+        autoReconnectInterval: 60.0,
+        browserRetryInterval: 60.0,
+        lanFallbackTimeout: .milliseconds(80)
+    )
+
+    // 1. Pre-ready failure on LAN immediately falls back to AWDL.
+    let lanHost = makeHost("OfficeMac")
+    client.connect(to: lanHost)
+    try await requireEventually { transports.get().count == 1 }
+    #expect(attempts.get().last?.1 == false)
+
+    transports.get()[0].emitState(.failed("network unreachable"))
+    try await requireEventually { transports.get().count == 2 }
+    #expect(attempts.get().last?.1 == true)
+
+    // 2. Stalled LAN attempt automatically falls back to AWDL after timeout.
+    client.connect(to: lanHost)
+    try await requireEventually { transports.get().count == 3 }
+    #expect(attempts.get().last?.1 == false)
+    try await requireEventually({ transports.get().count == 4 }, timeoutMs: 1000)
+    #expect(attempts.get().last?.1 == true)
+
+    // 3. AWDL-only host skips LAN attempt and connects with peer-to-peer directly.
+    let awdlHost = PadDiscoveredHost(
+        name: "FieldMac",
+        endpoint: .service(name: "FieldMac", type: PadServiceConstants.bonjourTCPType, domain: "local.", interface: nil),
+        prefersPeerToPeer: true
+    )
+    client.connect(to: awdlHost)
+    try await requireEventually { transports.get().count == 5 }
+    #expect(attempts.get().last?.0 == "FieldMac")
+    #expect(attempts.get().last?.1 == true)
+    client.disconnect()
+}
+
+@Test("Direct fallback preserves the address, port, and Windows identity for saved connections")
+@MainActor
+func directFallbackRetainsSavedEndpoint() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { cleanupTestDefaults(defaults, suite: suite) }
+    let attempts = Box<[(PadDiscoveredHost, FakeClientTransport)]>([])
+    let client = PadLANClient(
+        clientName: "Test",
+        defaults: defaults,
+        transportFactory: { host in
+            let transport = FakeClientTransport(autoReady: false)
+            attempts.update { $0.append((host, transport)) }
+            return transport
+        },
+        browserFactory: { FakeDiscoveryBrowser() },
+        lanFallbackTimeout: .seconds(5)
+    )
+    defer { client.disconnect() }
+
+    client.connectDirect(host: " 192.0.2.8 ", port: 4567, displayName: "Office")
+    let (initial, first) = try #require(attempts.get().first)
+    #expect(!initial.prefersPeerToPeer)
+    first.emitState(.failedIssue(.from(message: "network unreachable", isDiscovery: false)))
+    try await requireEventually { attempts.get().count == 2 }
+    let (retry, second) = attempts.get()[1]
+    #expect(retry.endpoint == initial.endpoint)
+    #expect(retry.prefersPeerToPeer)
+    second.emitState(.ready)
+    try second.emitIncoming(.helloAck(accepted: true, status: .authorized, hostName: "PC",
+                                       protocolVersion: PadServiceConstants.protocolVersion, reason: nil))
+    try second.emitIncoming(.hostState(hostName: "PC", appName: "Code", bundleIdentifier: "win:code.exe"))
+    try await requireEventually { client.savedHosts.first?.isWindows == true }
+    let saved = try #require(client.savedHosts.first)
+    #expect(saved.name == "Office")
+    #expect(saved.directHost == "192.0.2.8")
+    #expect(saved.directPort == 4567)
+    client.disconnect()
+    client.connect(toSaved: saved)
+    try #require(attempts.get().count == 3)
+    #expect(attempts.get()[2].0.endpoint == initial.endpoint)
+}
+
+@Test("Connected non-AWDL session pauses background browsing until host picker opens or disconnects")
+@MainActor
+func autoPausesBrowsingOnNonPeerToPeerLink() async throws {
+    let (defaults, suite) = makeClientDefaults()
+    defer { cleanupTestDefaults(defaults, suite: suite) }
+
+    let browsers = Box<[FakeDiscoveryBrowser]>([])
+    let transports = Box<[FakeClientTransport]>([])
+    let client = PadLANClient(
+        clientName: "Test",
+        defaults: defaults,
+        transportFactory: { _ in
+            let t = FakeClientTransport(
+                linkInfo: PadLinkInfo(medium: .usbOrWired, interfaceName: "en9", remoteAddress: "fe80::2", peerToPeerActive: false)
+            )
+            transports.update { $0.append(t) }
+            return t
+        },
+        browserFactory: {
+            let b = FakeDiscoveryBrowser()
+            browsers.update { $0.append(b) }
+            return b
+        },
+        autoReconnectInterval: 60.0,
+        browserRetryInterval: 60.0,
+        keepBrowsingWhileConnected: false
+    )
+
+    client.startBrowsing()
+    try await requireEventually { browsers.get().count == 1 }
+    #expect(!client.isBrowsingPausedForLink)
+
+    let host = makeHost("DeskMac")
+    client.connect(to: host)
+    try await requireEventually { transports.get().count == 1 }
+    try transports.get()[0].emitIncoming(
+        .helloAck(accepted: true, status: .authorized, hostName: host.name, protocolVersion: PadServiceConstants.protocolVersion, reason: nil)
+    )
+    try await requireEventually { client.isConnected && client.isBrowsingPausedForLink }
+    #expect(browsers.get()[0].isCancelled)
+
+    // Opening the host picker resumes browsing; closing pauses it again.
+    client.setHostPickerOpen(true)
+    try await requireEventually { !client.isBrowsingPausedForLink && browsers.get().count == 2 }
+    client.setHostPickerOpen(false)
+    try await requireEventually { client.isBrowsingPausedForLink && browsers.get()[1].isCancelled }
+
+    // Disconnecting immediately resumes browsing.
+    client.disconnect()
+    try await requireEventually { !client.isBrowsingPausedForLink && browsers.get().count == 3 }
 }

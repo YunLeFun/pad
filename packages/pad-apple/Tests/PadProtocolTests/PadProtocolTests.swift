@@ -764,3 +764,64 @@ func actionAppearanceAndCatalog() {
     #expect(PadActionVisuals.adaptedLegend("⌃⇧Tab", isWindows: true) == "Ctrl+Shift+Tab")
     #expect(PadActionVisuals.adaptedLegend("⌘↩", isWindows: true) == "Ctrl+↩")
 }
+
+@Test("PadLinkInfo classifies interfaces, labels, and peer-to-peer requirements")
+func linkInfoClassificationAndLabels() {
+    let awdl = PadLinkInfo.classify(
+        interfaceName: "awdl0", isWired: false, isWiFi: true, isLoopback: false,
+        remoteAddress: "fe80::1", peerToPeerEnabled: false
+    )
+    #expect(awdl.medium == .peerToPeer)
+    #expect(awdl.medium.requiresPeerToPeer)
+    #expect(awdl.peerToPeerActive)
+    #expect(awdl.medium.shortLabel == "AWDL")
+    #expect(awdl.medium.displayName == "点对点直连 (AWDL)")
+
+    let llw = PadLinkInfo.classify(
+        interfaceName: "llw0", isWired: false, isWiFi: false, isLoopback: false,
+        remoteAddress: nil, peerToPeerEnabled: false
+    )
+    #expect(llw.medium == .peerToPeer)
+
+    let wifi = PadLinkInfo.classify(
+        interfaceName: "en0", isWired: false, isWiFi: true, isLoopback: false,
+        remoteAddress: "192.168.1.10", peerToPeerEnabled: false
+    )
+    #expect(wifi.medium == .wifiLAN)
+    #expect(!wifi.medium.requiresPeerToPeer)
+    #expect(!wifi.peerToPeerActive)
+    #expect(wifi.medium.shortLabel == "Wi-Fi")
+
+    let usb = PadLinkInfo.classify(
+        interfaceName: "en9", isWired: false, isWiFi: false, isLoopback: false,
+        remoteAddress: "fe80::2", peerToPeerEnabled: false
+    )
+    #expect(usb.medium == .usbOrWired)
+    #expect(usb.medium.shortLabel == "USB")
+
+    let anpi = PadLinkInfo.classify(
+        interfaceName: "anpi0", isWired: false, isWiFi: false, isLoopback: false,
+        remoteAddress: nil, peerToPeerEnabled: false
+    )
+    #expect(anpi.medium == .usbOrWired)
+
+    let wired = PadLinkInfo.classify(
+        interfaceName: "en0", isWired: true, isWiFi: false, isLoopback: false,
+        remoteAddress: "10.0.0.2", peerToPeerEnabled: false
+    )
+    #expect(wired.medium == .usbOrWired)
+
+    let loopback = PadLinkInfo.classify(
+        interfaceName: "lo0", isWired: false, isWiFi: false, isLoopback: true,
+        remoteAddress: "127.0.0.1", peerToPeerEnabled: false
+    )
+    #expect(loopback.medium == .loopback)
+    #expect(loopback.medium.shortLabel == "本机")
+
+    let unknown = PadLinkInfo.classify(
+        interfaceName: nil, isWired: false, isWiFi: false, isLoopback: false,
+        remoteAddress: nil, peerToPeerEnabled: false
+    )
+    #expect(unknown.medium == .unknown)
+    #expect(unknown.medium.shortLabel == "本地")
+}

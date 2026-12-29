@@ -173,11 +173,13 @@ extension PadLANServer {
         let sanitized = config.sanitized()
         pendingLiveViewStartSessionID = sessionID
 
+        let includePeerToPeer = session.transport.linkInfo?.medium.requiresPeerToPeer ?? false
         let task = Task { @MainActor [weak self] in
             do {
                 let liveSession = try await provider.startLiveView(
                     streamID: streamID,
-                    config: sanitized
+                    config: sanitized,
+                    includePeerToPeer: includePeerToPeer
                 ) { [weak self] event in
                     Task { @MainActor [weak self] in
                         self?.handleLiveViewEvent(event, streamID: streamID, sessionID: sessionID)

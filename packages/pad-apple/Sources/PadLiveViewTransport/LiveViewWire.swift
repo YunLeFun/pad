@@ -124,10 +124,10 @@ public struct LiveViewWire: Sendable {
         SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
     }
 
-    public static func parameters() -> NWParameters {
+    public static func parameters(includePeerToPeer: Bool = false) -> NWParameters {
         let parameters = NWParameters.tcp
         parameters.serviceClass = .interactiveVideo
-        parameters.includePeerToPeer = !UserDefaults.standard.bool(forKey: "yunpad.localNetworkOnly")
+        parameters.includePeerToPeer = includePeerToPeer
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
         parameters.defaultProtocolStack.transportProtocol = tcpOptions

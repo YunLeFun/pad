@@ -19,10 +19,11 @@ final class MotionSender {
     private var stopped = false
 
     init(host: NWEndpoint.Host, port: NWEndpoint.Port, key: Data, queue: DispatchQueue,
+         includePeerToPeer: Bool = false,
          reliable: @escaping @MainActor (PadCommand) -> Void) {
         self.reliable = reliable
         wire = MotionWire(key: key)
-        connection = NWConnection(host: host, port: port, using: MotionWire.parameters())
+        connection = NWConnection(host: host, port: port, using: MotionWire.parameters(includePeerToPeer: includePeerToPeer))
         connection.start(queue: queue)
         receive()
         transmit()
