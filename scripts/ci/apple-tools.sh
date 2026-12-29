@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Select the SDK for both xcodebuild and the system asset catalog service.
+if [[ $(sw_vers -productVersion) == 15.* ]]; then
+  sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
+  xcodebuild -version
+fi
+
 # Use the same verified binaries on Intel and Apple Silicon, without a source build.
 tools="$RUNNER_TEMP/apple-tools"
 mkdir -p "$tools"

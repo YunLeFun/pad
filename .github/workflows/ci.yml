@@ -15,7 +15,7 @@ concurrency:
 jobs:
   apple:
     name: Apple tests & unsigned builds
-    runs-on: ${{ vars.APPLE_USE_INTEL == 'true' && 'macos-26-intel' || 'macos-latest' }}
+    runs-on: ${{ vars.APPLE_USE_MACOS_15 == 'true' && 'macos-15' || 'macos-latest' }}
     timeout-minutes: 35
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
