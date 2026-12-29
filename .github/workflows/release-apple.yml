@@ -21,6 +21,10 @@ on:
       tag:
         type: string
         description: Existing macOS release tag (e.g. macos-v0.1.2)
+      restore:
+        type: boolean
+        default: false
+        description: Restore R2 from a signed macOS GitHub Release
       notes:
         type: string
         description: Release notes or TestFlight instructions (required to publish)
@@ -41,7 +45,7 @@ jobs:
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
         github.event.workflow_run.head_sha == github.sha))
-    runs-on: ${{ vars.APPLE_USE_MACOS_15 == 'true' && 'macos-15' || 'macos-latest' }}
+    runs-on: ${{ inputs.restore && 'ubuntu-latest' || vars.APPLE_USE_MACOS_15 == 'true' && 'macos-15' || 'macos-latest' }}
     timeout-minutes: 90
     permissions:
       contents: write
@@ -54,7 +58,7 @@ jobs:
       NOTES: ${{ inputs.notes || format('云板内测 · {0}', github.event.workflow_run.display_title) }}
     steps:
       - name: Select Xcode 26 on the alternate runner
-        if: vars.APPLE_USE_MACOS_15 == 'true'
+        if: inputs.restore != true && vars.APPLE_USE_MACOS_15 == 'true'
         run: |
           test -d /Applications/Xcode_26.3.app/Contents/Developer
           echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
@@ -66,6 +70,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            [[ "$MODE" == publish && "$PLATFORM" == macos ]]
+            cp scripts/ci/verify-feed.py "$RUNNER_TEMP/"
+          fi
           if [[ "$MODE" == publish ]]; then
             [[ "$NOTES" =~ [^[:space:]] ]]
             if [[ "$PLATFORM" == macos ]]; then
@@ -84,6 +92,7 @@ jobs:
           node-version: '24'
 
       - name: Install build tools
+        if: inputs.restore != true
         run: |
           command -v xcodegen || brew install xcodegen
           if [[ "$MODE" == publish && "$PLATFORM" == macos ]]; then
@@ -94,7 +103,7 @@ jobs:
           fi
 
       - name: Run shared checks
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.restore != true
         run: pnpm check
 
       - name: Validate R2 config for macOS publish
@@ -125,7 +134,7 @@ jobs:
           set -euo pipefail
           current="$RUNNER_TEMP/current.xml"
           if aws s3api get-object --endpoint-url "$ENDPOINT" --bucket "$BUCKET" --key pad/appcast.xml "$current" 2>"$current.log"; then
-            previous=$(xmllint --xpath 'string(/rss/channel/item[1]/*[local-name()="version"])' "$current")
+            previous=$(python3 -c 'import sys, xml.etree.ElementTree as ET; print(ET.parse(sys.argv[1]).findtext("./channel/item/{*}version"))' "$current")
             build=$(awk -F"'" '/CURRENT_PROJECT_VERSION:/ {print $2}' apps/mac/project.yml)
             [[ "$previous" =~ ^[0-9]+$ && "$build" =~ ^[0-9]+$ && "$build" -gt "$previous" ]]
           else
@@ -133,7 +142,7 @@ jobs:
           fi
 
       - name: Import signing certificate & ASC key
-        if: env.MODE == 'publish'
+        if: env.MODE == 'publish' && inputs.restore != true
         env:
           PROFILE: ${{ secrets.APPLE_PROFILE_BASE64 }}
           APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
@@ -171,19 +180,27 @@ jobs:
       - name: Build, notarize & package macOS DMG
         id: mac_dmg
         if: env.MODE == 'publish' && env.PLATFORM == 'macos'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           VERSION="${TAG#macos-v}"
           mkdir -p release-assets
-          PATH="/usr/bin:$PATH" pnpm release:mac --notarize-asc --out "$RUNNER_TEMP/mac"
-          cp "$RUNNER_TEMP/mac/YunPadMac-$VERSION.dmg" release-assets/
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            gh release download "$TAG" --dir release-assets -p appcast.xml -p "YunPadMac-$VERSION.dmg"
+            build=$(awk -F"'" '/CURRENT_PROJECT_VERSION:/ {print $2}' apps/mac/project.yml)
+            python3 "$RUNNER_TEMP/verify-feed.py" "$VERSION" "$build" release-assets
+          else
+            PATH="/usr/bin:$PATH" pnpm release:mac --notarize-asc --out "$RUNNER_TEMP/mac"
+            cp "$RUNNER_TEMP/mac/YunPadMac-$VERSION.dmg" release-assets/
+          fi
           DMG="release-assets/YunPadMac-${VERSION}.dmg"
           test -f "${DMG}"
           echo "dmg_name=YunPadMac-${VERSION}.dmg" >> "${GITHUB_OUTPUT}"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
 
       - name: Sign and verify Sparkle update and feed
-        if: env.MODE == 'publish' && env.PLATFORM == 'macos'
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos' && inputs.restore != true
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
           DMG: ${{ steps.mac_dmg.outputs.dmg_name }}
@@ -230,7 +247,7 @@ jobs:
         run: bash scripts/ci/testflight.sh
 
       - name: Publish macOS GitHub Release (refusing conflicting asset replacement)
-        if: env.MODE == 'publish' && env.PLATFORM == 'macos'
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos' && inputs.restore != true
         uses: YunLeFun/ylf/.github/actions/publish-release-r2@28aa41b93f44c8ef4564a76057d2f6fdb89b1531 # release-r2-v0.1.1
         env:
           GH_TOKEN: ${{ github.token }}
@@ -244,6 +261,12 @@ jobs:
           notes: ${{ inputs.notes }}
           assets-dir: release-assets
           github-manifest: release-assets/clients-macos-github.json
+
+      - name: Keep signed feed with the GitHub release for recovery
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos' && inputs.restore != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" release-assets/appcast.xml
 
       - name: Publish immutable DMG & update clients-latest.json on R2
         if: env.MODE == 'publish' && env.PLATFORM == 'macos' && steps.r2_config.outputs.r2_enabled == 'true'
@@ -281,7 +304,7 @@ jobs:
           cmp release-assets/appcast.xml "$RUNNER_TEMP/live.xml"
 
       - name: Clean up temporary credentials
-        if: always() && env.MODE == 'publish'
+        if: always() && env.MODE == 'publish' && inputs.restore != true
         run: |
           security delete-keychain "$RUNNER_TEMP/signing/release.keychain-db" || true
           rm -rf "$RUNNER_TEMP/signing" "$HOME/.asc/config.json" apps/mac/Config/Local.xcconfig apps/ios/Config/Local.xcconfig

@@ -129,3 +129,7 @@ pnpm release:mac --notarize-asc
 ## 5. 公开发布前安全提示
 
 如 [docs/architecture.md](architecture.md) 所述，当前 V1 控制通道仍为明文 TCP（随身看屏媒体流已采用每会话随机密钥 `AES-256-GCM` 加密，但密钥目前经 V1 控制通道下发）。正式面向大众推广前，请保持在下载页与隐私政策中明示「仅建议在可信个人局域网使用」，并在 V2 优先升级控制通道为认证加密传输。
+
+### 从已签名的 GitHub Release 恢复 R2
+
+当 GitHub 上已有公证 DMG 和对应的签名 `appcast.xml`，但 R2 尚未发布时，在 Apple Release 中选择 `main`、`macos`、`publish`，填写原标签和恢复说明，勾选 `restore`。此路径使用 Linux 运行器，验证标签、版本、公钥签名、下载地址和体积后复用原文件，不重新签名，不改写 GitHub Release。正式更新源已经具有同等或更高构建号时会停止。
