@@ -1,6 +1,10 @@
 name: Apple Release
 
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       platform:
@@ -13,10 +17,10 @@ on:
         options: [verify, publish]
         default: verify
         required: true
-        description: Verify unsigned Release or sign and publish
+        description: Verify builds or sign and publish
       tag:
         type: string
-        description: New macOS release tag (e.g. macos-v0.1.2)
+        description: Existing macOS release tag (e.g. macos-v0.1.2)
       notes:
         type: string
         description: Release notes or TestFlight instructions (required to publish)
@@ -25,46 +29,48 @@ permissions:
   contents: read
 
 concurrency:
-  group: apple-release-${{ inputs.platform }}
+  group: apple-release-${{ inputs.platform || 'ios' }}-${{ inputs.mode || 'publish' }}
   cancel-in-progress: false
 
 jobs:
-  validate:
-    runs-on: ubuntu-latest
-    env:
-      MODE: ${{ inputs.mode }}
-      PLATFORM: ${{ inputs.platform }}
-      TAG: ${{ inputs.tag }}
-      NOTES: ${{ inputs.notes }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: Check inputs
-        run: |
-          [[ "${GITHUB_REF}" == "refs/heads/main" ]] || { echo "Run Apple Release from main" >&2; exit 1; }
-          [[ "${MODE}" == "verify" ]] && exit 0
-          [[ "${NOTES}" =~ [^[:space:]] ]] || { echo "Release notes required" >&2; exit 1; }
-          if [[ "${PLATFORM}" == "macos" ]]; then
-            [[ "${TAG}" =~ ^macos-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid macOS tag (expected macos-vX.Y.Z)" >&2; exit 1; }
-            VERSION="${TAG#macos-v}"
-            echo "Target macOS version: ${VERSION}"
-          fi
-
   build-and-publish:
-    needs: validate
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_sha == github.sha))
     runs-on: macos-latest
     timeout-minutes: 90
     permissions:
       contents: write
-    environment: ${{ inputs.mode == 'publish' && format('apple-{0}', inputs.platform) || 'apple-verify' }}
+    environment: ${{ inputs.mode == 'verify' && 'apple-verify' || format('apple-{0}', inputs.platform || 'ios') }}
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
-      PLATFORM: ${{ inputs.platform }}
-      MODE: ${{ inputs.mode }}
+      PLATFORM: ${{ inputs.platform || 'ios' }}
+      MODE: ${{ inputs.mode || 'publish' }}
       TAG: ${{ inputs.tag }}
+      NOTES: ${{ inputs.notes || format('云板内测 · {0}', github.event.workflow_run.display_title) }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Verify source and release inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == publish ]]; then
+            [[ "$NOTES" =~ [^[:space:]] ]]
+            if [[ "$PLATFORM" == macos ]]; then
+              [[ "$TAG" =~ ^macos-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+              commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+              git merge-base --is-ancestor "$commit" "$GITHUB_SHA"
+              git checkout --detach "$commit"
+              test "macos-v$(awk '/MARKETING_VERSION:/ {print $2}' apps/mac/project.yml)" = "$TAG"
+            fi
+          fi
 
       - uses: pnpm/action-setup@v4
 
@@ -75,32 +81,56 @@ jobs:
       - name: Install build tools
         run: |
           command -v xcodegen || brew install xcodegen
+          if [[ "$MODE" == publish && "$PLATFORM" == macos ]]; then
+            command -v aws || brew install awscli
+          fi
           if [[ "${MODE}" == "publish" && "${PLATFORM}" == "ios" ]]; then
             command -v asc || brew install asc
           fi
 
       - name: Run shared checks
+        if: github.event_name == 'workflow_dispatch'
         run: pnpm check
 
       - name: Validate R2 config for macOS publish
         id: r2_config
-        if: inputs.mode == 'publish' && inputs.platform == 'macos'
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos'
         uses: YunLeFun/ylf/.github/actions/publish-release-r2@28aa41b93f44c8ef4564a76057d2f6fdb89b1531 # release-r2-v0.1.1
         env:
           RELEASE_S3_ENDPOINT: ${{ secrets.RELEASE_S3_ENDPOINT }}
           RELEASE_S3_BUCKET: ${{ secrets.RELEASE_S3_BUCKET }}
           RELEASE_S3_ACCESS_KEY_ID: ${{ secrets.RELEASE_S3_ACCESS_KEY_ID }}
           RELEASE_S3_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_S3_SECRET_ACCESS_KEY }}
-          RELEASE_REQUIRE_R2: ${{ vars.RELEASE_REQUIRE_R2 }}
+          RELEASE_REQUIRE_R2: 'true'
         with:
           command: validate-r2-config
           product: pad
           platform: macos
           tag: ${{ inputs.tag }}
 
-      - name: Import signing certificate & ASC key
-        if: inputs.mode == 'publish'
+      - name: Require an increasing Mac build before publishing
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos'
         env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RELEASE_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          ENDPOINT: ${{ secrets.RELEASE_S3_ENDPOINT }}
+          BUCKET: ${{ secrets.RELEASE_S3_BUCKET }}
+        run: |
+          set -euo pipefail
+          current="$RUNNER_TEMP/current.xml"
+          if aws s3api get-object --endpoint-url "$ENDPOINT" --bucket "$BUCKET" --key pad/appcast.xml "$current" 2>"$current.log"; then
+            previous=$(xmllint --xpath 'string(/rss/channel/item[1]/*[local-name()="version"])' "$current")
+            build=$(awk -F"'" '/CURRENT_PROJECT_VERSION:/ {print $2}' apps/mac/project.yml)
+            [[ "$previous" =~ ^[0-9]+$ && "$build" =~ ^[0-9]+$ && "$build" -gt "$previous" ]]
+          else
+            grep -q 'NoSuchKey' "$current.log" || { cat "$current.log"; exit 1; }
+          fi
+
+      - name: Import signing certificate & ASC key
+        if: env.MODE == 'publish'
+        env:
+          PROFILE: ${{ secrets.APPLE_PROFILE_BASE64 }}
           APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
           APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
           ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
@@ -109,6 +139,8 @@ jobs:
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
+          umask 077
+          : "${APPLE_P12_BASE64:?Missing signing identity}" "${ASC_PRIVATE_KEY_BASE64:?Missing ASC key}"
           SIGN_DIR="${RUNNER_TEMP}/signing"
           mkdir -p "${SIGN_DIR}"
           KEYCHAIN="${SIGN_DIR}/release.keychain-db"
@@ -121,6 +153,9 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "${KC_PW}" "${KEYCHAIN}" >/dev/null
           security list-keychains -d user -s "${KEYCHAIN}" login.keychain-db
           printf '%s' "${ASC_PRIVATE_KEY_BASE64}" | base64 --decode > "${SIGN_DIR}/AuthKey_${ASC_KEY_ID}.p8"
+          if [[ "$PLATFORM" == ios ]]; then
+            printf '%s' "${PROFILE:?Missing App Store profile}" | base64 --decode > "$SIGN_DIR/profile.mobileprovision"
+          fi
           mkdir -p "${HOME}/.asc"
           cat > "${HOME}/.asc/config.json" <<JSON
           {"key_id":"${ASC_KEY_ID}","issuer_id":"${ASC_ISSUER_ID}","private_key_path":"${SIGN_DIR}/AuthKey_${ASC_KEY_ID}.p8"}
@@ -130,18 +165,34 @@ jobs:
 
       - name: Build, notarize & package macOS DMG
         id: mac_dmg
-        if: inputs.mode == 'publish' && inputs.platform == 'macos'
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos'
         run: |
           set -euo pipefail
           VERSION="${TAG#macos-v}"
-          pnpm release:mac --notarize-asc --out release-assets
+          mkdir -p release-assets
+          PATH="/usr/bin:$PATH" pnpm release:mac --notarize-asc --out "$RUNNER_TEMP/mac"
+          cp "$RUNNER_TEMP/mac/YunPadMac-$VERSION.dmg" release-assets/
           DMG="release-assets/YunPadMac-${VERSION}.dmg"
           test -f "${DMG}"
           echo "dmg_name=YunPadMac-${VERSION}.dmg" >> "${GITHUB_OUTPUT}"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
 
+      - name: Sign and verify Sparkle update and feed
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          DMG: ${{ steps.mac_dmg.outputs.dmg_name }}
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/sparkle"
+          mkdir "$tools"
+          curl -fsSL --retry 3 -o "$tools/sparkle.tar.xz" https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/Sparkle-2.11.1.tar.xz
+          echo "d1ab0b72bb04127d1bc3c530a65521a69399149c772d18937e4b5a18a73ade98  $tools/sparkle.tar.xz" | shasum -a 256 -c
+          tar xf "$tools/sparkle.tar.xz" -C "$tools"
+          bash scripts/ci/appcast.sh "$RUNNER_TEMP/mac/export/YunPadMac.app" "release-assets/$DMG" release-assets/appcast.xml "$tools/bin/sign_update"
+
       - name: Generate dual R2 and GitHub disaster-recovery manifests (macOS)
-        if: inputs.mode == 'publish' && inputs.platform == 'macos'
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos'
         uses: YunLeFun/ylf/.github/actions/publish-release-r2@28aa41b93f44c8ef4564a76057d2f6fdb89b1531 # release-r2-v0.1.1
         with:
           command: generate-manifests
@@ -156,7 +207,7 @@ jobs:
           assets-json: '[{"id":"macos-universal-dmg","kind":"dmg","arch":"universal","label":"下载 macOS DMG","fileName":"${{ steps.mac_dmg.outputs.dmg_name }}"}]'
 
       - name: Retain macOS DMG & manifests for retries
-        if: inputs.mode == 'publish' && inputs.platform == 'macos'
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos'
         uses: actions/upload-artifact@v4
         with:
           name: yunpad-macos-${{ inputs.tag }}
@@ -166,21 +217,15 @@ jobs:
           retention-days: 30
 
       - name: Export & upload iOS IPA to TestFlight
-        if: inputs.mode == 'publish' && inputs.platform == 'ios'
+        if: env.MODE == 'publish' && env.PLATFORM == 'ios'
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          NOTES: ${{ inputs.notes }}
-        run: |
-          set -euo pipefail
-          pnpm export:ios --out "${RUNNER_TEMP}/ios-export"
-          IPA="$(find "${RUNNER_TEMP}/ios-export" -name '*.ipa' | head -n1)"
-          test -f "${IPA}"
-          xcrun altool --upload-app --type ios --file "${IPA}" \
-            --apiKey "${ASC_KEY_ID}" --apiIssuer "${ASC_ISSUER_ID}"
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash scripts/ci/testflight.sh
 
       - name: Publish macOS GitHub Release (refusing conflicting asset replacement)
-        if: inputs.mode == 'publish' && inputs.platform == 'macos'
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos'
         uses: YunLeFun/ylf/.github/actions/publish-release-r2@28aa41b93f44c8ef4564a76057d2f6fdb89b1531 # release-r2-v0.1.1
         env:
           GH_TOKEN: ${{ github.token }}
@@ -196,7 +241,7 @@ jobs:
           github-manifest: release-assets/clients-macos-github.json
 
       - name: Publish immutable DMG & update clients-latest.json on R2
-        if: inputs.mode == 'publish' && inputs.platform == 'macos' && steps.r2_config.outputs.r2_enabled == 'true'
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos' && steps.r2_config.outputs.r2_enabled == 'true'
         uses: YunLeFun/ylf/.github/actions/publish-release-r2@28aa41b93f44c8ef4564a76057d2f6fdb89b1531 # release-r2-v0.1.1
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.RELEASE_S3_ACCESS_KEY_ID }}
@@ -214,7 +259,24 @@ jobs:
           bucket: ${{ secrets.RELEASE_S3_BUCKET }}
           endpoint: ${{ secrets.RELEASE_S3_ENDPOINT }}
 
-      - name: Clean up temporary credentials
-        if: always()
+      - name: Publish the signed feed after the DMG is available
+        if: env.MODE == 'publish' && env.PLATFORM == 'macos' && steps.r2_config.outputs.r2_enabled == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RELEASE_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          ENDPOINT: ${{ secrets.RELEASE_S3_ENDPOINT }}
+          BUCKET: ${{ secrets.RELEASE_S3_BUCKET }}
         run: |
-          rm -rf "${RUNNER_TEMP}/signing" "${HOME}/.asc/config.json" apps/mac/Config/Local.xcconfig apps/ios/Config/Local.xcconfig
+          set -euo pipefail
+          aws s3api put-object --endpoint-url "$ENDPOINT" --bucket "$BUCKET" --key pad/appcast.xml \
+            --body release-assets/appcast.xml --content-type application/rss+xml --cache-control 'public,max-age=300'
+
+          curl -fsSL --retry 3 "https://dl.yunle.fun/pad/appcast.xml?build=$GITHUB_RUN_ID" -o "$RUNNER_TEMP/live.xml"
+          cmp release-assets/appcast.xml "$RUNNER_TEMP/live.xml"
+
+      - name: Clean up temporary credentials
+        if: always() && env.MODE == 'publish'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing/release.keychain-db" || true
+          rm -rf "$RUNNER_TEMP/signing" "$HOME/.asc/config.json" apps/mac/Config/Local.xcconfig apps/ios/Config/Local.xcconfig

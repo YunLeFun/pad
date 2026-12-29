@@ -2,6 +2,22 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>SUFeedURL</key>
+    <string>https://dl.yunle.fun/pad/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>OWTr1rRMvE5otc75S0kTZaqHK2rBtAQMWX9A71tAuc4=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUAutomaticallyUpdate</key>
+    <true/>
+    <key>SURequireSignedFeed</key>
+    <true/>
+    <key>SURequireFeedBundleIdentifier</key>
+    <true/>
+    <key>SUAllowsPackageUpdates</key>
+    <false/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>启用后台智能提醒后，通过蓝牙在已配对的 Mac 和 iPhone 之间传递弹窗提醒与操作。</string>
     <key>CFBundleDevelopmentRegion</key>

@@ -7,6 +7,15 @@
 
 ---
 
+## GitHub Actions 自动发版
+
+- **iOS** 每次推送到 `main` 后，等待 CI 全部通过。仅发布仍是主分支最新提交的构建，PR 不发版。按营销版本查询 App Store Connect 已处理和上传中的构建号，取下一个可用号与工程构建号中的较大值，只改运行器工作区。上传前验证内测标记、签名、隐私清单、Apple 校验结果和哈希。仅关联「云板内测组」，回读确认 `IN_BETA_TESTING`。重新运行发布会分配新构建号，上传后超时先查 App Store Connect。
+- **macOS** 先递增 `apps/mac/project.yml` 中的营销版本和构建号，运行 `pnpm generate` 并提交工程。确认提交已进入 `main` 后，在该提交上创建并推送 `macos-vX.Y.Z` 标签。标签工作流只负责调度，发布工作流从 `main` 启动，校验标签祖先和版本，检出对应提交，运行检查、签名、公证并发布 GitHub Release 和 R2。不可覆盖已发布的 DMG。
+- **手动运行** 在 Actions → Apple Release 选择 `main`、平台和模式。`verify` 只检查，`publish` 需要填写说明。Mac 发布需指定已存在的版本标签。请勿在标签已触发自动发版时重复调度。
+- **应用内更新** 从 Mac 0.1.2 起，正式版按 Sparkle 默认周期检查并下载更新，菜单栏「更新」可手动检查或更改偏好。旧版需要先手动安装一次带更新功能的版本。开发版不查更新。iOS 仍由 TestFlight 管理。
+- **凭据** 仅在限制为 `main` 的 GitHub Environment 中配置。两个平台各自需要 `APPLE_TEAM_ID`、`APPLE_P12_BASE64`、`APPLE_P12_PASSWORD`、`ASC_KEY_ID`、`ASC_ISSUER_ID` 和 `ASC_PRIVATE_KEY_BASE64`。`apple-ios` 使用 Apple Distribution 和 `APPLE_PROFILE_BASE64`（YunPad AppStore）。`apple-macos` 使用 Developer ID Application、R2 发布凭据和 `SPARKLE_PRIVATE_KEY`。更新签名钥匙串账号为 `fun.yunle.pad.mac`，私钥必须匹配已安装版本的公钥。不要随版本重新生成。
+- **更新源** 先验证 DMG 对外可下载，再上传签名清单 `https://dl.yunle.fun/pad/appcast.xml`。发布工作流保留签名清单、DMG 和校验文件 30 天。上传中断后优先用同一批产物恢复，避免重新公证导致同版本哈希冲突。
+
 ## 1. 个人开发者账号前置准备
 
 1. **本地签名配置（绝不提交 Git）**

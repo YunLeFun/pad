@@ -41,6 +41,9 @@ final class YunPadMacAppDelegate: NSObject, NSApplicationDelegate {
             self?.screenCapturePermissionPanel.present()
         }
         server.start()
+        #if !DEBUG
+        MacUpdates.shared.startUpdater()
+        #endif
     }
 
     func bringPairingPanelToFront() {

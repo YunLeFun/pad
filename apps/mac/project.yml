@@ -9,13 +9,16 @@ configFiles:
   Debug: Config/Debug.xcconfig
   Release: Config/Release.xcconfig
 packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.11.1
   PadApple:
     path: ../../packages/pad-apple
 settings:
   base:
     SWIFT_VERSION: '6.0'
-    MARKETING_VERSION: 0.1.1
-    CURRENT_PROJECT_VERSION: '5'
+    MARKETING_VERSION: 0.1.2
+    CURRENT_PROJECT_VERSION: '6'
 targets:
   YunPadMac:
     type: application
@@ -31,6 +34,7 @@ targets:
         type: file
         buildPhase: resources
     dependencies:
+      - package: Sparkle
       - package: PadApple
         product: PadProtocol
       - package: PadApple

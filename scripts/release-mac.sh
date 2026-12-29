@@ -195,7 +195,9 @@ cat > "${EXPORT_OPTIONS}" <<EOF
   <key>method</key>
   <string>developer-id</string>
   <key>signingStyle</key>
-  <string>automatic</string>
+  <string>manual</string>
+  <key>signingCertificate</key>
+  <string>Developer ID Application</string>
   <key>teamID</key>
   <string>${TEAM_ID}</string>
 </dict>
@@ -209,6 +211,7 @@ xcodebuild \
   -configuration Release \
   -destination 'generic/platform=macOS' \
   -archivePath "${ARCHIVE_PATH}" \
+  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Developer ID Application" \
   DEVELOPMENT_TEAM="${TEAM_ID}" \
   archive
 

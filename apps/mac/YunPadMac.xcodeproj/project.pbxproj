@@ -11,9 +11,10 @@
 		0369A7CFDC63D3AEA953BBB4 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = D36AE5B6D828C81411CA0253 /* AppIcon.icon */; };
 		187AECB4BC0CD71060494964 /* YunPadPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB6AC18208A2EF1B208E0AD6 /* YunPadPopover.swift */; };
 		1CF8D7736114F21C0B1CD802 /* YunPadMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 537E36F66C777B673A62D00A /* YunPadMacApp.swift */; };
-		24D7DC2B28F1A60B08F04C90 /* PadProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 16E5A0F99C75990EB8DBE9C7 /* PadProtocol */; };
+		24D7DC2B28F1A60B08F04C90 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 050624A6C69549D6EF9458B6 /* Sparkle */; };
 		355B56375924D75F5E4CA6B0 /* ApprovalPanelLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42E31A4311A98C9057C63D12 /* ApprovalPanelLayout.swift */; };
 		35B7D6EB3EBC542C8C640D2B /* ConnectionPulse.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E85D27C9E508410F79FDA50 /* ConnectionPulse.swift */; };
+		525F681CD5486FBFCFCA7D22 /* PadHostCore in Frameworks */ = {isa = PBXBuildFile; productRef = 743C2FD4993CA922B1D3EC82 /* PadHostCore */; };
 		54F426EA734B3FC28A936639 /* FloatingPadStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96D169E7631B1A90FA9ACE3A /* FloatingPadStore.swift */; };
 		5E7F3E33B7B128C0783FC694 /* ConnectionHero.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8768438F8140D6A298B10028 /* ConnectionHero.swift */; };
 		67ED20EBDA7E020221499699 /* AppIconDev.icon in Resources */ = {isa = PBXBuildFile; fileRef = 583B6427B03AA2927851B883 /* AppIconDev.icon */; };
@@ -26,7 +27,7 @@
 		99A89AA299405AAA904341B3 /* TrustedDevicesSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 764CFAC7BDDB29282D30A8BF /* TrustedDevicesSection.swift */; };
 		A70D842FE8DC29EABF452D36 /* PermissionStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9FF286BDCB747C5C9D36DE /* PermissionStrip.swift */; };
 		A8187401D63D8DAED52D00AE /* PopoverHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AD3BC34239D01849C8ED496 /* PopoverHeader.swift */; };
-		AAE63AA46CC3C936B05A5CFF /* PadHostCore in Frameworks */ = {isa = PBXBuildFile; productRef = 743C2FD4993CA922B1D3EC82 /* PadHostCore */; };
+		AAE63AA46CC3C936B05A5CFF /* PadProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 16E5A0F99C75990EB8DBE9C7 /* PadProtocol */; };
 		B5BA39B3A3F415533F9F2601 /* YunPadMacAppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD2B56998C4723EAA7644AAA /* YunPadMacAppDelegate.swift */; };
 		D29E168F9B8AAF1CFDD62E86 /* PermissionMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F51CB8FA3475D4A8408E550 /* PermissionMonitor.swift */; };
 		E4FAA26D9CA8CB484B8A0A29 /* PadKeyStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A10F38018FFB7C036FB3A7 /* PadKeyStyle.swift */; };
@@ -71,8 +72,9 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				24D7DC2B28F1A60B08F04C90 /* PadProtocol in Frameworks */,
-				AAE63AA46CC3C936B05A5CFF /* PadHostCore in Frameworks */,
+				24D7DC2B28F1A60B08F04C90 /* Sparkle in Frameworks */,
+				AAE63AA46CC3C936B05A5CFF /* PadProtocol in Frameworks */,
+				525F681CD5486FBFCFCA7D22 /* PadHostCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -203,6 +205,7 @@
 			);
 			name = YunPadMac;
 			packageProductDependencies = (
+				050624A6C69549D6EF9458B6 /* Sparkle */,
 				16E5A0F99C75990EB8DBE9C7 /* PadProtocol */,
 				743C2FD4993CA922B1D3EC82 /* PadHostCore */,
 			);
@@ -235,6 +238,7 @@
 			mainGroup = 392CF93022118E67E9BB69D1;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				A86CEE17D8278AD385838167 /* XCRemoteSwiftPackageReference "Sparkle" */,
 				6849E4D62FDAF01D63214763 /* XCLocalSwiftPackageReference "../../packages/pad-apple" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -345,7 +349,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -364,7 +368,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 0.1.2;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -411,7 +415,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -424,7 +428,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 0.1.2;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -483,7 +487,23 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		A86CEE17D8278AD385838167 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.11.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
+		050624A6C69549D6EF9458B6 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A86CEE17D8278AD385838167 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
+		};
 		16E5A0F99C75990EB8DBE9C7 /* PadProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = PadProtocol;
