@@ -84,7 +84,7 @@ struct ContentView: View {
     @State private var volumeVoiceGate = PadVolumeVoiceTriggerGate()
     @AppStorage(PadActionButtonAction.storageKey) var actionButtonAction = PadActionButtonAction.voice
     private let actionBridge = YunPadActionBridge.shared
-    @State var showImageRelay = false
+    @State private var attachment = ImageRelay.Presentation()
     @State private var sleepRequest: (button: PadDeckButton, session: UUID)?
     @State private var confirmSleep = false
     @State var showMore = false
@@ -424,7 +424,6 @@ struct ContentView: View {
             }
             .archiveConfirmation($archiveCandidate, archive: archiveThread)
             .sheet(isPresented: $showSettings) { settings }
-            .sheet(isPresented: $showImageRelay) { ImageRelay(client: client) }
             .fullScreenCover(isPresented: $showScreenCapture) { ScreenCaptureStudio(client: client, showAirMouse: layouts.current.tools.visible.contains(PadTouchpadTool.airMouse.rawValue)) }
             .fullScreenCover(isPresented: $showLiveView) {
                 LiveScreenView(client: client, naturalScroll: naturalScroll, phoneDictation: phoneDictation,
@@ -528,7 +527,7 @@ struct ContentView: View {
                     dismissKeyMenus()
                     chatSession = nil
                     showMore = false
-                    showImageRelay = false
+                    attachment = .init()
                     showScreenCapture = false
                     showLiveView = false
                     showAppSwitcher = false
@@ -711,7 +710,7 @@ struct ContentView: View {
             }
             .onChange(of: isInputFocused) { _, focused in
                 syncHardwareVolumeMonitoring()
-                if !focused && minimalMode && !showImageRelay && draftController.draftText.isEmpty {
+                if !focused && minimalMode && !attachment.isPresented && draftController.draftText.isEmpty {
                     showMinimalInput = false
                 }
             }
@@ -1379,20 +1378,10 @@ struct ContentView: View {
     func inputRelayBar(spacing: CGFloat) -> some View {
         let hasDraft = !draftController.draftText.isEmpty
         return HStack(spacing: spacing) {
-            Button {
+            ImageRelay(client: client, presentation: $attachment) {
                 isInputFocused = false
-                showImageRelay = true
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 20, weight: .medium))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Circle())
             }
-            .relayButton()
-            .accessibilityLabel("粘贴图片或文件到 Mac")
-            .accessibilityHint("拍照、选照片、粘贴图片或选择文件")
-            .accessibilityIdentifier("yunpad.image")
-            .disabled(draftController.isSending)
+            .disabled(draftController.isSending || client.pendingApprovalRequest != nil)
 
             ClipboardRelayButton(client: client, controller: draftController)
 
@@ -2076,7 +2065,7 @@ struct ContentView: View {
             || showHosts
             || showMore
             || showAppSwitcher
-            || showImageRelay
+            || attachment.isPresented
             || chatSession != nil
             || (includeScreenCapture && showScreenCapture)
             || (includeLiveView && showLiveView)
@@ -2085,7 +2074,7 @@ struct ContentView: View {
         showSettings = false
         showMore = false
         showAppSwitcher = false
-        showImageRelay = false
+        attachment = .init()
         chatSession = nil
         editingPanel = false
         editingStrip = false
