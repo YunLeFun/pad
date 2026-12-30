@@ -111,11 +111,12 @@ struct FocusRepeatableButton<Label: View>: View {
     }
 }
 
-/// Compact Apple TV-style spatial D-pad embedded inside the touchpad area during focus navigation.
+/// Spatial navigation with a continuous touch surface or repeatable directional buttons.
 struct FocusNavigationPadView: View {
     let client: PadLANClient
     let reduceMotion: Bool
 
+    @AppStorage("yunpad.focus.useTouchpad") private var useTouchpad = true
     @State private var boundaryPulse = false
     @State private var boundaryPulseTask: Task<Void, Never>?
 
@@ -185,8 +186,6 @@ struct FocusNavigationPadView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .gesture(swipeGesture)
         }
         .onChange(of: client.focusBoundaryTick) { _, tick in
             guard tick > 0 else { return }
@@ -216,7 +215,7 @@ struct FocusNavigationPadView: View {
         availableHeight: CGFloat,
         compact: Bool
     ) -> some View {
-        let readoutHeight: CGFloat = compact ? 30 : 34
+        let readoutHeight: CGFloat = 44
         let spacing: CGFloat = compact ? 8 : 10
         let remainingHeight = max(108, availableHeight - readoutHeight - spacing - 8)
         let maxPadSpan = min(remainingHeight, min(availableWidth - 24, 240))
@@ -224,19 +223,40 @@ struct FocusNavigationPadView: View {
         let dpadGap = max(6, min(10, cell * 0.16))
 
         return VStack(spacing: spacing) {
-            readoutPill(current: current, message: client.focusNavState.message)
-                .frame(maxWidth: min(availableWidth - 16, 360))
-
-            VStack(spacing: dpadGap) {
-                directionButton(.up, symbol: "chevron.up", label: "向上移动焦点", size: cell)
-                HStack(spacing: dpadGap) {
-                    directionButton(.left, symbol: "chevron.left", label: "向左移动焦点", size: cell)
-                    activateButton(for: current, size: cell)
-                    directionButton(.right, symbol: "chevron.right", label: "向右移动焦点", size: cell)
+            HStack(spacing: 4) {
+                readoutPill(current: current, message: client.focusNavState.message)
+                Button {
+                    HapticEngine.shared.play(.caretTick)
+                    useTouchpad.toggle()
+                } label: {
+                    Image(systemName: useTouchpad ? "dpad" : "hand.draw")
+                        .font(.body.weight(.medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                directionButton(.down, symbol: "chevron.down", label: "向下移动焦点", size: cell)
+                .accessibilityLabel(useTouchpad ? "切换到方向键" : "切换到焦点触控板")
+                .accessibilityIdentifier("yunpad.focus.toggleStyle")
             }
-            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: current.index)
+            .frame(maxWidth: min(availableWidth, 408))
+
+            if useTouchpad {
+                FocusTouchSurface(client: client, current: current)
+                    .id(client.activeSessionID)
+            } else {
+                VStack(spacing: dpadGap) {
+                    directionButton(.up, symbol: "chevron.up", label: "向上移动焦点", size: cell)
+                    HStack(spacing: dpadGap) {
+                        directionButton(.left, symbol: "chevron.left", label: "向左移动焦点", size: cell)
+                        activateButton(for: current, size: cell)
+                        directionButton(.right, symbol: "chevron.right", label: "向右移动焦点", size: cell)
+                    }
+                    directionButton(.down, symbol: "chevron.down", label: "向下移动焦点", size: cell)
+                }
+                .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: current.index)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(swipeGesture)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -393,5 +413,67 @@ struct FocusNavigationPadView: View {
         case .slider: "slider.horizontal.3"
         case .other: "viewfinder"
         }
+    }
+}
+
+private struct FocusTouchSurface: View {
+    let client: PadLANClient
+    let current: PadFocusElementSummary
+
+    @State private var drag = PadFocusDrag()
+    @GestureState private var dragging = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            let offset = min(54, proxy.size.height * 0.35, proxy.size.width * 0.28)
+            ZStack {
+                Image(systemName: "chevron.up").offset(y: -offset)
+                Image(systemName: "chevron.down").offset(y: offset)
+                Image(systemName: "chevron.left").offset(x: -offset * 1.35)
+                Image(systemName: "chevron.right").offset(x: offset * 1.35)
+                Image(systemName: current.role.isTextInput ? "text.cursor" : "hand.tap")
+                    .foregroundStyle(Color.accentColor.opacity(current.isEnabled ? 0.8 : 0.35))
+            }
+            .font(.system(size: min(19, offset * 0.55), weight: .medium))
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 10)
+                .updating($dragging) { _, active, _ in active = true }
+                .onChanged { move($0.translation) }
+                .onEnded {
+                    move($0.translation)
+                    drag = PadFocusDrag()
+                }
+                .exclusively(before: TapGesture().onEnded { activate() })
+        )
+        .onChange(of: dragging) { _, active in
+            if !active { drag = PadFocusDrag() }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("焦点触控板")
+        .accessibilityValue(current.title)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { activate() }
+        .accessibilityAction(named: "向上移动焦点") { client.moveFocus(.up) }
+        .accessibilityAction(named: "向下移动焦点") { client.moveFocus(.down) }
+        .accessibilityAction(named: "向左移动焦点") { client.moveFocus(.left) }
+        .accessibilityAction(named: "向右移动焦点") { client.moveFocus(.right) }
+        .accessibilityIdentifier("yunpad.focus.touchpad")
+    }
+
+    private func move(_ translation: CGSize) {
+        for direction in drag.update(dx: translation.width, dy: translation.height) {
+            HapticEngine.shared.play(.caretTick)
+            client.moveFocus(direction)
+        }
+    }
+
+    private func activate() {
+        guard current.isEnabled else { return }
+        HapticEngine.shared.play(.click)
+        client.activateFocusedElement()
     }
 }
