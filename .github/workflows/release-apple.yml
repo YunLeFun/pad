@@ -45,7 +45,7 @@ jobs:
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
         github.event.workflow_run.head_sha == github.sha))
-    runs-on: ${{ inputs.restore && 'ubuntu-latest' || vars.APPLE_USE_MACOS_15 == 'true' && 'macos-15' || 'macos-latest' }}
+    runs-on: ${{ inputs.restore && 'ubuntu-latest' || vars.APPLE_USE_INTEL == 'true' && 'macos-15-intel' || vars.APPLE_USE_MACOS_15 == 'true' && 'macos-15' || 'macos-latest' }}
     timeout-minutes: 90
     permissions:
       contents: write
