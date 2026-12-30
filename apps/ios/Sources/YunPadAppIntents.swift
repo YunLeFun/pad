@@ -48,8 +48,8 @@ enum YunPadVoiceTriggerMode: String, AppEnum, Sendable {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "语音方式"
     static let caseDisplayRepresentations: [YunPadVoiceTriggerMode: DisplayRepresentation] = [
         .current: "跟随云板设置",
-        .macVoice: "Mac 语音",
-        .phoneDictation: "iPhone 麦克风"
+        .macVoice: "电脑麦克风",
+        .phoneDictation: "手机麦克风"
     ]
 
     var action: PadActionButtonAction {
@@ -63,7 +63,7 @@ enum YunPadVoiceTriggerMode: String, AppEnum, Sendable {
 
 struct TriggerYunPadVoiceInputIntent: AppIntent {
     static let title: LocalizedStringResource = "触发云板语音输入"
-    static let description = IntentDescription("使用电脑或手机麦克风，按 Mac 云板的语音配置触发听写。")
+    static let description = IntentDescription("按照电脑端云板的语音设置，使用电脑或手机麦克风启动听写。")
     static let openAppWhenRun: Bool = true
 
     @Parameter(title: "语音方式", default: .current)
