@@ -3,6 +3,7 @@ import Foundation
 
 /// A resolved setting. Only an explicit manual override is persisted, never an inferred chord.
 public struct MacVoiceConfiguration: Equatable, Sendable {
+    static let followKey = "yunpad.followSystemVoiceInput"
     static let storageKey = "yunpad.voiceConfiguration"
 
     public let method: MacVoiceInputMethod
@@ -50,14 +51,15 @@ public struct MacVoiceConfiguration: Equatable, Sendable {
         return MacVoiceShortcut(keyCodes: codes, tapCount: count)
     }
 
-    static func load(from defaults: UserDefaults, initialMethod: @autoclosure () -> MacVoiceInputMethod? = nil) -> Self {
+    static func load(from defaults: UserDefaults, initialMethod: @autoclosure () -> MacVoiceInputMethod? = nil,
+                     read: (MacVoiceInputMethod) throws -> MacVoiceShortcut = VoiceShortcutReader.read) -> Self {
         if let raw = defaults.dictionary(forKey: storageKey)?["method"] as? String,
            let method = MacVoiceInputMethod(rawValue: raw) {
-            return Self(method: method, manual: manualShortcut(for: method, in: defaults))
+            return Self(method: method, manual: manualShortcut(for: method, in: defaults), read: read)
         }
         let previous = defaults.string(forKey: "yunpad.macVoiceShortcut")
         if previous == nil, let method = initialMethod() {
-            return Self(method: method)
+            return Self(method: method, read: read)
         }
         // Existing local-only choices never changed the phone's F6 binding.
         let legacy: MacVoiceShortcut? = switch previous {

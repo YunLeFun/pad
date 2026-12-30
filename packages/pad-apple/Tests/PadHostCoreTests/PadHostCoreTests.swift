@@ -750,6 +750,84 @@ struct PadHostServerTrustTests {
     }
 
     @Test @MainActor
+    func followingSystemPublishesToolIconAndShortcutTogether() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { cleanupTestDefaults(defaults, suite: suite) }
+        let executor = RecordingExecutor()
+        let server = PadLANServer(executor: executor, defaults: defaults, hostNameProvider: { "Mac" },
+                                  observeWorkspace: false, commandScheduler: { $0() })
+        defer { server.stop() }
+        let option = try #require(MacVoiceShortcut(keyCodes: [61]))
+        let custom = try #require(MacVoiceShortcut(keyCodes: [62, 9], tapCount: 2))
+        server.currentInputMethod = { .doubao }
+        server.readVoiceShortcut = { method in
+            #expect(method == .doubao)
+            return option
+        }
+        server.appIconCache[try #require(MacVoiceInputMethod.doubao.bundleIdentifier)] = Data([1])
+        server.appIconCache[try #require(MacVoiceInputMethod.weType.bundleIdentifier)] = Data([2])
+        server.configureVoice(.weType, manual: custom)
+        server.configureVoice(.other, manual: .f6)
+        let transport = FakeHostTransport(), session = UUID()
+        server.registerSession(id: session, transport: transport)
+        server.handleIncomingCommand(.hello(clientID: "follow-phone", clientName: "Phone",
+            protocolVersion: PadServiceConstants.protocolVersion), from: session)
+        server.approvePendingDevice()
+        server.systemInputDidChange()
+        #expect(server.voice.method == .other)
+        server.setFollowsSystemInput(true)
+        #expect(defaults.bool(forKey: MacVoiceConfiguration.followKey))
+        #expect(transport.lastVoiceInput == PadVoiceInput(name: "豆包输入法", shortcut: "右⌥", iconPNG: Data([1])))
+        server.currentInputMethod = { .weType }
+        server.systemInputDidChange()
+        #expect(transport.lastVoiceInput == PadVoiceInput(name: "微信输入法", shortcut: custom.label, iconPNG: Data([2])))
+        server.handleIncomingCommand(.voiceTrigger, from: session)
+        #expect(executor.voiceShortcuts == [custom])
+        server.currentInputMethod = { nil }
+        server.systemInputDidChange()
+        #expect(transport.lastVoiceInput == PadVoiceInput(name: "其他听写工具", shortcut: "F6"))
+        // Recover from a missed notification before injecting the next key.
+        server.currentInputMethod = { .doubao }
+        server.handleIncomingCommand(.voiceTrigger, from: session)
+        #expect(executor.voiceShortcuts == [custom, option])
+        server.setFollowsSystemInput(false)
+        #expect(server.voice.method == .other)
+        #expect(!defaults.bool(forKey: MacVoiceConfiguration.followKey))
+        server.setFollowsSystemInput(true)
+        server.selectVoiceInputMethod(.weType)
+        server.systemInputDidChange()
+        #expect(!server.followsSystemInput)
+        #expect(server.voice.shortcut == custom)
+    }
+
+    @Test @MainActor
+    func followingSystemDefersChangesDuringMacDictation() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { cleanupTestDefaults(defaults, suite: suite) }
+        let executor = RecordingExecutor()
+        let server = PadLANServer(executor: executor, defaults: defaults, hostNameProvider: { "Mac" },
+                                  observeWorkspace: false, commandScheduler: { $0() })
+        defer { server.stop() }
+        server.configureVoice(.weType, manual: .f6)
+        let option = try #require(MacVoiceShortcut(keyCodes: [61]))
+        server.readVoiceShortcut = { _ in option }
+        server.currentInputMethod = { .doubao }
+        defaults.set(true, forKey: MacVoiceConfiguration.followKey)
+        server.restoreVoiceSelection(observe: false)
+        #expect(server.voice.method == .doubao)
+        server.voiceInputActive = true
+        server.currentInputMethod = { .weType }
+        server.systemInputDidChange()
+        server.triggerLocal(.voiceTrigger)
+        #expect(executor.voiceShortcuts == [option])
+        #expect(server.voice.method == .doubao)
+        server.voiceInputActive = false
+        server.refreshVoiceShortcut()
+        #expect(server.voice.method == .weType)
+        #expect(server.voice.shortcut == .f6)
+    }
+
+    @Test @MainActor
     func phoneRelayPinsInputMethodAndShortcutUntilStop() throws {
         final class Route: MicrophoneRoute {
             var hasReader = true
@@ -771,7 +849,8 @@ struct PadHostServerTrustTests {
             return route
         }
         server.readVoiceShortcut = { _ in shortcut }
-        server.configureVoice(.doubao)
+        server.currentInputMethod = { .doubao }
+        server.setFollowsSystemInput(true)
         let transport = FakeHostTransport()
         let session = UUID(), id = UUID()
         server.registerSession(id: session, transport: transport)
@@ -791,11 +870,14 @@ struct PadHostServerTrustTests {
         server.handleIncomingCommand(.microphoneAudio(id: id, packet: packet), from: session)
         #expect(executor.voiceShortcuts == [shortcut])
         server.readVoiceShortcut = { _ in .f6 }
+        server.currentInputMethod = { .weType }
+        server.systemInputDidChange()
         server.configureVoice(.weType)
-        server.refreshVoiceShortcut()
         #expect(server.voice.method == .doubao)
         server.handleIncomingCommand(.microphoneStop(id: id, error: nil), from: session)
         #expect(executor.voiceShortcuts == [shortcut, shortcut])
+        #expect(server.followsSystemInput)
+        #expect(server.voice.method == .weType)
         server.triggerLocal(.voiceTrigger)
         #expect(route.closed)
         #expect(executor.voiceShortcuts == [shortcut, shortcut, .f6])

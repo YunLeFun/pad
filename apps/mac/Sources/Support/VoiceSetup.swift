@@ -58,12 +58,16 @@ struct VoiceContextMenu: View {
         }
         Divider()
         Section("听写工具") {
+            Toggle("跟随系统", isOn: Binding(
+                get: { server.followsSystemInput },
+                set: { server.setFollowsSystemInput($0) }
+            ))
             ForEach(MacVoiceInputMethod.allCases, id: \.self) { method in
                 Button {
                     server.selectVoiceInputMethod(method)
                 } label: {
                     Label {
-                        Text(method.name + (method == server.voice.method ? " ✓" : ""))
+                        Text(method.name + (!server.followsSystemInput && method == server.voice.method ? " ✓" : ""))
                     } icon: {
                         VoiceMethodIcon(method: method, size: 16)
                     }
@@ -87,6 +91,36 @@ struct VoiceSetupGuidePopover: View {
         return voice.method.applicationURL == nil ? "未检测到" : "未运行"
     }
 
+    private var fixedMethodPicker: some View {
+        HStack(spacing: 3) {
+            ForEach(MacVoiceInputMethod.allCases, id: \.self) { method in
+                let selected = method == voice.method
+                Button {
+                    server.selectVoiceInputMethod(method)
+                    editing = method == .other && server.voice.shortcut == nil
+                } label: {
+                    HStack(spacing: 3) {
+                        VoiceMethodIcon(method: method, size: 19)
+                        Text(method.name).lineLimit(1).minimumScaleFactor(0.85)
+                    }
+                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .background(selected ? Color.accentColor.opacity(0.17) : .clear,
+                                in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("yunpad.voice.method.\(method.rawValue)")
+            }
+        }
+        .padding(3)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("听写工具")
+        .accessibilityIdentifier("yunpad.voice.method")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
@@ -95,35 +129,32 @@ struct VoiceSetupGuidePopover: View {
                 Text(status).font(.caption).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 3) {
-                    ForEach(MacVoiceInputMethod.allCases, id: \.self) { method in
-                        let selected = method == voice.method
-                        Button {
-                            server.selectVoiceInputMethod(method)
-                            editing = method == .other && server.voice.shortcut == nil
-                        } label: {
-                            HStack(spacing: 3) {
-                                VoiceMethodIcon(method: method, size: 19)
-                                Text(method.name).lineLimit(1).minimumScaleFactor(0.85)
-                            }
-                            .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                            .background(selected ? Color.accentColor.opacity(0.17) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 6))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("yunpad.voice.method.\(method.rawValue)")
+                Toggle("跟随系统", isOn: Binding(
+                    get: { server.followsSystemInput },
+                    set: { enabled in
+                        editing = false
+                        server.setFollowsSystemInput(enabled)
                     }
-                }
-                .padding(3)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("听写工具")
-                .accessibilityIdentifier("yunpad.voice.method")
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .accessibilityIdentifier("yunpad.voice.followSystem")
 
-                if voice.method != .other {
+                if server.followsSystemInput {
+                    HStack(spacing: 6) {
+                        VoiceMethodIcon(method: voice.method, size: 24)
+                        Text(voice.method.name).fontWeight(.semibold)
+                        Spacer()
+                        Text(voice.automatic ? "自动读取" : "手动设置").foregroundStyle(.secondary)
+                    }
+                    .accessibilityIdentifier("yunpad.voice.currentMethod")
+                    Text("切换豆包或微信输入法时同步图标和快捷键。其他输入源沿用原先固定的工具。")
+                        .foregroundStyle(.secondary)
+                } else {
+                    fixedMethodPicker
+                }
+
+                if !server.followsSystemInput && voice.method != .other {
                     Toggle("自动读取输入法快捷键", isOn: Binding(
                         get: { voice.automatic && !editing },
                         set: { enabled in
@@ -152,7 +183,9 @@ struct VoiceSetupGuidePopover: View {
                         .help("重新读取")
                         .accessibilityLabel("重新读取快捷键")
                     }
-                    Button(editing ? "取消" : "手动设置…") { editing.toggle() }
+                    if !server.followsSystemInput {
+                        Button(editing ? "取消" : "手动设置…") { editing.toggle() }
+                    }
                 }.controlSize(.small)
 
                 if editing {
@@ -170,10 +203,11 @@ struct VoiceSetupGuidePopover: View {
             } else if editing {
                 Text("选择与听写工具一致的按键。保存后，手机和 Mac 都使用手动设置。").foregroundStyle(.secondary)
             } else if let issue = voice.issue {
-                Text(issue).foregroundStyle(.orange)
+                Text(server.followsSystemInput ? issue + "关闭「跟随系统」可手动配置。" : issue)
+                    .foregroundStyle(.orange)
             } else if voice.localShortcut != voice.shortcut {
                 Text("已保留旧设置，手机仍用 F6。重新选择后，手机和 Mac 将共用快捷键。")
-            } else if voice.automatic {
+            } else if voice.automatic && !server.followsSystemInput {
                 Text("开始听写前会重新读取，手机和 Mac 共用此快捷键。").foregroundStyle(.secondary)
             }
 

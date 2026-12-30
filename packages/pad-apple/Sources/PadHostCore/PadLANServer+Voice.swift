@@ -1,9 +1,54 @@
 #if os(macOS)
+import Carbon.HIToolbox
 import Foundation
 import PadProtocol
 
 extension PadLANServer {
     public var canConfigureVoice: Bool { microphone == nil && voiceInputActive != true }
+
+    func restoreVoiceSelection(observe: Bool = true) {
+        followsSystemInput = defaults.bool(forKey: MacVoiceConfiguration.followKey)
+        if followsSystemInput { reloadVoiceShortcut() }
+        guard observe else { return }
+        let name = Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String)
+        inputSourceObserver = DistributedNotificationCenter.default().addObserver(
+            forName: name, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.systemInputDidChange()
+            }
+        }
+    }
+
+    func systemInputDidChange() {
+        guard followsSystemInput else { return }
+        refreshVoiceShortcut()
+    }
+
+    public func setFollowsSystemInput(_ enabled: Bool) {
+        guard canConfigureVoice, enabled != followsSystemInput else { return }
+        // Preserve the original pinned tool even if it was seeded from the current keyboard.
+        if enabled && voice.automatic { voice.save(to: defaults) }
+        followsSystemInput = enabled
+        defaults.set(enabled, forKey: MacVoiceConfiguration.followKey)
+        applyVoiceSelection(resolvedVoiceSelection())
+        pushHostState()
+    }
+
+    private func resolvedVoiceSelection() -> MacVoiceConfiguration {
+        if followsSystemInput, let method = currentInputMethod() {
+            return MacVoiceConfiguration(method: method,
+                manual: MacVoiceConfiguration.manualShortcut(for: method, in: defaults), read: readVoiceShortcut)
+        }
+        return MacVoiceConfiguration.load(from: defaults, read: readVoiceShortcut)
+    }
+
+    private func applyVoiceSelection(_ resolved: MacVoiceConfiguration) {
+        let changedMethod = resolved.method != voice.method
+        if changedMethod { cancelMicrophoneSetup() }
+        voice = resolved
+        if changedMethod { monitorVoiceInput(for: authorizedSessionID) }
+    }
 
     public func selectVoiceInputMethod(_ method: MacVoiceInputMethod) {
         configureVoice(method, manual: MacVoiceConfiguration.manualShortcut(for: method, in: defaults))
@@ -11,11 +56,13 @@ extension PadLANServer {
 
     public func configureVoice(_ method: MacVoiceInputMethod, manual: MacVoiceShortcut? = nil) {
         guard canConfigureVoice else { return }
-        if method != voice.method { cancelMicrophoneSetup() }
+        if followsSystemInput {
+            followsSystemInput = false
+            defaults.set(false, forKey: MacVoiceConfiguration.followKey)
+        }
         let resolved = MacVoiceConfiguration(method: method, manual: manual, read: readVoiceShortcut)
         resolved.save(to: defaults)
-        voice = resolved
-        monitorVoiceInput(for: authorizedSessionID)
+        applyVoiceSelection(resolved)
         pushHostState()
     }
 
@@ -26,10 +73,11 @@ extension PadLANServer {
 
     @discardableResult
     func reloadVoiceShortcut() -> Bool {
-        guard voice.automatic, canConfigureVoice else { return false }
-        let resolved = MacVoiceConfiguration(method: voice.method, read: readVoiceShortcut)
+        guard canConfigureVoice, followsSystemInput || voice.automatic else { return false }
+        let resolved = followsSystemInput ? resolvedVoiceSelection()
+            : MacVoiceConfiguration(method: voice.method, read: readVoiceShortcut)
         guard resolved != voice else { return false }
-        voice = resolved
+        applyVoiceSelection(resolved)
         return true
     }
 
@@ -157,6 +205,8 @@ extension PadLANServer {
         if mic.triggered && !ended {
             enqueueVoice(mic.shortcut)
         }
+        // A source change during relay must only take effect after queuing the original stop chord.
+        if notify { systemInputDidChange() }
         // Give the selected input method time to release its input before removing the aggregate.
         if mic.triggered && notify && !ended {
             retiringMic = mic

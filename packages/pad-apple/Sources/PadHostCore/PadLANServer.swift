@@ -145,6 +145,7 @@ public final class PadLANServer {
     public internal(set) var frontmostBundleID: String?
     public internal(set) var frontmostAppIcon: NSImage?
     public internal(set) var voiceInputActive: Bool?
+    public internal(set) var followsSystemInput = false
     public internal(set) var voice: MacVoiceConfiguration
     public internal(set) var lastError: String?
     public private(set) var lastApprovalStatus: String?
@@ -256,6 +257,8 @@ public final class PadLANServer {
     @ObservationIgnored var pendingLiveViewStartSessionID: UUID?
     @ObservationIgnored var isLiveViewMouseButtonHeld = false
     @ObservationIgnored var liveViewHeldButtonLeaseTask: Task<Void, Never>?
+    @ObservationIgnored var currentInputMethod: @MainActor () -> MacVoiceInputMethod? = { .current }
+    @ObservationIgnored nonisolated(unsafe) var inputSourceObserver: NSObjectProtocol?
     @ObservationIgnored var readVoiceShortcut: (MacVoiceInputMethod) throws -> MacVoiceShortcut = VoiceShortcutReader.read
     @ObservationIgnored var voiceMonitor: Task<Void, Never>?
     @ObservationIgnored var authorizedSessionID: UUID? {
@@ -264,6 +267,7 @@ public final class PadLANServer {
                 if oldValue != nil { cancelMicrophoneSetup() }
                 finishMicrophone(notify: false)
                 monitorVoiceInput(for: authorizedSessionID)
+                if authorizedSessionID == nil { systemInputDidChange() }
                 motionListener?.stop()
                 motionListener = nil
                 clearActiveLiveView(notifyClient: false)
@@ -309,6 +313,7 @@ public final class PadLANServer {
         let queue = self.executorQueue
         self.commandScheduler = { work in queue.async(execute: work) }
         self.trustedDevices = Self.loadTrustedDevices(from: defaults)
+        restoreVoiceSelection()
         updateFrontmostApp()
         observeFrontmostApp()
     }
@@ -335,6 +340,7 @@ public final class PadLANServer {
         let queue = self.executorQueue
         self.commandScheduler = commandScheduler ?? { work in queue.async(execute: work) }
         self.trustedDevices = Self.loadTrustedDevices(from: defaults)
+        restoreVoiceSelection(observe: observeWorkspace)
         if observeWorkspace {
             updateFrontmostApp()
             observeFrontmostApp()
@@ -342,6 +348,9 @@ public final class PadLANServer {
     }
 
     deinit {
+        if let inputSourceObserver {
+            DistributedNotificationCenter.default().removeObserver(inputSourceObserver)
+        }
         if let appObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(appObserver)
         }
