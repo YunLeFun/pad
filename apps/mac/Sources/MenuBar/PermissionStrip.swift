@@ -90,14 +90,11 @@ struct PermissionStrip: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("屏幕录制未开启")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                Text("可选，用于随身看屏、放大精裁与文字识别")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            Text("屏幕录制未开启")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+            PadInfoTip(title: "屏幕录制权限") {
+                Text("随身看屏、截屏、放大精裁和文字识别需要此权限。仅使用键盘或触控时可跳过。")
             }
             Spacer(minLength: 4)
             Button("开启") {

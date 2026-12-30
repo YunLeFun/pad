@@ -1,7 +1,7 @@
 import PadHostCore
 import SwiftUI
 
-/// Equal-width quick-action tiles for iPhone microphone setup and phone approval.
+/// Equal-width actions for microphone setup and phone approval.
 struct QuickActions: View {
     let server: PadLANServer
 
@@ -15,32 +15,29 @@ struct QuickActions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                microphoneTile
-                phoneApprovalTile
+            PadGlassGroup {
+                HStack(spacing: 8) {
+                    microphoneButton
+                    phoneApprovalButton
+                }
+                .buttonBorderShape(.capsule)
+                .controlSize(.regular)
             }
 
             if server.configuringMicrophone {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "waveform")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(YunPadTheme.brandCobalt)
-                        .padding(.top, 1)
-                        .accessibilityHidden(true)
-                    Text("请在\(server.voice.method.name)的「语音输入」中选择「云板 iPhone 麦克风」。设备保留两分钟，期间不采集声音。")
-                        .font(.caption2)
+                HStack(spacing: 4) {
+                    Label("请在\(server.voice.method.name)选择云板麦克风", systemImage: "waveform")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button("结束") {
-                        server.cancelMicrophoneSetup()
+                    Spacer(minLength: 0)
+                    PadInfoTip(title: "配置 iPhone 麦克风") {
+                        Text("在输入法的「语音输入」设置中选择「云板 iPhone 麦克风」。")
+                        Text("设备保留两分钟，配置期间只提供静音。选好后点「结束配置」。")
+                        Text("如无法收音，请检查输入法的「仅系统录音」权限。")
                     }
-                    .controlSize(.mini)
-                    .buttonStyle(.bordered)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(YunPadTheme.brandCobalt.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 4)
             }
 
             if let error = server.microphoneSetupError {
@@ -66,7 +63,7 @@ struct QuickActions: View {
         }
     }
 
-    private var microphoneTile: some View {
+    private var microphoneButton: some View {
         Button {
             if server.configuringMicrophone {
                 server.cancelMicrophoneSetup()
@@ -74,34 +71,16 @@ struct QuickActions: View {
                 server.prepareMicrophoneSetup()
             }
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Image(systemName: server.configuringMicrophone ? "waveform" : "mic")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(server.configuringMicrophone ? YunPadTheme.brandCobalt : .primary)
-                    Spacer(minLength: 0)
-                    if server.configuringMicrophone {
-                        Text("配置中")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(YunPadTheme.brandCobalt)
-                    }
-                }
-                Spacer(minLength: 0)
-                Text("iPhone 麦")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64, alignment: .leading)
-            .contentShape(Rectangle())
+            Label(server.configuringMicrophone ? "结束配置" : "iPhone 麦",
+                  systemImage: server.configuringMicrophone ? "stop.circle" : "mic")
+                .frame(maxWidth: .infinity, minHeight: 24)
         }
-        .buttonStyle(.plain)
-        .quickTileSurface(isActive: server.configuringMicrophone, tint: YunPadTheme.brandCobalt)
+        .padActionStyle(prominent: server.configuringMicrophone)
+        .help(server.configuringMicrophone ? "结束配置" : "配置 iPhone 麦克风")
         .accessibilityLabel(server.configuringMicrophone ? "结束配置 iPhone 麦克风" : "配置 iPhone 麦克风")
     }
 
-    private var phoneApprovalTile: some View {
+    private var phoneApprovalButton: some View {
         Button {
             _ = server.requestClientApproval(
                 title: "确认敏感操作",
@@ -109,33 +88,19 @@ struct QuickActions: View {
                 requireBiometric: true
             )
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    if isApprovalPending {
-                        ProgressView()
-                            .controlSize(.small)
-                            .scaleEffect(0.75)
-                            .frame(width: 16, height: 16)
-                    } else {
-                        Image(systemName: "faceid")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(isConnected ? .primary : .tertiary)
-                    }
-                    Spacer(minLength: 0)
+            Label {
+                Text(isApprovalPending ? "等待验证" : "手机验证")
+            } icon: {
+                if isApprovalPending {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "faceid")
                 }
-                Spacer(minLength: 0)
-                Text("手机验证")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(isConnected ? .primary : .tertiary)
-                    .lineLimit(1)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64, alignment: .leading)
-            .contentShape(Rectangle())
+            .frame(maxWidth: .infinity, minHeight: 24)
         }
-        .buttonStyle(.plain)
+        .padActionStyle()
         .disabled(!isConnected || isApprovalPending)
-        .quickTileSurface(isActive: isApprovalPending, tint: YunPadTheme.brandCobalt, interactive: isConnected)
         .help(isConnected ? "推送面容或触控安全验证到已连接的 iPhone" : "连接 iPhone 后可推送安全验证")
         .accessibilityLabel("推送验证到 iPhone")
     }

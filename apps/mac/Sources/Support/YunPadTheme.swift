@@ -90,43 +90,63 @@ struct ConnectionSurface<Content: View>: View {
     }
 }
 
-/// Grouped tile surface sitting cleanly on the native MenuBarExtra glass without glass-on-glass stacking.
-struct QuickTileSurface: ViewModifier {
-    var cornerRadius: CGFloat = YunPadTheme.tileCornerRadius
-    var isActive: Bool = false
-    var tint: Color = YunPadTheme.brandCobalt
-    var interactive: Bool = true
+/// Keep adjacent glass controls separate at rest and let the system render their interaction.
+struct PadGlassGroup<Content: View>: View {
+    @ViewBuilder var content: () -> Content
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
+
+    var body: some View {
+        if #available(macOS 26.0, *), !reduceTransparency {
+            GlassEffectContainer(spacing: 4) { content() }
+        } else {
+            content()
+        }
+    }
+}
+
+private struct PadActionStyle: ViewModifier {
+    let prominent: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .background {
-                if isActive {
-                    shape.fill(tint.opacity(colorScheme == .dark ? (isHovered && interactive ? 0.26 : 0.20) : (isHovered && interactive ? 0.20 : 0.16)))
-                } else if reduceTransparency {
-                    shape.fill(Color(nsColor: .controlBackgroundColor))
-                } else {
-                    let baseOpacity = colorScheme == .dark ? 0.075 : 0.055
-                    let hoverBoost = (interactive && isHovered) ? 0.04 : 0.0
-                    shape.fill(Color.primary.opacity(baseOpacity + hoverBoost))
-                }
+        if #available(macOS 26.0, *), !reduceTransparency {
+            if prominent { content.buttonStyle(.glassProminent) }
+            else { content.buttonStyle(.glass) }
+        } else if prominent {
+            content.buttonStyle(.borderedProminent)
+        } else {
+            content.buttonStyle(.bordered)
+        }
+    }
+}
+
+/// A click or keyboard activation opens the same native, dismissible help popover.
+struct PadInfoTip<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: () -> Content
+    @State private var presented = false
+
+    var body: some View {
+        Button { presented.toggle() } label: {
+            Image(systemName: "info.circle")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .popover(isPresented: $presented) {
+            VStack(alignment: .leading, spacing: 9) {
+                Text(title).font(.headline)
+                content()
             }
-            .overlay {
-                if reduceTransparency || isActive {
-                    shape.strokeBorder(
-                        isActive ? tint.opacity(colorScheme == .dark ? 0.48 : 0.36) : Color.primary.opacity(0.14),
-                        lineWidth: isActive ? 0.9 : 0.65
-                    )
-                    .allowsHitTesting(false)
-                }
-            }
-            .onHover { hovering in
-                guard interactive else { return }
-                isHovered = hovering
-            }
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(14)
+            .frame(width: 280, alignment: .leading)
+        }
     }
 }
 
@@ -189,18 +209,8 @@ struct FloatingGlassToolbarButtonStyle: ButtonStyle {
 }
 
 extension View {
-    func quickTileSurface(
-        cornerRadius: CGFloat = YunPadTheme.tileCornerRadius,
-        isActive: Bool = false,
-        tint: Color = YunPadTheme.brandCobalt,
-        interactive: Bool = true
-    ) -> some View {
-        modifier(QuickTileSurface(
-            cornerRadius: cornerRadius,
-            isActive: isActive,
-            tint: tint,
-            interactive: interactive
-        ))
+    func padActionStyle(prominent: Bool = false) -> some View {
+        modifier(PadActionStyle(prominent: prominent))
     }
 
     /// Standard prominent button style matching macOS 26 utility panels without conflicting floating glass chrome.
@@ -218,8 +228,8 @@ extension View {
     }
 
     @ViewBuilder
-    func floatingGlassID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
-        if #available(macOS 26.0, *) {
+    func floatingGlassID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID, enabled: Bool) -> some View {
+        if #available(macOS 26.0, *), enabled {
             glassEffectID(id, in: namespace)
                 .glassEffectTransition(.matchedGeometry)
         } else {

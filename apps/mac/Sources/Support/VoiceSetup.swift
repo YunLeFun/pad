@@ -45,35 +45,46 @@ struct VoiceMethodIcon: View {
     }
 }
 
+/// A nil selection follows macOS. The resolved tool is displayed separately.
+private struct VoiceMethodPicker: View {
+    let server: PadLANServer
+
+    var body: some View {
+        Picker("听写工具", selection: Binding<MacVoiceInputMethod?>(
+            get: { server.followsSystemInput ? nil : server.voice.method },
+            set: { choice in
+                if let choice { server.selectVoiceInputMethod(choice) }
+                else { server.setFollowsSystemInput(true) }
+            }
+        )) {
+            Label("跟随系统", systemImage: "globe").tag(MacVoiceInputMethod?.none)
+            ForEach(MacVoiceInputMethod.allCases, id: \.self) { method in
+                Label {
+                    Text(method.name)
+                } icon: {
+                    VoiceMethodIcon(method: method, size: 16)
+                }
+                .tag(Optional(method))
+            }
+        }
+        .disabled(!server.canConfigureVoice)
+        .accessibilityIdentifier("yunpad.voice.method")
+    }
+}
+
 struct VoiceContextMenu: View {
     let server: PadLANServer
     @Binding var showGuide: Bool
 
     var body: some View {
         Button { showGuide = true } label: {
-            Label("语音配置…", systemImage: "mic")
+            Label("语音配置…", systemImage: "slider.horizontal.3")
         }
         Button { server.voice.method.openSettings() } label: {
             Label(server.voice.method.settingsTitle, systemImage: "gearshape")
         }
         Divider()
-        Section("听写工具") {
-            Toggle("跟随系统", isOn: Binding(
-                get: { server.followsSystemInput },
-                set: { server.setFollowsSystemInput($0) }
-            ))
-            ForEach(MacVoiceInputMethod.allCases, id: \.self) { method in
-                Button {
-                    server.selectVoiceInputMethod(method)
-                } label: {
-                    Label {
-                        Text(method.name + (!server.followsSystemInput && method == server.voice.method ? " ✓" : ""))
-                    } icon: {
-                        VoiceMethodIcon(method: method, size: 16)
-                    }
-                }
-            }
-        }.disabled(!server.canConfigureVoice)
+        VoiceMethodPicker(server: server).pickerStyle(.inline)
     }
 }
 
@@ -81,7 +92,7 @@ struct VoiceSetupGuidePopover: View {
     let server: PadLANServer
     let onTestTrigger: () -> Void
     let onDismiss: () -> Void
-    @State private var editing = false
+    @State private var editingMethod: MacVoiceInputMethod?
 
     private var voice: MacVoiceConfiguration { server.voice }
 
@@ -91,147 +102,120 @@ struct VoiceSetupGuidePopover: View {
         return voice.method.applicationURL == nil ? "未检测到" : "未运行"
     }
 
-    private var fixedMethodPicker: some View {
-        HStack(spacing: 3) {
-            ForEach(MacVoiceInputMethod.allCases, id: \.self) { method in
-                let selected = method == voice.method
-                Button {
-                    server.selectVoiceInputMethod(method)
-                    editing = method == .other && server.voice.shortcut == nil
-                } label: {
-                    HStack(spacing: 3) {
-                        VoiceMethodIcon(method: method, size: 19)
-                        Text(method.name).lineLimit(1).minimumScaleFactor(0.85)
-                    }
-                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                    .frame(maxWidth: .infinity, minHeight: 28)
-                    .background(selected ? Color.accentColor.opacity(0.17) : .clear,
-                                in: RoundedRectangle(cornerRadius: 6))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("yunpad.voice.method.\(method.rawValue)")
-            }
-        }
-        .padding(3)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("听写工具")
-        .accessibilityIdentifier("yunpad.voice.method")
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack {
-                Label("语音配置", systemImage: "mic.fill").font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 4) {
+                Text("语音配置").font(.headline)
+                PadInfoTip(title: "语音输入说明") {
+                    Text(voice.method.guide)
+                    Divider()
+                    Text("「跟随系统」会在豆包和微信输入法之间同步切换。其他输入源沿用原先固定的工具。听写结束后才会切换。")
+                    Text("开始听写前会重新读取开关键。手动设置按工具分别保存，可从快捷键菜单恢复自动读取。")
+                    Text("先点入目标输入框，再点「测试触发」。看到听写提示后说话，再按一次语音键结束。")
+                }
                 Spacer()
-                Text(status).font(.caption).foregroundStyle(.secondary)
-            }
-            VStack(alignment: .leading, spacing: 9) {
-                Toggle("跟随系统", isOn: Binding(
-                    get: { server.followsSystemInput },
-                    set: { enabled in
-                        editing = false
-                        server.setFollowsSystemInput(enabled)
-                    }
-                ))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .accessibilityIdentifier("yunpad.voice.followSystem")
-
-                if server.followsSystemInput {
-                    HStack(spacing: 6) {
-                        VoiceMethodIcon(method: voice.method, size: 24)
-                        Text(voice.method.name).fontWeight(.semibold)
-                        Spacer()
-                        Text(voice.automatic ? "自动读取" : "手动设置").foregroundStyle(.secondary)
-                    }
-                    .accessibilityIdentifier("yunpad.voice.currentMethod")
-                    Text("切换豆包或微信输入法时同步图标和快捷键。其他输入源沿用原先固定的工具。")
-                        .foregroundStyle(.secondary)
-                } else {
-                    fixedMethodPicker
-                }
-
-                if !server.followsSystemInput && voice.method != .other {
-                    Toggle("自动读取输入法快捷键", isOn: Binding(
-                        get: { voice.automatic && !editing },
-                        set: { enabled in
-                            if enabled {
-                                server.configureVoice(voice.method)
-                                editing = false
-                            } else {
-                                editing = true
-                            }
-                        }
-                    ))
-                    .toggleStyle(.switch)
+                VoiceMethodPicker(server: server)
+                    .labelsHidden()
+                    .pickerStyle(.menu)
                     .controlSize(.small)
+                    .fixedSize()
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    methodSummary
+                    Spacer(minLength: 4)
+                    shortcutMenu
                 }
-
-                HStack {
-                    Text("触发键").font(.caption).foregroundStyle(.secondary)
-                    Text(voice.localShortcut?.label ?? "未配置")
-                        .font(.body.weight(.semibold))
-                        .accessibilityIdentifier("yunpad.voice.shortcut")
-                    Spacer()
-                    if voice.automatic && !editing {
-                        Button { server.refreshVoiceShortcut() } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .help("重新读取")
-                        .accessibilityLabel("重新读取快捷键")
-                    }
-                    if !server.followsSystemInput {
-                        Button(editing ? "取消" : "手动设置…") { editing.toggle() }
-                    }
-                }.controlSize(.small)
-
-                if editing {
-                    VoiceShortcutEditor(initial: voice.localShortcut) { shortcut in
-                        server.configureVoice(voice.method, manual: shortcut)
-                        editing = false
-                    }
-                    .id(voice.method)
+                VStack(alignment: .leading, spacing: 6) {
+                    methodSummary
+                    shortcutMenu
                 }
             }
-            .disabled(!server.canConfigureVoice)
 
             if !server.canConfigureVoice {
-                Text("请先结束本次听写或收音，再更改配置。").foregroundStyle(.secondary)
-            } else if editing {
-                Text("选择与听写工具一致的按键。保存后，手机和 Mac 都使用手动设置。").foregroundStyle(.secondary)
+                Text("请先结束听写或收音，再更改配置。").foregroundStyle(.secondary)
+            } else if let method = editingMethod, method == voice.method {
+                VoiceShortcutEditor(initial: voice.localShortcut) { shortcut in
+                    server.updateVoiceShortcut(shortcut, for: method)
+                    editingMethod = nil
+                }
+                .id(method)
             } else if let issue = voice.issue {
-                Text(server.followsSystemInput ? issue + "关闭「跟随系统」可手动配置。" : issue)
-                    .foregroundStyle(.orange)
+                Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
             } else if voice.localShortcut != voice.shortcut {
-                Text("已保留旧设置，手机仍用 F6。重新选择后，手机和 Mac 将共用快捷键。")
-            } else if voice.automatic && !server.followsSystemInput {
-                Text("开始听写前会重新读取，手机和 Mac 共用此快捷键。").foregroundStyle(.secondary)
+                Text("手机仍用 F6。重新选择快捷键后两端同步。").foregroundStyle(.secondary)
             }
 
-            Text(voice.method.guide).foregroundStyle(.secondary)
+            Divider()
 
-            HStack {
-                Button(voice.method.settingsTitle) {
-                    onDismiss()
-                    voice.method.openSettings()
+            PadGlassGroup {
+                HStack(spacing: 10) {
+                    Button("打开设置") {
+                        onDismiss()
+                        voice.method.openSettings()
+                    }
+                    .help(voice.method.settingsTitle)
+                    .accessibilityLabel(voice.method.settingsTitle)
+                    .padActionStyle()
+                    Spacer()
+                    Button("测试触发") {
+                        onDismiss()
+                        onTestTrigger()
+                    }
+                    .padActionStyle(prominent: true)
+                    .disabled(voice.localShortcut == nil || editingMethod != nil || !server.canConfigureVoice)
                 }
-                Spacer()
-                Button("测试触发") {
-                    onDismiss()
-                    onTestTrigger()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(voice.localShortcut == nil || editing)
-            }.controlSize(.small)
+                .controlSize(.regular)
+                .buttonBorderShape(.capsule)
+            }
         }
         .font(.callout)
         .fixedSize(horizontal: false, vertical: true)
         .padding(14)
         .frame(width: 332)
         .onAppear { server.refreshVoiceShortcut() }
+        .onChange(of: voice.method) { _, _ in editingMethod = nil }
+        .onChange(of: server.followsSystemInput) { _, _ in editingMethod = nil }
+    }
+
+    private var methodSummary: some View {
+        HStack(spacing: 8) {
+            VoiceMethodIcon(method: voice.method, size: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(voice.method.name).fontWeight(.medium)
+                Text(status).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var shortcutMenu: some View {
+        if editingMethod != nil {
+            Button("取消") { editingMethod = nil }.controlSize(.small)
+        } else {
+            Menu {
+                if voice.method != .other {
+                    Button {
+                        server.updateVoiceShortcut(nil, for: voice.method)
+                    } label: {
+                        Label(voice.automatic ? "重新读取快捷键" : "恢复自动读取", systemImage: "arrow.clockwise")
+                    }
+                }
+                Button { editingMethod = voice.method } label: {
+                    Label("手动设置…", systemImage: "keyboard")
+                }
+            } label: {
+                let mode = voice.automatic ? "自动读取" : "手动设置"
+                let keys = voice.localShortcut?.label.replacingOccurrences(of: " + ", with: "+")
+                Text(mode + " · " + (keys ?? "待配置"))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize(horizontal: true, vertical: false)
+            .disabled(!server.canConfigureVoice)
+            .accessibilityLabel("语音快捷键，" + (voice.localShortcut?.label ?? "待配置"))
+            .accessibilityIdentifier("yunpad.voice.shortcut")
+            .help("自动读取或手动设置语音快捷键")
+        }
     }
 }
 

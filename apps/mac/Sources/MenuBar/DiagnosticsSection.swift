@@ -10,18 +10,17 @@ struct QuickTriggerBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("常用快捷触发")
+                Text("常用按键")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button {
                     showVoiceGuide = true
                 } label: {
-                    Label("语音配置", systemImage: "questionmark.circle")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
+                    Label("语音配置", systemImage: "slider.horizontal.3")
+                        .font(.caption.weight(.medium))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .help("选择听写工具与语音快捷键")
                 .popover(isPresented: $showVoiceGuide, arrowEdge: .bottom) {
                     VoiceSetupGuidePopover(

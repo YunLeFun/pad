@@ -60,8 +60,20 @@ extension PadLANServer {
             followsSystemInput = false
             defaults.set(false, forKey: MacVoiceConfiguration.followKey)
         }
-        let resolved = MacVoiceConfiguration(method: method, manual: manual, read: readVoiceShortcut)
-        resolved.save(to: defaults)
+        saveVoiceShortcut(manual, for: method, pinMethod: true)
+    }
+
+    /// Change the displayed tool's shortcut without pinning a transient system selection.
+    public func updateVoiceShortcut(_ shortcut: MacVoiceShortcut?, for method: MacVoiceInputMethod) {
+        guard canConfigureVoice else { return }
+        if followsSystemInput { refreshVoiceShortcut() }
+        guard method == voice.method else { return }
+        saveVoiceShortcut(shortcut, for: method, pinMethod: !followsSystemInput || currentInputMethod() == nil)
+    }
+
+    private func saveVoiceShortcut(_ shortcut: MacVoiceShortcut?, for method: MacVoiceInputMethod, pinMethod: Bool) {
+        let resolved = MacVoiceConfiguration(method: method, manual: shortcut, read: readVoiceShortcut)
+        resolved.save(to: defaults, pinMethod: pinMethod)
         applyVoiceSelection(resolved)
         pushHostState()
     }

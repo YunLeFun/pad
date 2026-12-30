@@ -38,6 +38,7 @@ struct FloatingPadView: View {
     let controller: FloatingPadController
     let store: FloatingPadStore
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Namespace private var padGlass
     @AppStorage(PadActionPalette.storageKey) private var paletteRaw = PadActionPalette.colorful.rawValue
     @AppStorage("yunpad.primaryReturn") private var primaryReturnRaw = PadQueueShortcut.enter.rawValue
@@ -157,7 +158,7 @@ struct FloatingPadView: View {
     }
 
     var body: some View {
-        glassContainer {
+        PadGlassGroup {
             VStack(alignment: .leading, spacing: 8) {
                 if controller.isExpanded {
                     expandedDeck
@@ -234,16 +235,6 @@ struct FloatingPadView: View {
             repeatTask = nil
             isRepeatablePressed = false
             isRepeatableHovered = false
-        }
-    }
-
-    @ViewBuilder
-    private func glassContainer<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        if #available(macOS 26.0, *) {
-            // Keep container spacing (4) smaller than inter-control spacing (6-7) so resting buttons stay distinct.
-            GlassEffectContainer(spacing: 4) { content() }
-        } else {
-            content()
         }
     }
 
@@ -358,7 +349,7 @@ struct FloatingPadView: View {
         .padding(.horizontal, 4)
         .frame(minHeight: 40)
         .floatingGlassSurface(in: Capsule())
-        .floatingGlassID("pad-shell", in: padGlass)
+        .floatingGlassID("pad-shell", in: padGlass, enabled: !reduceTransparency && !reduceMotion)
         .fixedSize()
     }
 
@@ -436,8 +427,8 @@ struct FloatingPadView: View {
         }
         .padding(12)
         .frame(width: 356)
-        .frostedFloatingTray(cornerRadius: 24)
-        .floatingGlassID("pad-shell", in: padGlass)
+        .floatingGlassSurface(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .floatingGlassID("pad-shell", in: padGlass, enabled: !reduceTransparency && !reduceMotion)
         .fixedSize(horizontal: true, vertical: true)
     }
 
@@ -1029,7 +1020,7 @@ struct FloatingPadView: View {
                 }
 
                 HStack {
-                    Text("语音快捷键")
+                    Text("语音配置")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -1042,7 +1033,8 @@ struct FloatingPadView: View {
                             VoiceMethodIcon(method: server.voice.method, size: 16)
                         }
                     }
-                    .buttonStyle(.link)
+                    .buttonStyle(.borderless)
+                    .help("选择听写工具与语音快捷键")
                     .popover(isPresented: $showVoiceGuide) { voiceGuidePopover }
                 }
 

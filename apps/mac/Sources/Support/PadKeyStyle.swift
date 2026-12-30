@@ -190,52 +190,6 @@ struct PadKeyButtonStyle: ButtonStyle {
     }
 }
 
-/// Frosted outer tray for the expanded Floating Pad so dense background text never bleeds through key gaps.
-struct FrostedFloatingTrayModifier: ViewModifier {
-    var cornerRadius: CGFloat = 24
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .background {
-                if reduceTransparency {
-                    shape.fill(Color(nsColor: .windowBackgroundColor))
-                } else {
-                    shape.fill(.ultraThinMaterial)
-                        .overlay {
-                            shape.fill(
-                                colorScheme == .dark
-                                    ? Color.black.opacity(0.42)
-                                    : Color.white.opacity(0.58)
-                            )
-                        }
-                }
-            }
-            .overlay {
-                shape.strokeBorder(
-                    colorScheme == .dark
-                        ? Color.white.opacity(0.14)
-                        : Color.black.opacity(0.10),
-                    lineWidth: 0.75
-                )
-                .allowsHitTesting(false)
-            }
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.44 : 0.18),
-                radius: 11,
-                y: 5
-            )
-    }
-}
-
-extension View {
-    func frostedFloatingTray(cornerRadius: CGFloat = 24) -> some View {
-        modifier(FrostedFloatingTrayModifier(cornerRadius: cornerRadius))
-    }
-}
-
 /// Proportional span row matching iOS `PanelRow` so 2-span Hero keys align identically on macOS.
 struct PadPanelRow: Layout {
     let spans: [Int]

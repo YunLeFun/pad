@@ -71,9 +71,9 @@ public struct MacVoiceConfiguration: Equatable, Sendable {
         return Self(method: .weType, manual: .f6, legacyLocalShortcut: legacy)
     }
 
-    func save(to defaults: UserDefaults) {
+    func save(to defaults: UserDefaults, pinMethod: Bool = true) {
         var values = defaults.dictionary(forKey: Self.storageKey) ?? [:]
-        values["method"] = method.rawValue
+        if pinMethod { values["method"] = method.rawValue }
         if !automatic, let shortcut {
             values[method.rawValue] = ["keyCodes": shortcut.keyCodes, "tapCount": shortcut.tapCount]
         } else {

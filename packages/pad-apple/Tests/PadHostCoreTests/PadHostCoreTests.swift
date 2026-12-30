@@ -801,6 +801,35 @@ struct PadHostServerTrustTests {
     }
 
     @Test @MainActor
+    func editingFollowedShortcutPreservesPinAndRejectsStaleEditor() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { cleanupTestDefaults(defaults, suite: suite) }
+        let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults,
+                                  hostNameProvider: { "Mac" }, observeWorkspace: false)
+        defer { server.stop() }
+        let option = try #require(MacVoiceShortcut(keyCodes: [61]))
+        let custom = try #require(MacVoiceShortcut(keyCodes: [62], tapCount: 2))
+        server.configureVoice(.other, manual: .f6)
+        server.readVoiceShortcut = { _ in option }
+        server.currentInputMethod = { .doubao }
+        server.setFollowsSystemInput(true)
+        server.updateVoiceShortcut(custom, for: .doubao)
+        #expect(server.followsSystemInput && server.voice.shortcut == custom)
+        #expect(MacVoiceConfiguration.load(from: defaults).method == .other)
+        server.currentInputMethod = { .weType }
+        server.updateVoiceShortcut(.f6, for: .doubao)
+        #expect(server.voice.method == .weType && server.voice.automatic)
+        server.currentInputMethod = { .doubao }
+        server.systemInputDidChange()
+        #expect(server.voice.shortcut == custom)
+        server.updateVoiceShortcut(nil, for: .doubao)
+        #expect(server.voice.automatic && server.voice.shortcut == option)
+        server.currentInputMethod = { nil }
+        server.systemInputDidChange()
+        #expect(server.voice.method == .other && server.voice.shortcut == .f6)
+    }
+
+    @Test @MainActor
     func followingSystemDefersChangesDuringMacDictation() throws {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { cleanupTestDefaults(defaults, suite: suite) }
