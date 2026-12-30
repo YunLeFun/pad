@@ -27,7 +27,7 @@ struct QuickActions: View {
                         .foregroundStyle(YunPadTheme.brandCobalt)
                         .padding(.top, 1)
                         .accessibilityHidden(true)
-                    Text("请在微信输入法「语音输入」选择「云板 iPhone 麦克风」。设备保留两分钟，期间不采集声音。")
+                    Text("请在\(server.voice.method.name)的「语音输入」中选择「云板 iPhone 麦克风」。设备保留两分钟，期间不采集声音。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

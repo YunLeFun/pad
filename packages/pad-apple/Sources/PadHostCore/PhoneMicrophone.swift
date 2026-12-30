@@ -47,6 +47,7 @@ final class PhoneMicrophone {
     let wire = MicrophoneWire()
     private var channel: MicrophoneWire.Channel
     let route: any MicrophoneRoute
+    let shortcut: MacVoiceShortcut
     private(set) var triggeredAt: ContinuousClock.Instant?
     var triggered: Bool { triggeredAt != nil }
 
@@ -58,7 +59,8 @@ final class PhoneMicrophone {
     }
 
     var lastPacket = ContinuousClock.now
-    init(id: UUID, peer: Data, route: any MicrophoneRoute) throws {
+    init(id: UUID, peer: Data, route: any MicrophoneRoute, shortcut: MacVoiceShortcut) throws {
+        self.shortcut = shortcut
         self.id = id
         self.route = route
         channel = try wire.channel(peer: peer, id: id)
@@ -89,12 +91,14 @@ final class NativeTapRoute: MicrophoneRoute {
     private let buffer = MicrophoneBuffer()
     private let engine = AVAudioEngine()
     private var lastCheck: ContinuousClock.Instant?
-    private var weTypeActive = false
+    private let method: MacVoiceInputMethod
+    private var inputMethodActive = false
     private var tap: AudioObjectID = 0
     private(set) var device: AudioDeviceID = 0
     private let uid: String
 
-    init(uid: String = "fun.yunle.pad.microphone") {
+    init(method: MacVoiceInputMethod, uid: String = "fun.yunle.pad.microphone") {
+        self.method = method
         self.uid = uid
     }
 
@@ -159,13 +163,13 @@ final class NativeTapRoute: MicrophoneRoute {
     var hasReader: Bool {
         guard deviceInUse else { return false }
         // Some versions report no process device IDs even during active input.
-        // Require both a live reader and WeType input, never device activity alone.
+        // Require both a live reader and the selected input method, never device activity alone.
         let now = ContinuousClock.now
         if lastCheck.map({ $0.duration(to: now) >= .milliseconds(100) }) ?? true {
-            weTypeActive = WeTypeInput.isActive(on: device) == true
+            inputMethodActive = method.isActive(on: device) == true
             lastCheck = now
         }
-        return weTypeActive
+        return inputMethodActive
     }
 
     func write(_ pcm: Data, first: Bool) -> Bool {

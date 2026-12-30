@@ -59,7 +59,8 @@ class PadProtocolTest {
                 smartAction = true,
                 dialogPrompts = true,
                 wakeDisplay = true,
-                sleepControl = true
+                sleepControl = true,
+                voiceInput = PadVoiceInput("豆包输入法", "右⌥", byteArrayOf(4, 5, 6))
             ),
             PadCommand.DialogProbe(uid1),
             PadCommand.DialogState(uid1, PadDialogPrompt(uid2, "com.apple.Finder", "Allow?", "允许", "取消")),
@@ -167,11 +168,17 @@ class PadProtocolTest {
             """{"motionSync":{"_0":{"epoch":2,"sequence":0,"x":0.0,"y":0.0,"scrollX":0.0,"scrollY":0.0}}}""",
             String(PadFrameCodec.encodePayload(PadCommand.MotionSync(PadMotionSnapshot(epoch = 2L))))
         )
+        val voice = """{"hostState":{"hostName":"Mac","appName":"Finder","voiceInput":{"name":"豆包输入法","shortcut":"右⌥","iconPNG":"AQID"}}}"""
+        val state = PadFrameCodec.decodePayload(voice.toByteArray()) as PadCommand.HostState
+        assertEquals(PadVoiceInput("豆包输入法", "右⌥", byteArrayOf(1, 2, 3)), state.voiceInput)
+        assertNull(state.iconPNG)
+
         // Legacy hostState missing optional fields
         val legacy = """{"hostState":{"hostName":"OldMac","appName":"Finder"}}""".toByteArray()
         val decoded = PadFrameCodec.decodePayload(legacy) as PadCommand.HostState
         assertEquals("OldMac", decoded.hostName)
         assertEquals("Finder", decoded.appName)
+        assertNull(decoded.voiceInput)
         assertNull(decoded.liveView)
         assertNull(decoded.focusNavigation)
     }

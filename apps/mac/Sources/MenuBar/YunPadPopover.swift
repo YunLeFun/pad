@@ -37,6 +37,7 @@ struct YunPadPopover: View {
         .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             isPopoverVisible = true
+            server.refreshVoiceShortcut()
             permissions.refresh()
         }
         .onDisappear {

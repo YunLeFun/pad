@@ -199,11 +199,11 @@ fun SettingsScreen(
                 ToggleRow("文字粘贴后自动回车", "纸飞机发送时默认附带回车", s.pressReturnAfterPaste) { v ->
                     client.updateSettings { it.copy(pressReturnAfterPaste = v) }
                 }
-                ToggleRow("默认使用手机麦克风", "需要 macOS 14.2+ 并在微信输入法选用「云板 iPhone 麦克风」", s.phoneMicrophone) { v ->
+                ToggleRow("默认使用手机麦克风", "需要 macOS 14.2+ 并在豆包或微信输入法选用「云板 iPhone 麦克风」", s.phoneMicrophone) { v ->
                     client.updateSettings { it.copy(phoneMicrophone = v) }
                 }
                 Text(
-                    "语音输入建议：可在云板输入框直接用手机系统键盘听写后点纸飞机发送；若使用 Mac 微信输入法，请将「启动语音输入」设为单按 F6。",
+                    "在 Mac 云板的「语音配置」中选择豆包或微信输入法，可自动读取开关快捷键。豆包请设置「免按模式」。也可以在手机键盘听写后点纸飞机发送。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

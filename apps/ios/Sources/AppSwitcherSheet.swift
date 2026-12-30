@@ -186,6 +186,7 @@ struct AppSwitcherSheet: View {
 struct MacAppIcon: View {
     let data: Data?
     var fallback = "app.dashed"
+    var size: CGFloat = 32
 
     var body: some View {
         if let data, let image = UIImage(data: data) {
@@ -193,14 +194,14 @@ struct MacAppIcon: View {
                 .renderingMode(.original)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
-                .frame(width: 32, height: 32)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: size * 7 / 32, style: .continuous))
                 .accessibilityHidden(true)
         } else {
             Image(systemName: fallback)
-                .font(.system(size: 22))
+                .font(.system(size: size * 22 / 32))
                 .foregroundStyle(.secondary)
-                .frame(width: 32, height: 32)
+                .frame(width: size, height: size)
                 .accessibilityHidden(true)
         }
     }

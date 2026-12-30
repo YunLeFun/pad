@@ -36,15 +36,39 @@ extension ContentView {
 
     var voiceSetupGuide: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Label("微信输入法 · F6", systemImage: "keyboard")
+            Label {
+                let name = client.voiceInput?.name ?? "语音输入"
+                ViewThatFits(in: .horizontal) {
+                    Text("\(name) · \(client.voiceShortcutLabel)").lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name)
+                        Text(client.voiceShortcutLabel).foregroundStyle(.secondary)
+                    }
+                }
                 .font(.subheadline.weight(.semibold))
-            Text("在 Mac 打开微信输入法设置 → 语音输入。将「启动语音输入」设为单按 F6，开启「快捷键全局生效」。")
-            Text(fnConflictHint)
+            } icon: {
+                MacAppIcon(data: client.voiceInput?.iconPNG, fallback: "mic.fill", size: 24)
+            }
+            if let input = client.voiceInput, input.shortcut == nil {
+                Text("请在 Mac 云板「语音配置」中重新读取或手动设置快捷键。")
+                    .foregroundStyle(.orange)
+            } else if client.isConnected && client.voiceInput == nil {
+                Text("当前主机使用 F6。更新 Mac 端云板后可自动读取输入法快捷键。")
+            } else if client.voiceInput != nil {
+                Text("可在 Mac 云板「语音配置」中切换听写工具或更改快捷键。")
+            } else {
+                Text("在 Mac 云板「语音配置」选择豆包或微信输入法，自动读取语音开关键。")
+            }
             Text("点入 Mac 输入框，轻点语音键，等听写提示出现再说，再点一次结束。")
                 .foregroundStyle(.secondary)
             if phoneDictation {
-                Text("需 macOS 14.2 以上。先为微信输入法开启「仅系统录音」并重启输入法。在 Mac 云板菜单点「配置 iPhone 麦克风」，再到微信输入法选择「云板 iPhone 麦克风」。")
-                    .foregroundStyle(.secondary)
+                if client.voiceInput != nil && !client.supportsPhoneMicrophone {
+                    Text("手机收音需要在 Mac 云板配置豆包输入法或微信输入法。")
+                        .foregroundStyle(.orange)
+                } else {
+                    Text("需 macOS 14.2 以上。为所选输入法开启「仅系统录音」并重启它。在 Mac 云板点「iPhone 麦」，再到输入法选择「云板 iPhone 麦克风」。")
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .font(.footnote)
@@ -185,7 +209,7 @@ extension ContentView {
             } header: {
                 Text("语音输入")
             } footer: {
-                Text(phoneDictation ? "声音加密传至 Mac，不更改系统默认输入。单次最长 5 分钟。" : "不用微信输入法？点「输入文字」，用 iPhone 系统键盘听写，再点纸飞机传送。")
+                Text(phoneDictation ? "声音加密传至 Mac，不更改系统默认输入。单次最长 5 分钟。" : "想先核对文字，可点「输入文字」，用 iPhone 系统键盘听写，再点纸飞机传送。")
             }
             Section {
                 NavigationLink {

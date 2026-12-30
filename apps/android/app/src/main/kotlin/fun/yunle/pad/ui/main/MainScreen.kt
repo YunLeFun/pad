@@ -89,6 +89,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -931,16 +932,21 @@ private fun MacroDeckSection(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f)) {
                 val voiceActive = state.voiceInputActive || state.phoneMicActive
+                val voiceKey = state.voiceInput?.let { it.shortcut ?: "待配置" } ?: "F6"
+                val voiceIcon = remember(state.voiceInput) {
+                    state.voiceInput?.iconPNG?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+                }
                 DeckKeyButton(
                     title = when {
                         state.phoneMicRecording -> "停止录音"
                         state.phoneMicActive -> "正在连接…"
                         state.voiceInputActive -> "停止听写"
                         state.settings.phoneMicrophone -> "手机语音"
-                        else -> "语音输入"
+                        else -> state.voiceInput?.name ?: "语音输入"
                     },
-                    subtitle = if (state.settings.phoneMicrophone) "Phone Mic" else "F6",
+                    subtitle = if (state.settings.phoneMicrophone && !state.voiceInputActive) "手机麦克风" else voiceKey,
                     icon = if (voiceActive) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                    appIcon = voiceIcon.takeUnless { voiceActive || state.settings.phoneMicrophone },
                     style = if (voiceActive) PadDeckButtonStyle.DESTRUCTIVE else PadDeckButtonStyle.ACCENT,
                     colorToken = PadActionColorToken.categoryColor("voice-f6"),
                     palette = palette,
@@ -958,7 +964,8 @@ private fun MacroDeckSection(
                 )
                 DropdownMenu(expanded = showVoiceMenu, onDismissRequest = { showVoiceMenu = false }) {
                     DropdownMenuItem(
-                        text = { Text("Mac 麦克风 (F6)${if (!state.settings.phoneMicrophone) " ✓" else ""}") },
+                        leadingIcon = voiceIcon?.let { { Image(it, null, Modifier.size(24.dp)) } },
+                        text = { Text("Mac 麦克风 ($voiceKey)${if (!state.settings.phoneMicrophone) " ✓" else ""}") },
                         onClick = { onUpdatePhoneMic(false); showVoiceMenu = false }
                     )
                     DropdownMenuItem(
@@ -1362,6 +1369,7 @@ private fun DeckKeyButton(
     title: String,
     subtitle: String,
     icon: ImageVector,
+    appIcon: ImageBitmap? = null,
     style: PadDeckButtonStyle = PadDeckButtonStyle.STANDARD,
     colorToken: PadActionColorToken = PadActionColorToken.Blue,
     palette: PadActionPalette = PadActionPalette.COLORFUL,
@@ -1430,7 +1438,11 @@ private fun DeckKeyButton(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Icon(icon, contentDescription = title, tint = keyColors.icon, modifier = Modifier.size(16.dp))
+                if (appIcon != null) {
+                    Image(appIcon, contentDescription = null, modifier = Modifier.size(22.dp))
+                } else {
+                    Icon(icon, contentDescription = title, tint = keyColors.icon, modifier = Modifier.size(16.dp))
+                }
                 Text(
                     title,
                     color = keyColors.label,

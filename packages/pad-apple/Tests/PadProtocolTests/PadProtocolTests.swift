@@ -178,6 +178,21 @@ struct PadProtocolTests {
         .hello(clientID: "phone", clientName: "Phone", protocolVersion: 1))
 }
 
+@Test func voiceMetadataIsOptionalAndIgnoredByOlderClients() throws {
+    enum Legacy: Codable, Equatable {
+        case hostState(hostName: String, appName: String, voiceInputActive: Bool?)
+    }
+    let legacy = Legacy.hostState(hostName: "Mac", appName: "Finder", voiceInputActive: true)
+    let modern = PadCommand.hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: nil,
+        voiceInputActive: true, voiceInput: .init(name: "豆包输入法", shortcut: "右⌥", iconPNG: Data([1, 2, 3])))
+    let data = try JSONEncoder().encode(modern)
+    #expect(try JSONDecoder().decode(Legacy.self, from: data) == legacy)
+    #expect(try PadFrameCodec.decodePayload(data) == modern)
+    #expect(try PadFrameCodec.decodePayload(JSONEncoder().encode(legacy)) ==
+        .hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: nil, voiceInputActive: true))
+    #expect(PadCommand.voiceTrigger == .keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false))
+}
+
 @Test func clipboardShortcutsAndLegacyHostState() throws {
     #expect(PadDeckProfile.copy.command == .keyTap(keyCode: .c, modifiers: [.command], emitModifierFlagsChanged: true))
     #expect(PadDeckProfile.paste.command == .keyTap(keyCode: .v, modifiers: [.command], emitModifierFlagsChanged: true))
@@ -190,7 +205,7 @@ struct PadProtocolTests {
     let withMedia = PadCommand.hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: nil, extendedKeys: true, mediaKeys: true)
     let mediaDecoded = try buffer.append(PadFrameCodec.encode(withMedia))
     #expect(mediaDecoded == [withMedia])
-    if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _, _, _) = try PadFrameCodec.decodePayload(legacy) {
+    if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _, _, _, _) = try PadFrameCodec.decodePayload(legacy) {
         #expect(mediaKeys == nil)
         #expect(imagePaste == nil)
         #expect(screenCapture == nil)
@@ -512,7 +527,7 @@ func liveViewProtocolRoundTrip() throws {
     {"hostState":{"hostName":"OldMac","appName":"Finder","bundleIdentifier":"com.apple.finder"}}
     """
     let legacyCommand = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
-    if case let .hostState(hostName, appName, bundleID, _, _, _, _, _, liveView, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _, _, _) = legacyCommand {
+    if case let .hostState(hostName, appName, bundleID, _, _, _, _, _, liveView, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _, _, _, _) = legacyCommand {
         #expect(hostName == "OldMac")
         #expect(appName == "Finder")
         #expect(bundleID == "com.apple.finder")
@@ -583,7 +598,7 @@ func appSwitcherProtocolRoundTrip() throws {
 
     let legacyJSON = #"{"hostState":{"hostName":"OldMac","appName":"Finder"}}"#
     let legacy = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
-    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _, _, _) = legacy {
+    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, appSwitcher, _, _, _, _, _, _, _, _, _, _, _, _) = legacy {
         #expect(appSwitcher == nil)
     } else {
         Issue.record("Expected legacy hostState")
@@ -648,7 +663,7 @@ func focusNavigationProtocolRoundTrip() throws {
 
     let legacyJSON = #"{"hostState":{"hostName":"OldMac","appName":"Finder"}}"#
     let legacy = try JSONDecoder().decode(PadCommand.self, from: Data(legacyJSON.utf8))
-    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, focusNavigation, _, _, _, _, _, _, _) = legacy {
+    if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, focusNavigation, _, _, _, _, _, _, _, _) = legacy {
         #expect(focusNavigation == nil)
     } else {
         Issue.record("Expected legacy hostState")

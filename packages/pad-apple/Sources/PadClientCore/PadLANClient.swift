@@ -333,6 +333,7 @@ public final class PadLANClient {
     #endif
 
     public internal(set) var voiceInputActive = false
+    public internal(set) var voiceInput: PadVoiceInput?
     public internal(set) var supportsComposerFocus = false
     public private(set) var supportsSleepControl = false
     public private(set) var supportsWakeDisplay = false
@@ -1166,6 +1167,7 @@ public final class PadLANClient {
         supportsPhoneMicrophone = false
         stopPhoneMicrophone()
         voiceInputActive = false
+        voiceInput = nil
         supportsComposerFocus = false
         wakeDisplaySession = nil
         supportsSleepControl = false
@@ -1390,7 +1392,7 @@ public final class PadLANClient {
                     expectedSessionID: sessionID
                 )
             }
-        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, voiceInputActive, appSwitcher, codexThreads, phoneMicrophone, codexSelection, focusNavigation, filePaste, codexArchive, smartAction, dialogPrompts, bluetoothReminders, wakeDisplay, sleepControl):
+        case let .hostState(_, appName, bundleIdentifier, icon, extendedKeys, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, voiceInputActive, appSwitcher, codexThreads, phoneMicrophone, codexSelection, focusNavigation, filePaste, codexArchive, smartAction, dialogPrompts, bluetoothReminders, wakeDisplay, sleepControl, voiceInput):
             supportsPhoneMicrophone = phoneMicrophone == true
             supportsFilePaste = filePaste == true
             supportsImagePaste = imagePaste == true
@@ -1398,6 +1400,10 @@ public final class PadLANClient {
             supportsMediaKeys = mediaKeys == true
             supportsScreenCapture = screenCapture == true
             self.voiceInputActive = voiceInputActive == true
+            self.voiceInput = voiceInput.map {
+                PadVoiceInput(name: $0.name, shortcut: $0.shortcut,
+                              iconPNG: $0.iconPNG.flatMap { $0.count <= 16_384 ? $0 : nil })
+            }
             supportsComposerFocus = composerFocus == true
             supportsBracketKeys = bracketKeys == true
             supportsLiveView = liveView == true

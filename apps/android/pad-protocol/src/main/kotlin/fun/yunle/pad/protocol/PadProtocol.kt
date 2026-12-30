@@ -347,6 +347,15 @@ data class PadFileChunk(
     }
 }
 
+data class PadVoiceInput(val name: String, val shortcut: String?, val iconPNG: ByteArray? = null) {
+    override fun equals(other: Any?): Boolean =
+        other is PadVoiceInput && name == other.name && shortcut == other.shortcut &&
+            iconPNG.contentEquals(other.iconPNG)
+
+    override fun hashCode(): Int =
+        31 * (31 * name.hashCode() + (shortcut?.hashCode() ?: 0)) + iconPNG.contentHashCode()
+}
+
 /**
  * Wire command exchanged between the Android controller and macOS host.
  */
@@ -472,7 +481,8 @@ sealed class PadCommand {
         val dialogPrompts: Boolean? = null,
         val bluetoothReminders: Boolean? = null,
         val wakeDisplay: Boolean? = null,
-        val sleepControl: Boolean? = null
+        val sleepControl: Boolean? = null,
+        val voiceInput: PadVoiceInput? = null
     ) : PadCommand() {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -500,7 +510,8 @@ sealed class PadCommand {
                 dialogPrompts == other.dialogPrompts &&
                 bluetoothReminders == other.bluetoothReminders &&
                 wakeDisplay == other.wakeDisplay &&
-                sleepControl == other.sleepControl
+                sleepControl == other.sleepControl &&
+                voiceInput == other.voiceInput
         }
         override fun hashCode(): Int {
             var r = hostName.hashCode()
@@ -509,6 +520,7 @@ sealed class PadCommand {
             r = 31 * r + (iconPNG?.contentHashCode() ?: 0)
             r = 31 * r + (liveView?.hashCode() ?: 0)
             r = 31 * r + (focusNavigation?.hashCode() ?: 0)
+            r = 31 * r + (voiceInput?.hashCode() ?: 0)
             return r
         }
     }

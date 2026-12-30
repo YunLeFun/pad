@@ -48,7 +48,7 @@ enum YunPadVoiceTriggerMode: String, AppEnum, Sendable {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "语音方式"
     static let caseDisplayRepresentations: [YunPadVoiceTriggerMode: DisplayRepresentation] = [
         .current: "跟随云板设置",
-        .macVoice: "Mac 语音（F6）",
+        .macVoice: "Mac 语音",
         .phoneDictation: "iPhone 麦克风"
     ]
 
@@ -63,7 +63,7 @@ enum YunPadVoiceTriggerMode: String, AppEnum, Sendable {
 
 struct TriggerYunPadVoiceInputIntent: AppIntent {
     static let title: LocalizedStringResource = "触发云板语音输入"
-    static let description = IntentDescription("使用电脑或手机麦克风，在电脑上触发语音输入（F6）。")
+    static let description = IntentDescription("使用电脑或手机麦克风，按 Mac 云板的语音配置触发听写。")
     static let openAppWhenRun: Bool = true
 
     @Parameter(title: "语音方式", default: .current)
@@ -125,7 +125,7 @@ extension PadActionButtonAction {
     var displayName: String {
         switch self {
         case .voice: "语音输入（跟随默认）"
-        case .macVoice: "Mac 语音（F6）"
+        case .macVoice: "Mac 语音"
         case .phoneDictation: "iPhone 麦克风"
         case .returnKey: "发送回车"
         case .undo: "撤回"
@@ -149,11 +149,11 @@ extension PadActionButtonAction {
     func subtitle(phoneDictation: Bool) -> String {
         switch self {
         case .voice:
-            phoneDictation ? "当前默认：用 iPhone 麦克风触发 Mac 听写" : "当前默认：向 Mac 发送 F6"
+            phoneDictation ? "当前默认：用 iPhone 麦克风触发 Mac 听写" : "当前默认：用 Mac 麦克风触发听写"
         case .macVoice:
-            "向 Mac 发送 F6 开始或结束语音输入"
+            "使用 Mac 上配置的语音快捷键开始或结束听写"
         case .phoneDictation:
-            "将 iPhone 声音传至 Mac，触发微信输入法听写"
+            "将 iPhone 声音传至 Mac，触发所选输入法听写"
         case .returnKey:
             "使用主面板当前的回车按键设置"
         case .undo:

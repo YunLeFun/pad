@@ -142,6 +142,15 @@ private final class FakeHostTransport: PadHostSessionTransport, @unchecked Senda
         lock.withLock { _sentCommands }
     }
 
+    var lastVoiceInput: PadVoiceInput? {
+        for command in sentCommands.reversed() {
+            if case let .hostState(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, input) = command {
+                return input
+            }
+        }
+        return nil
+    }
+
     var isClosed: Bool {
         lock.withLock { _closed }
     }
@@ -162,6 +171,16 @@ private final class FakeHostTransport: PadHostSessionTransport, @unchecked Senda
 private final class RecordingExecutor: PadCommandExecutor, @unchecked Sendable {
     private let lock = NSLock()
     private var _commands: [PadCommand] = []
+    private var _voiceShortcuts: [MacVoiceShortcut] = []
+
+    var voiceShortcuts: [MacVoiceShortcut] { lock.withLock { _voiceShortcuts } }
+
+    func executeVoiceShortcut(_ shortcut: MacVoiceShortcut) -> PadCommandExecutionResult {
+        lock.withLock {
+            _voiceShortcuts.append(shortcut)
+            return _nextResult
+        }
+    }
     private var _nextResult = PadCommandExecutionResult(ok: true)
     private var _releaseCount = 0
 
@@ -638,6 +657,151 @@ struct PadHostInjectorTests {
 @Suite("PadHostCore Server Trust")
 struct PadHostServerTrustTests {
     @Test @MainActor
+    func voiceResolvesAtTriggerAfterAuthorizationAndPreservesOtherCommands() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { cleanupTestDefaults(defaults, suite: suite) }
+        let executor = RecordingExecutor()
+        let server = PadLANServer(executor: executor, defaults: defaults, hostNameProvider: { "Mac" },
+                                  observeWorkspace: false, commandScheduler: { $0() })
+        defer { server.stop() }
+        let first = try #require(MacVoiceShortcut(keyCodes: [61]))
+        let second = try #require(MacVoiceShortcut(keyCodes: [59, 58, 9]))
+        var detected: MacVoiceShortcut? = first
+        server.readVoiceShortcut = { method in
+            #expect(method == .doubao)
+            guard let detected else { throw VoiceShortcutReader.Failure.disabled }
+            return detected
+        }
+        server.configureVoice(.doubao)
+        let transport = FakeHostTransport()
+        let session = UUID()
+        server.registerSession(id: session, transport: transport)
+        server.handleIncomingCommand(.hello(clientID: "phone-123", clientName: "Phone",
+            protocolVersion: PadServiceConstants.protocolVersion), from: session)
+        server.handleIncomingCommand(.voiceTrigger, from: session)
+        #expect(executor.voiceShortcuts.isEmpty)
+        server.approvePendingDevice()
+        server.triggerLocal(.voiceTrigger)
+        detected = second
+        server.handleIncomingCommand(.voiceTrigger, from: session)
+        #expect(executor.voiceShortcuts == [first, second])
+        #expect(transport.lastVoiceInput?.name == "豆包输入法")
+        #expect(transport.lastVoiceInput?.shortcut == second.label)
+
+        let modified = PadCommand.keyTap(keyCode: .f6, modifiers: .control, emitModifierFlagsChanged: true)
+        server.handleIncomingCommand(modified, from: session)
+        #expect(executor.commands == [modified])
+
+        detected = nil
+        server.handleIncomingCommand(.voiceTrigger, from: session)
+        #expect(executor.voiceShortcuts == [first, second])
+        #expect(server.voice.issue != nil)
+        #expect(!server.voice.supportsPhoneMicrophone)
+        server.configureVoice(.doubao, manual: first)
+        server.handleIncomingCommand(.voiceTrigger, from: session)
+        #expect(executor.voiceShortcuts == [first, second, first])
+
+        executor.setNextResult(.init(ok: false, message: "Unable to post keyboard events"))
+        server.handleIncomingCommand(.voiceTrigger, from: session)
+        try await requireEventually {
+            transport.sentCommands.contains(.smartActionFailed(message: "Unable to post keyboard events"))
+        }
+    }
+
+    @Test @MainActor
+    func voiceMetadataFollowsSelectionAndReconnect() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { cleanupTestDefaults(defaults, suite: suite) }
+        let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults,
+                                  hostNameProvider: { "Mac" }, observeWorkspace: false)
+        defer { server.stop() }
+        let rightOption = try #require(MacVoiceShortcut(keyCodes: [61]))
+        let firstIcon = Data([1, 2]), secondIcon = Data([3, 4])
+        server.appIconCache[try #require(MacVoiceInputMethod.doubao.bundleIdentifier)] = firstIcon
+        server.appIconCache[try #require(MacVoiceInputMethod.weType.bundleIdentifier)] = secondIcon
+        var detected: MacVoiceShortcut?
+        server.readVoiceShortcut = { _ in
+            guard let detected else { throw VoiceShortcutReader.Failure.unavailable }
+            return detected
+        }
+        server.selectVoiceInputMethod(.doubao)
+        let hello = PadCommand.hello(clientID: "voice-phone", clientName: "Phone",
+                                     protocolVersion: PadServiceConstants.protocolVersion)
+        let first = FakeHostTransport(), firstID = UUID()
+        server.registerSession(id: firstID, transport: first)
+        server.handleIncomingCommand(hello, from: firstID)
+        #expect(first.lastVoiceInput == nil)
+        detected = rightOption
+        server.approvePendingDevice()
+        #expect(first.lastVoiceInput == PadVoiceInput(name: "豆包输入法", shortcut: "右⌥", iconPNG: firstIcon))
+
+        server.configureVoice(.weType, manual: .f6)
+        #expect(first.lastVoiceInput == PadVoiceInput(name: "微信输入法", shortcut: "F6", iconPNG: secondIcon))
+        server.configureVoice(.other, manual: .f6)
+        #expect(first.lastVoiceInput == PadVoiceInput(name: "其他听写工具", shortcut: "F6"))
+        server.selectVoiceInputMethod(.doubao)
+        server.sessionDidClose(firstID)
+        detected = .f6
+        let next = FakeHostTransport(), nextID = UUID()
+        server.registerSession(id: nextID, transport: next)
+        server.handleIncomingCommand(hello, from: nextID)
+        #expect(next.lastVoiceInput == PadVoiceInput(name: "豆包输入法", shortcut: "F6", iconPNG: firstIcon))
+        #expect(first.lastVoiceInput?.shortcut == "右⌥")
+    }
+
+    @Test @MainActor
+    func phoneRelayPinsInputMethodAndShortcutUntilStop() throws {
+        final class Route: MicrophoneRoute {
+            var hasReader = true
+            var closed = false
+            func prepare() -> String? { nil }
+            func write(_ pcm: Data, first: Bool) -> Bool { true }
+            func close() { closed = true }
+        }
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { cleanupTestDefaults(defaults, suite: suite) }
+        let executor = RecordingExecutor()
+        let server = PadLANServer(executor: executor, defaults: defaults, hostNameProvider: { "Mac" },
+                                  observeWorkspace: false, commandScheduler: { $0() })
+        defer { server.stop() }
+        let shortcut = try #require(MacVoiceShortcut(keyCodes: [61]))
+        let route = Route()
+        server.makeMicrophoneRoute = { method in
+            #expect(method == .doubao)
+            return route
+        }
+        server.readVoiceShortcut = { _ in shortcut }
+        server.configureVoice(.doubao)
+        let transport = FakeHostTransport()
+        let session = UUID(), id = UUID()
+        server.registerSession(id: session, transport: transport)
+        server.handleIncomingCommand(.hello(clientID: "phone-123", clientName: "Phone",
+            protocolVersion: PadServiceConstants.protocolVersion), from: session)
+        server.approvePendingDevice()
+        let phone = MicrophoneWire()
+        server.prepareMicrophoneSetup()
+        server.handleIncomingCommand(.microphoneStart(id: id, publicKey: phone.publicKey), from: session)
+        guard case let .microphoneReady(_, peer) = transport.sentCommands.last else {
+            Issue.record("Missing microphone offer")
+            return
+        }
+        #expect(executor.voiceShortcuts.isEmpty)
+        var channel = try phone.channel(peer: peer, id: id)
+        let packet = try channel.seal(Data([0, 0, 0, 0]))
+        server.handleIncomingCommand(.microphoneAudio(id: id, packet: packet), from: session)
+        #expect(executor.voiceShortcuts == [shortcut])
+        server.readVoiceShortcut = { _ in .f6 }
+        server.configureVoice(.weType)
+        server.refreshVoiceShortcut()
+        #expect(server.voice.method == .doubao)
+        server.handleIncomingCommand(.microphoneStop(id: id, error: nil), from: session)
+        #expect(executor.voiceShortcuts == [shortcut, shortcut])
+        server.triggerLocal(.voiceTrigger)
+        #expect(route.closed)
+        #expect(executor.voiceShortcuts == [shortcut, shortcut, .f6])
+    }
+
+    @Test @MainActor
     func microphoneRequiresApprovalAndValidAudio() throws {
         final class Route: MicrophoneRoute {
             var hasReader = true
@@ -654,7 +818,7 @@ struct PadHostServerTrustTests {
         let server = PadLANServer(executor: executor, defaults: defaults, hostNameProvider: { "Mac" },
                                   observeWorkspace: false, commandScheduler: { $0() })
         let route = Route()
-        server.makeMicrophoneRoute = { route }
+        server.makeMicrophoneRoute = { _ in route }
         let session = UUID(), id = UUID()
         let phone = MicrophoneWire()
         let transport = FakeHostTransport()
@@ -666,32 +830,31 @@ struct PadHostServerTrustTests {
         #expect(!route.prepared)
         server.approvePendingDevice()
         let setup = Route()
-        server.makeMicrophoneRoute = { setup }
+        server.makeMicrophoneRoute = { _ in setup }
         server.prepareMicrophoneSetup()
         server.handleIncomingCommand(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false), from: session)
         #expect(setup.closed && !server.configuringMicrophone)
-        #expect(executor.commands.count == 1)
-        server.makeMicrophoneRoute = { route }
+        #expect(executor.voiceShortcuts == [.f6])
+        server.makeMicrophoneRoute = { _ in route }
         server.handleIncomingCommand(start, from: session)
         guard case let .microphoneReady(token, peer) = transport.sentCommands.last else {
             Issue.record("Missing microphone offer")
             return
         }
         #expect(token == id)
-        #expect(executor.commands.count == 1)
+        #expect(executor.voiceShortcuts == [.f6])
         var channel = try phone.channel(peer: peer, id: id)
         let pcm = Data([1, 2, 3, 4])
         let packet = try channel.seal(pcm)
         server.handleIncomingCommand(.microphoneAudio(id: UUID(), packet: packet), from: session)
-        #expect(executor.commands.count == 1)
+        #expect(executor.voiceShortcuts == [.f6])
         server.handleIncomingCommand(.microphoneAudio(id: id, packet: packet), from: session)
         server.handleIncomingCommand(.microphoneAudio(id: id, packet: try channel.seal(pcm)), from: session)
-        let f6 = PadCommand.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false)
         #expect(route.samples == pcm + pcm)
-        #expect(executor.commands == [f6, f6])
+        #expect(executor.voiceShortcuts == [.f6, .f6])
         server.stop()
         #expect(route.closed)
-        #expect(executor.commands == [f6, f6, f6])
+        #expect(executor.voiceShortcuts == [.f6, .f6, .f6])
     }
 
     @Test @MainActor
@@ -708,10 +871,10 @@ struct PadHostServerTrustTests {
         defer { cleanupTestDefaults(defaults, suite: suite) }
         let server = PadLANServer(executor: RecordingExecutor(), defaults: defaults,
                                   hostNameProvider: { "Mac" }, observeWorkspace: false)
-        server.makeMicrophoneRoute = { route }
+        server.makeMicrophoneRoute = { _ in route }
         server.prepareMicrophoneSetup()
         #expect(server.configuringMicrophone)
-        let mic = try PhoneMicrophone(id: UUID(), peer: MicrophoneWire().publicKey, route: route)
+        let mic = try PhoneMicrophone(id: UUID(), peer: MicrophoneWire().publicKey, route: route, shortcut: .f6)
         #expect(!mic.readerTimedOut(at: .now + .seconds(10)))
         mic.markTriggered()
         #expect(!mic.readerTimedOut(at: .now))
@@ -1498,7 +1661,7 @@ struct PadHostMediaKeyTests {
         server.approvePendingDevice()
 
         let advertisedMediaKeys = trustedTransport.sentCommands.contains { command in
-            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, _, appSwitcher, _, _, _, _, _, _, _, _, _, wakeDisplay, sleepControl) = command {
+            if case let .hostState(_, _, _, _, _, mediaKeys, imagePaste, screenCapture, liveView, bracketKeys, composerFocus, _, appSwitcher, _, _, _, _, _, _, _, _, _, wakeDisplay, sleepControl, _) = command {
                 return sleepControl == true && wakeDisplay == true && mediaKeys == true && imagePaste == true && screenCapture == true && liveView == true && bracketKeys == true && composerFocus == true && appSwitcher == true
             }
             return false

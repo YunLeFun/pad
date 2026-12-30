@@ -161,97 +161,6 @@ extension PadLANServer {
         }
     }
 
-    // MARK: - Phone Microphone Relay
-
-    /// Publish silence for device selection without requesting audio from the phone.
-    public func prepareMicrophoneSetup() {
-        guard !configuringMicrophone else { return }
-        guard microphone == nil, retiringMic == nil else {
-            microphoneSetupError = "请先结束手机收音。"
-            return
-        }
-        let route = makeMicrophoneRoute()
-        microphoneSetupError = route.prepare()
-        guard microphoneSetupError == nil else {
-            route.close()
-            return
-        }
-        setupRoute = route
-        setupTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(120))
-            guard !Task.isCancelled else { return }
-            self?.cancelMicrophoneSetup()
-        }
-    }
-
-    public func cancelMicrophoneSetup() {
-        setupTimer?.cancel()
-        setupTimer = nil
-        setupRoute?.close()
-        setupRoute = nil
-        microphoneSetupError = nil
-    }
-
-    func finishMicrophone(error: String? = nil, notify: Bool = true, ended: Bool = false) {
-        guard let mic = microphone else { return }
-        microphone = nil
-        microphoneWatchdog?.cancel()
-        if notify, let id = authorizedSessionID, let session = sessions[id] {
-            send(.microphoneStop(id: mic.id, error: error), to: session)
-        }
-        if mic.triggered && !ended {
-            enqueue(Self.voiceKey)
-        }
-        // Give WeType time to release its input before removing the aggregate.
-        if mic.triggered && notify && !ended {
-            retiringMic = mic
-            Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(350))
-                guard self?.retiringMic === mic else { return }
-                mic.route.close()
-                self?.retiringMic = nil
-            }
-        } else {
-            mic.route.close()
-        }
-    }
-
-    func beginMicrophone(id: UUID, peer: Data, on session: ClientSession) {
-        guard microphone == nil, retiringMic == nil, voiceInputActive != true,
-              let mic = try? PhoneMicrophone(id: id, peer: peer, route: setupRoute ?? makeMicrophoneRoute()) else {
-            send(.microphoneStop(id: id, error: "请先结束当前听写，稍后重试。"), to: session)
-            return
-        }
-        microphone = mic
-        if setupRoute != nil {
-            setupRoute = nil
-            cancelMicrophoneSetup()
-        } else if let error = mic.route.prepare() {
-            finishMicrophone(error: error)
-            return
-        }
-        send(.microphoneReady(id: id, publicKey: mic.wire.publicKey), to: session)
-        microphoneWatchdog = Task { [weak self, weak mic] in
-            let deadline = ContinuousClock.now + .seconds(300)
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard let self, let mic, self.microphone === mic else { return }
-                if mic.readerTimedOut(at: .now) {
-                    self.finishMicrophone(error: "未接通云板麦克风。请在 Mac 云板菜单点「配置 iPhone 麦克风」，检查微信输入法的设备选择和仅系统录音权限。", ended: self.voiceInputActive != true)
-                    return
-                }
-                if ContinuousClock.now > deadline {
-                    self.finishMicrophone(error: "本次收音已达 5 分钟，请重新开始。")
-                    return
-                }
-                if mic.lastPacket.duration(to: .now) > .seconds(5) {
-                    self.finishMicrophone(error: "iPhone 麦克风已超时，请重新开始。")
-                    return
-                }
-            }
-        }
-    }
-
     // MARK: - Frontmost App & Running Apps
 
     func observeFrontmostApp() {
@@ -268,8 +177,8 @@ extension PadLANServer {
     }
 
     // Render a fixed-size thumbnail instead of transmitting the full app icon.
-    static func thumbnail(_ image: NSImage) -> Data? {
-        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 48, pixelsHigh: 48,
+    static func thumbnail(_ image: NSImage, pixels: Int = 48) -> Data? {
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
             let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
@@ -277,16 +186,19 @@ extension PadLANServer {
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSGraphicsContext.current = context
         context.imageInterpolation = .high
-        image.draw(in: NSRect(x: 0, y: 0, width: 48, height: 48), from: .zero, operation: .copy, fraction: 1)
-        return bitmap.representation(using: .png, properties: [:])
+        image.draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels), from: .zero, operation: .copy, fraction: 1)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { return nil }
+        // Larger voice buttons benefit from a Retina thumbnail within the existing client icon budget.
+        if png.count > 16_384 { return pixels > 48 ? thumbnail(image) : nil }
+        return png
     }
 
-    func cachedIconPNG(for bundleID: String?, fallbackIcon: NSImage?) -> Data? {
+    func cachedIconPNG(for bundleID: String?, fallbackIcon: @autoclosure () -> NSImage?, pixels: Int = 48) -> Data? {
         if let key = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !key.isEmpty {
             if let cached = appIconCache[key] {
                 return cached
             }
-            if let icon = fallbackIcon, let png = Self.thumbnail(icon) {
+            if let icon = fallbackIcon(), let png = Self.thumbnail(icon, pixels: pixels) {
                 if appIconCache.count >= 64, let evictKey = appIconCache.keys.first {
                     appIconCache.removeValue(forKey: evictKey)
                 }
@@ -295,7 +207,7 @@ extension PadLANServer {
             }
             return nil
         }
-        return fallbackIcon.flatMap(Self.thumbnail)
+        return fallbackIcon().flatMap { Self.thumbnail($0, pixels: pixels) }
     }
 
     static func prepareRunningApps(
@@ -571,6 +483,10 @@ extension PadLANServer {
            bundleID.caseInsensitiveCompare(ownBundleID) == .orderedSame {
             return
         }
+        if let settings = voice.method.settingsBundleIdentifier,
+           frontmostBundleID == settings, app?.bundleIdentifier != settings {
+            reloadVoiceShortcut()
+        }
         frontmostApplication = app
         frontmostAppName = app?.localizedName ?? "桌面"
         frontmostBundleID = app?.bundleIdentifier
@@ -594,32 +510,6 @@ extension PadLANServer {
         }
     }
 
-    func monitorVoiceInput(for sessionID: UUID?) {
-        voiceMonitor?.cancel()
-        voiceInputActive = nil
-        guard let sessionID, #available(macOS 14.2, *) else { return }
-        voiceMonitor = Task.detached(priority: .utility) { [weak self] in
-            while !Task.isCancelled, self != nil {
-                let active = WeTypeInput.isActive()
-                let hasMic = await self?.updateVoiceInputAndCheckMic(active, for: sessionID) ?? false
-                // Back off when WeType is not running and no phone mic relay is active.
-                let intervalMs = (active != nil || hasMic) ? 400 : 2500
-                try? await Task.sleep(for: .milliseconds(intervalMs))
-            }
-        }
-    }
-
-    private func updateVoiceInputAndCheckMic(_ active: Bool?, for sessionID: UUID) -> Bool {
-        if authorizedSessionID == sessionID, active != voiceInputActive {
-            if voiceInputActive == true, active == false, microphone?.triggered == true {
-                finishMicrophone(ended: true)
-            }
-            voiceInputActive = active
-            pushHostState()
-        }
-        return microphone != nil
-    }
-
     func pushHostState() {
         guard let authorizedSessionID, let session = sessions[authorizedSessionID] else { return }
         let command = PadCommand.hostState(
@@ -635,8 +525,13 @@ extension PadLANServer {
             bracketKeys: true,
             composerFocus: true,
             voiceInputActive: voiceInputActive,
-            appSwitcher: true, codexThreads: true, phoneMicrophone: true, codexSelection: true,
-            focusNavigation: true, filePaste: true, codexArchive: true, smartAction: true, dialogPrompts: true, bluetoothReminders: true, wakeDisplay: true, sleepControl: true
+            appSwitcher: true, codexThreads: true, phoneMicrophone: voice.supportsPhoneMicrophone, codexSelection: true,
+            focusNavigation: true, filePaste: true, codexArchive: true, smartAction: true, dialogPrompts: true, bluetoothReminders: true, wakeDisplay: true, sleepControl: true,
+            voiceInput: PadVoiceInput(
+                name: voice.method.name,
+                shortcut: voice.shortcut?.label,
+                iconPNG: cachedIconPNG(for: voice.method.bundleIdentifier, fallbackIcon: voice.method.icon, pixels: 80)
+            )
         )
         send(command, to: session)
     }

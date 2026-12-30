@@ -1163,11 +1163,22 @@ func hostVoiceActivity() async throws {
     ))
     try await requireEventually { client.isConnected }
     #expect(!client.voiceInputActive)
+    let doubao = PadVoiceInput(name: "豆包输入法", shortcut: "右⌥", iconPNG: Data([1, 2, 3]))
+    try transport.emitIncoming(.hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: nil,
+                                           voiceInput: doubao))
+    try await requireEventually { client.voiceInput == doubao }
+    #expect(client.voiceShortcutLabel == "右⌥")
+    try transport.emitIncoming(.hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: nil,
+        voiceInput: .init(name: "微信输入法", shortcut: "F6", iconPNG: Data(count: 16_385))))
+    try await requireEventually { client.voiceInput == PadVoiceInput(name: "微信输入法", shortcut: "F6") }
+    #expect(client.voiceShortcutLabel == "F6")
     for active: Bool? in [true, false, true, nil, true] {
         try transport.emitIncoming(.hostState(
             hostName: "Mac", appName: "Finder", bundleIdentifier: nil, voiceInputActive: active
         ))
         try await requireEventually { client.voiceInputActive == (active == true) }
+        #expect(client.voiceInput == nil)
+        #expect(client.voiceShortcutLabel == "F6")
         #expect(client.usesPhoneMicrophone(preferred: true) == (active != true))
         #expect(!client.usesPhoneMicrophone(preferred: false))
         if active == true {
@@ -1180,7 +1191,11 @@ func hostVoiceActivity() async throws {
             #expect(client.microphoneError == nil)
         }
     }
+    try transport.emitIncoming(.hostState(hostName: "Mac", appName: "Finder", bundleIdentifier: nil,
+                                           voiceInput: .init(name: "豆包输入法", shortcut: nil)))
+    try await requireEventually { client.voiceShortcutLabel == "待配置" }
     client.disconnect()
+    #expect(client.voiceInput == nil)
     #expect(!client.voiceInputActive)
 }
 

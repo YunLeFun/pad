@@ -1,12 +1,22 @@
 #if os(macOS)
 import AppKit
+import Carbon.HIToolbox
 import CoreAudio
 
-enum WeTypeInput {
+extension MacVoiceInputMethod {
+    /// Seed an unconfigured Mac from its selected keyboard, never from the order of running processes.
+    @MainActor
+    static var current: Self? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let pointer = TISGetInputSourceProperty(source, kTISPropertyBundleID) else { return nil }
+        let identifier = Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
+        return allCases.first { $0.bundleIdentifier == identifier }
+    }
+
     /// Query process metadata only. Device-wide activity would include calls and meetings.
-    static func isActive(on device: AudioDeviceID? = nil) -> Bool? {
-        guard #available(macOS 14.2, *) else { return nil }
-        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.inputmethod.wetype")
+    func isActive(on device: AudioDeviceID? = nil) -> Bool? {
+        guard #available(macOS 14.2, *), let bundleIdentifier else { return nil }
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
         guard !apps.isEmpty else { return nil }
         return apps.contains { app in
             var pid = app.processIdentifier

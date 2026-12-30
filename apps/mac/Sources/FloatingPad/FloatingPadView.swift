@@ -43,7 +43,6 @@ struct FloatingPadView: View {
     @AppStorage("yunpad.primaryReturn") private var primaryReturnRaw = PadQueueShortcut.enter.rawValue
     @AppStorage("yunpad.codexReturn") private var codexReturnRaw = PadQueueShortcut.enter.rawValue
     @AppStorage("yunpad.overrideCodexReturn") private var overrideCodexReturn = false
-    @AppStorage(MacVoiceTriggerShortcut.storageKey) private var voiceShortcutRaw = MacVoiceTriggerShortcut.f6.rawValue
     @AppStorage("yunpad.appSwitcher.sort") private var appSort = PadAppSort.recent
     @AppStorage("yunpad.appSwitcher.pins") private var appPins = PadAppPins()
 
@@ -94,16 +93,7 @@ struct FloatingPadView: View {
         (profile.kind == .codex && overrideCodexReturn) ? codexReturn : primaryReturn
     }
 
-    private var activeVoiceShortcut: MacVoiceTriggerShortcut {
-        MacVoiceTriggerShortcut.resolve(voiceShortcutRaw)
-    }
-
-    private var voiceShortcutBinding: Binding<MacVoiceTriggerShortcut> {
-        Binding(
-            get: { activeVoiceShortcut },
-            set: { voiceShortcutRaw = $0.rawValue }
-        )
-    }
+    private var voiceShortcutLabel: String { server.voice.localShortcut?.label ?? "待配置" }
 
     private var profileBadgeTitle: String? {
         let candidate: String? = switch profile.kind {
@@ -277,11 +267,12 @@ struct FloatingPadView: View {
 
             pillButton(
                 title: isVoiceActive ? "听写中" : "语音",
-                icon: isVoiceActive ? "waveform" : "mic.fill",
+                icon: "waveform",
+                voiceMethod: isVoiceActive ? nil : server.voice.method,
                 role: isVoiceActive ? .destructiveArmed : .heroAccent,
                 colorToken: .accent
             ) {
-                executeCommand(activeVoiceShortcut.command)
+                executeCommand(.voiceTrigger)
             }
             .contextMenu { voiceContextMenu }
             .popover(
@@ -294,7 +285,7 @@ struct FloatingPadView: View {
             ) {
                 voiceGuidePopover
             }
-            .help("语音输入 (\(activeVoiceShortcut.shortLabel)) · 右键配置")
+            .help("语音输入 (\(voiceShortcutLabel)) · 右键配置")
 
             pillButton(
                 title: compactReturnTitle(for: currentReturn),
@@ -1042,25 +1033,17 @@ struct FloatingPadView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Picker("语音快捷键", selection: voiceShortcutBinding) {
-                        ForEach(MacVoiceTriggerShortcut.allCases) { shortcut in
-                            Text(shortcut.title).tag(shortcut)
-                        }
-                    }
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .frame(width: 168)
-                }
-
-                HStack {
-                    Spacer()
                     Button {
                         showVoiceGuide = true
                     } label: {
-                        Label("配置微信输入法…", systemImage: "questionmark.circle")
-                            .font(.caption)
+                        Label {
+                            Text("\(server.voice.method.name) · \(voiceShortcutLabel)").font(.caption).lineLimit(1)
+                        } icon: {
+                            VoiceMethodIcon(method: server.voice.method, size: 16)
+                        }
                     }
                     .buttonStyle(.link)
+                    .popover(isPresented: $showVoiceGuide) { voiceGuidePopover }
                 }
 
                 Toggle("随前台应用自动切换布局", isOn: Bindable(store).autoFollowAppProfile)
@@ -1400,42 +1383,15 @@ struct FloatingPadView: View {
         }
     }
 
-    @ViewBuilder
     private var voiceContextMenu: some View {
-        Button {
-            showVoiceGuide = true
-        } label: {
-            Label("语音输入配置引导…", systemImage: "questionmark.circle")
-        }
-        Button {
-            WeTypeVoiceSupport.openWeTypeSettings()
-        } label: {
-            Label(
-                WeTypeVoiceSupport.hasInstalledWeType ? "打开微信输入法设置" : "打开键盘设置",
-                systemImage: "gearshape"
-            )
-        }
-        Divider()
-        Section("语音触发快捷键") {
-            let current = activeVoiceShortcut
-            ForEach(MacVoiceTriggerShortcut.allCases) { option in
-                Button {
-                    voiceShortcutRaw = option.rawValue
-                } label: {
-                    if option == current {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
-                }
-            }
-        }
+        VoiceContextMenu(server: server, showGuide: $showVoiceGuide)
     }
 
     private var voiceGuidePopover: some View {
         VoiceSetupGuidePopover(
+            server: server,
             onTestTrigger: {
-                executeCommand(activeVoiceShortcut.command)
+                executeCommand(.voiceTrigger)
             },
             onDismiss: {
                 showVoiceGuide = false
@@ -1602,13 +1558,16 @@ struct FloatingPadView: View {
     private func pillButton(
         title: String,
         icon: String,
+        voiceMethod: MacVoiceInputMethod? = nil,
         role: PadKeyRole,
         colorToken: PadActionColorToken,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                if role == .heroPrimary || role == .destructiveArmed {
+                if let voiceMethod {
+                    VoiceMethodIcon(method: voiceMethod, size: 16)
+                } else if role == .heroPrimary || role == .destructiveArmed {
                     Image(systemName: icon)
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.white)
@@ -1682,7 +1641,6 @@ struct FloatingPadView: View {
         let isSensitive = Self.sensitiveActionIDs.contains(item.id)
         let isArmed = isSensitive && armedAction == ArmedSensitiveAction(id: item.id, bundleID: server.frontmostBundleID)
         let currentReturn = activeReturnShortcut
-        let currentVoice = activeVoiceShortcut
 
         let role: PadKeyRole = {
             if isArmed || isVoiceActive { return .destructiveArmed }
@@ -1705,7 +1663,7 @@ struct FloatingPadView: View {
         }()
         let displaySubtitle: String = {
             if isReturn { return currentReturn.rawValue }
-            if isVoice { return currentVoice.shortLabel }
+            if isVoice { return voiceShortcutLabel }
             return button.subtitle
         }()
         let displaySymbol: String = {
@@ -1722,7 +1680,9 @@ struct FloatingPadView: View {
         let label = Group {
             if hero {
                 HStack(spacing: 7) {
-                    if role == .heroPrimary || role == .destructiveArmed {
+                    if isVoice && !isVoiceActive {
+                        VoiceMethodIcon(method: server.voice.method, size: 23)
+                    } else if role == .heroPrimary || role == .destructiveArmed {
                         Image(systemName: displaySymbol)
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
@@ -1782,7 +1742,7 @@ struct FloatingPadView: View {
                     if isReturn {
                         executeCommand(currentReturn.command)
                     } else if isVoice {
-                        executeCommand(currentVoice.command)
+                        executeCommand(.voiceTrigger)
                     } else {
                         handleDeckAction(item)
                     }
@@ -1817,7 +1777,7 @@ struct FloatingPadView: View {
                 }
             }
         }
-        .help(isVoice ? "语音输入 (\(currentVoice.shortLabel)) · 右键切换或查看配置引导" : "\(displayTitle) (\(displaySubtitle))")
+        .help(isVoice ? "语音输入 (\(voiceShortcutLabel)) · 右键切换或查看配置引导" : "\(displayTitle) (\(displaySubtitle))")
         .accessibilityLabel("\(displayTitle) \(displaySubtitle)")
     }
 

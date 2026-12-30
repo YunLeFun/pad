@@ -5,12 +5,7 @@ import SwiftUI
 /// Always-visible row of common local keycap triggers using the unified YunPad button style and palette.
 struct QuickTriggerBar: View {
     let server: PadLANServer
-    @AppStorage(MacVoiceTriggerShortcut.storageKey) private var voiceShortcutRaw = MacVoiceTriggerShortcut.f6.rawValue
     @State private var showVoiceGuide = false
-
-    private var activeVoiceShortcut: MacVoiceTriggerShortcut {
-        MacVoiceTriggerShortcut.resolve(voiceShortcutRaw)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -27,11 +22,12 @@ struct QuickTriggerBar: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("查看微信输入法语音快捷键配置引导")
+                .help("选择听写工具与语音快捷键")
                 .popover(isPresented: $showVoiceGuide, arrowEdge: .bottom) {
                     VoiceSetupGuidePopover(
+                        server: server,
                         onTestTrigger: {
-                            sendFromPopover(activeVoiceShortcut.command)
+                            sendFromPopover(.voiceTrigger)
                         },
                         onDismiss: {
                             showVoiceGuide = false
@@ -41,43 +37,17 @@ struct QuickTriggerBar: View {
             }
 
             HStack(spacing: 6) {
-                keycapButton(title: "语音", icon: "mic.fill", keyLabel: activeVoiceShortcut.shortLabel, colorToken: .accent) {
-                    sendFromPopover(activeVoiceShortcut.command)
+                keycapButton(title: server.voiceInputActive == true ? "停止" : "语音", icon: "waveform",
+                             voiceMethod: server.voiceInputActive == true ? nil : server.voice.method,
+                             keyLabel: server.voice.localShortcut?.label, colorToken: .accent) {
+                    sendFromPopover(.voiceTrigger)
                 }
-                .contextMenu {
-                    Button {
-                        showVoiceGuide = true
-                    } label: {
-                        Label("语音输入配置引导…", systemImage: "questionmark.circle")
-                    }
-                    Button {
-                        WeTypeVoiceSupport.openWeTypeSettings()
-                    } label: {
-                        Label(
-                            WeTypeVoiceSupport.hasInstalledWeType ? "打开微信输入法设置" : "打开键盘设置",
-                            systemImage: "gearshape"
-                        )
-                    }
-                    Divider()
-                    Section("语音触发快捷键") {
-                        let current = activeVoiceShortcut
-                        ForEach(MacVoiceTriggerShortcut.allCases) { option in
-                            Button {
-                                voiceShortcutRaw = option.rawValue
-                            } label: {
-                                if option == current {
-                                    Label(option.title, systemImage: "checkmark")
-                                } else {
-                                    Text(option.title)
-                                }
-                            }
-                        }
-                    }
-                }
+                .contextMenu { VoiceContextMenu(server: server, showGuide: $showVoiceGuide) }
+                .help(server.voice.issue ?? "\(server.voice.method.name) · 右键配置")
                 keycapButton(title: "Fn", icon: "fn", keyLabel: nil, colorToken: .indigo) {
                     sendFromPopover(.modifierTap(keyCode: .secondaryFn))
                 }
-                .help("模拟单按 Fn，可能触发系统功能。微信输入法建议使用 F6。")
+                .help("模拟单按 Fn，可能触发系统功能。")
                 keycapButton(title: "回车", icon: "return", keyLabel: nil, colorToken: .accent) {
                     sendFromPopover(.keyTap(keyCode: .returnKey, modifiers: [], emitModifierFlagsChanged: false))
                 }
@@ -101,24 +71,31 @@ struct QuickTriggerBar: View {
     private func keycapButton(
         title: String,
         icon: String,
+        voiceMethod: MacVoiceInputMethod? = nil,
         keyLabel: String?,
         colorToken: PadActionColorToken,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .padActionTint(colorToken)
-                    .accessibilityHidden(true)
+                if let voiceMethod {
+                    VoiceMethodIcon(method: voiceMethod, size: 16)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padActionTint(colorToken)
+                        .accessibilityHidden(true)
+                }
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
-                if let keyLabel {
+                if let keyLabel, keyLabel.count <= 5 {
                     Text(keyLabel)
                         .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(.secondary)
                 }
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .frame(maxWidth: .infinity, minHeight: 28)
             .padding(.horizontal, 4)
         }

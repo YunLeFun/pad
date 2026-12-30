@@ -5,6 +5,11 @@ import PadProtocol
 extension PadLANClient {
     // MARK: - Phone Microphone
 
+    public var voiceShortcutLabel: String {
+        guard let voiceInput else { return "F6" }
+        return voiceInput.shortcut ?? "待配置"
+    }
+
     /// Finish the current session before applying the preference for the next one.
     public func usesPhoneMicrophone(preferred: Bool) -> Bool {
         phoneMicrophoneActive || (preferred && !voiceInputActive)
@@ -14,12 +19,14 @@ extension PadLANClient {
         if phoneMicrophoneActive { stopPhoneMicrophone(); return }
         guard isConnected, pendingApprovalRequest == nil else { return }
         if voiceInputActive {
-            _ = send(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false))
+            _ = send(.voiceTrigger)
             return
         }
         #if os(iOS)
         guard supportsPhoneMicrophone else {
-            microphoneError = "请更新 Mac 端云板后再使用 iPhone 麦克风。"
+            microphoneError = voiceInput == nil
+                ? "请更新 Mac 端云板后再使用 iPhone 麦克风。"
+                : "请在 Mac 云板的「语音配置」中设置豆包输入法或微信输入法的快捷键。"
             return
         }
         microphoneError = nil
@@ -206,7 +213,7 @@ extension PadLANClient {
     @discardableResult
     public func send(_ command: PadCommand) -> Bool {
         guard supportsKeyCode(in: command) else { return false }
-        if command == .sleepMac || command == .sleepDisplay { smartActionError = nil }
+        if command == .sleepMac || command == .sleepDisplay || command == .voiceTrigger { smartActionError = nil }
         guard isConnected, let sessionID = activeSessionID else {
             return false
         }
@@ -484,7 +491,8 @@ extension PadLANClient {
         iconPNG: Data?,
         supportsExtendedKeys: Bool = true,
         supportsScreenCapture: Bool = true,
-        supportsLiveView: Bool = true
+        supportsLiveView: Bool = true,
+        voiceInput: PadVoiceInput? = nil
     ) {
         stopBrowsing()
         cancelScheduledReconnect()
@@ -499,6 +507,8 @@ extension PadLANClient {
         self.supportsExtendedKeys = supportsExtendedKeys
         self.supportsScreenCapture = supportsScreenCapture
         self.supportsLiveView = supportsLiveView
+        self.voiceInput = voiceInput
+        self.supportsPhoneMicrophone = voiceInput?.shortcut != nil
         self.supportsAppSwitcher = true
         self.supportsMediaKeys = true
         self.supportsImagePaste = true

@@ -587,7 +587,7 @@ extension ContentView {
         } else if connecting {
             "正在连接 · 轻点取消"
         } else {
-            phone ? "轻点开始 · 长按切换麦克风" : "F6 · 轻点开始 · 长按设置"
+            phone ? "轻点开始 · 长按切换麦克风" : "\(client.voiceShortcutLabel) · 轻点开始 · 长按设置"
         }
         let fill = phone ? PhoneMicrophoneIcon.tint(recording: listening) : (listening ? Color.red : Color.accentColor.opacity(0.14))
         let open = {
@@ -598,6 +598,8 @@ extension ContentView {
             Group {
                 if phone {
                     PhoneMicrophoneIcon(recording: listening)
+                } else if !listening, let icon = client.voiceInput?.iconPNG {
+                    MacAppIcon(data: icon, fallback: "mic.fill", size: 58)
                 } else {
                     Image(systemName: listening ? "waveform" : "mic.fill")
                         .symbolEffect(.variableColor.iterative, options: .repeating, isActive: listening && !reduceMotion)
@@ -646,7 +648,7 @@ extension ContentView {
         .accessibilityLabel("语音输入，" + heroTitle(button))
         .accessibilityAction { performHero(button) }
         .accessibilityAction(named: "切换语音方式") { open() }
-        .accessibilityHint("长按查看微信输入法 F6 设置和切换麦克风")
+        .accessibilityHint("长按查看语音快捷键和切换麦克风")
         .accessibilityIdentifier("yunpad.minimal.voiceHero")
         .popover(
             isPresented: $showVoiceChoices,

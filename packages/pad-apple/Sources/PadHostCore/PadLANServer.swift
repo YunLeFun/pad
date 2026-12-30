@@ -145,6 +145,7 @@ public final class PadLANServer {
     public internal(set) var frontmostBundleID: String?
     public internal(set) var frontmostAppIcon: NSImage?
     public internal(set) var voiceInputActive: Bool?
+    public internal(set) var voice: MacVoiceConfiguration
     public internal(set) var lastError: String?
     public private(set) var lastApprovalStatus: String?
     public private(set) var pendingApprovalRequestID: String?
@@ -255,6 +256,7 @@ public final class PadLANServer {
     @ObservationIgnored var pendingLiveViewStartSessionID: UUID?
     @ObservationIgnored var isLiveViewMouseButtonHeld = false
     @ObservationIgnored var liveViewHeldButtonLeaseTask: Task<Void, Never>?
+    @ObservationIgnored var readVoiceShortcut: (MacVoiceInputMethod) throws -> MacVoiceShortcut = VoiceShortcutReader.read
     @ObservationIgnored var voiceMonitor: Task<Void, Never>?
     @ObservationIgnored var authorizedSessionID: UUID? {
         didSet {
@@ -280,15 +282,14 @@ public final class PadLANServer {
     @ObservationIgnored var localCodexCatalog = CodexThreads.Catalog()
     @ObservationIgnored let runningAppsProvider: (@MainActor () -> [PadRunningApp])?
 
-    @ObservationIgnored var setupRoute: (any MicrophoneRoute)?
+    var setupRoute: (any MicrophoneRoute)?
     @ObservationIgnored var setupTimer: Task<Void, Never>?
     public var configuringMicrophone: Bool { setupRoute != nil }
     public internal(set) var microphoneSetupError: String?
-    @ObservationIgnored var microphone: PhoneMicrophone?
+    var microphone: PhoneMicrophone?
     @ObservationIgnored var microphoneWatchdog: Task<Void, Never>?
-    @ObservationIgnored var makeMicrophoneRoute: () -> any MicrophoneRoute = { NativeTapRoute() }
+    @ObservationIgnored var makeMicrophoneRoute: (MacVoiceInputMethod) -> any MicrophoneRoute = { NativeTapRoute(method: $0) }
     @ObservationIgnored var retiringMic: PhoneMicrophone?
-    static let voiceKey = PadCommand.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false)
 
     public init(
         executor: any PadCommandExecutor = MacCGEventInjector(),
@@ -302,6 +303,7 @@ public final class PadLANServer {
         self.liveViewProvider = liveViewProvider
         self.focusNavProvider = focusNavProvider
         self.defaults = defaults
+        self.voice = MacVoiceConfiguration.load(from: defaults, initialMethod: .current)
         self.hostNameProvider = { Host.current().localizedName ?? "Mac" }
         self.runningAppsProvider = nil
         let queue = self.executorQueue
@@ -327,6 +329,7 @@ public final class PadLANServer {
         self.liveViewProvider = liveViewProvider
         self.focusNavProvider = focusNavProvider
         self.defaults = defaults
+        self.voice = MacVoiceConfiguration.load(from: defaults)
         self.hostNameProvider = hostNameProvider
         self.runningAppsProvider = runningAppsProvider
         let queue = self.executorQueue
@@ -456,6 +459,9 @@ public final class PadLANServer {
         sessions.removeAll()
         sessionTransports.removeAll()
         authorizedSessionID = nil
+        voiceMonitor?.cancel()
+        voiceMonitor = nil
+        voiceInputActive = nil
         pendingDevice = nil
         connectedDeviceName = nil
         connectedClientID = nil
@@ -557,6 +563,10 @@ public final class PadLANServer {
         _ command: PadCommand,
         completion: (@MainActor (PadCommandExecutionResult) -> Void)? = nil
     ) {
+        if command == .voiceTrigger {
+            triggerVoice(local: true, completion: completion)
+            return
+        }
         lastCommandSummary = "本机触发: \(command.summary)"
         let executor = executor
         commandScheduler { [weak self] in
@@ -1102,6 +1112,7 @@ public final class PadLANServer {
             ),
             to: session
         )
+        reloadVoiceShortcut()
         pushHostState()
         guard session.supportsMotion else { return }
         let id = session.id
@@ -1135,15 +1146,9 @@ public final class PadLANServer {
     }
 
     private func handleAuthorizedCommand(_ command: PadCommand, on session: ClientSession) {
-        // A plain F6 uses the Mac microphone. Remove any silent setup device first.
-        if command == Self.voiceKey {
-            if microphone != nil {
-                finishMicrophone()
-                return
-            }
-            cancelMicrophoneSetup()
-            retiringMic?.route.close()
-            retiringMic = nil
+        if command == .voiceTrigger {
+            triggerVoice(local: false)
+            return
         }
         switch command {
         case let .ping(id):
@@ -1160,7 +1165,7 @@ public final class PadLANServer {
             }
             if !mic.triggered {
                 mic.markTriggered()
-                enqueue(Self.voiceKey)
+                enqueueVoice(mic.shortcut, microphoneID: mic.id)
             }
         case let .microphoneStop(id, _):
             if microphone?.id == id { finishMicrophone() }

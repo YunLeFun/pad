@@ -1129,7 +1129,8 @@ struct LiveScreenView: View {
                         phoneMicrophoneButton(compact: false)
                     } else {
                         let stopping = button.id == "voice-f6" && client.voiceInputActive
-                        compactKeyChip(title: stopping ? "停止 Mac 听写" : button.title, legend: button.subtitle) {
+                        compactKeyChip(title: stopping ? "停止 Mac 听写" : button.title,
+                                       legend: button.id == "voice-f6" ? client.voiceShortcutLabel : button.subtitle) {
                             if client.send(button.command) { HapticEngine.shared.play(.keyTap) }
                         }
                     }
@@ -1230,12 +1231,18 @@ struct LiveScreenView: View {
                     } else {
                         Button {
                             HapticEngine.shared.play(.voiceTrigger)
-                            _ = client.send(.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false))
+                            _ = client.send(.voiceTrigger)
                         } label: {
-                            Image(systemName: client.voiceInputActive ? "waveform" : "mic.fill")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(client.voiceInputActive ? Color.red : Color.primary)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            Group {
+                                if !client.voiceInputActive, let icon = client.voiceInput?.iconPNG {
+                                    MacAppIcon(data: icon, fallback: "mic.fill", size: 26)
+                                } else {
+                                    Image(systemName: client.voiceInputActive ? "waveform" : "mic.fill")
+                                        .font(.system(size: 18, weight: .medium))
+                                        .foregroundStyle(client.voiceInputActive ? Color.red : Color.primary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                         .relayButton()
                         .disabled(!client.isConnected)

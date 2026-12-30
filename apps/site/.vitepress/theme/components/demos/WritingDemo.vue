@@ -17,9 +17,9 @@ const props = withDefaults(defineProps<Props>(), {
 
 const comboKeys = ['Return', '⇧Return', '⌘Return']
 const voiceSources = [
-  { label: 'Mac 微信输入法 (F6)', tip: 'Mac 收音，单按 F6 开关听写。', color: '#0053dc' },
+  { label: 'Mac 输入法', tip: 'Mac 收音，自动读取豆包或微信输入法的语音开关键。', color: '#0053dc' },
   { label: 'iPhone 听写', tip: '在系统键盘听写，核对后只传文字。', color: '#087d78' },
-  { label: 'iPhone 麦克风 (Core Audio Tap)', tip: '手机加密传音，Mac 听写。需 macOS 14.2+ 并配置微信输入法。', color: '#6346c1' },
+  { label: 'iPhone 麦克风 (Core Audio Tap)', tip: '手机加密传音，Mac 听写。需 macOS 14.2+ 并配置豆包或微信输入法。', color: '#6346c1' },
 ]
 
 const waveBars = Array.from({ length: 19 }, (_, i) => ({

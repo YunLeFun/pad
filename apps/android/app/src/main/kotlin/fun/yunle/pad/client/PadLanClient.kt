@@ -39,6 +39,7 @@ import `fun`.yunle.pad.protocol.PadRunningApp
 import `fun`.yunle.pad.protocol.PadScrollPhase
 import `fun`.yunle.pad.protocol.PadServiceConstants
 import `fun`.yunle.pad.protocol.PadShortcut
+import `fun`.yunle.pad.protocol.PadVoiceInput
 import `fun`.yunle.pad.transport.ControlChannel
 import `fun`.yunle.pad.transport.ControlHandshake
 import `fun`.yunle.pad.transport.MicrophoneWire
@@ -126,6 +127,7 @@ data class PadClientUiState(
     val hostFrontmostBundleID: String? = null,
     val hostAppIcon: ByteArray? = null,
     val voiceInputActive: Boolean = false,
+    val voiceInput: PadVoiceInput? = null,
     val supportsExtendedKeys: Boolean = false,
     val supportsMediaKeys: Boolean = false,
     val supportsImagePaste: Boolean = false,
@@ -651,6 +653,7 @@ class PadLanClient(context: Context) {
                 hostFrontmostBundleID = null,
                 hostAppIcon = null,
                 voiceInputActive = false,
+                voiceInput = null,
                 supportsExtendedKeys = false,
                 supportsMediaKeys = false,
                 supportsImagePaste = false,
@@ -794,6 +797,9 @@ class PadLanClient(context: Context) {
                         hostFrontmostBundleID = command.bundleIdentifier,
                         hostAppIcon = icon,
                         voiceInputActive = command.voiceInputActive == true,
+                        voiceInput = command.voiceInput?.let { input ->
+                            input.copy(iconPNG = input.iconPNG?.takeIf { it.size <= 16_384 })
+                        },
                         supportsExtendedKeys = command.extendedKeys == true,
                         supportsMediaKeys = command.mediaKeys == true,
                         supportsImagePaste = command.imagePaste == true,

@@ -147,8 +147,25 @@ public enum PadDialogAction: String, Codable, Sendable {
     case confirm, cancel
 }
 
+/// Display-only metadata. The actual chord is resolved and executed by the host.
+public struct PadVoiceInput: Codable, Equatable, Sendable {
+    public let name: String
+    public let shortcut: String?
+    /// A small app icon from the host, independent of the foreground application's icon.
+    public let iconPNG: Data?
+
+    public init(name: String, shortcut: String?, iconPNG: Data? = nil) {
+        self.name = name
+        self.shortcut = shortcut
+        self.iconPNG = iconPNG
+    }
+}
+
 /// Wire command exchanged between the iOS controller and macOS host.
 public enum PadCommand: Codable, Equatable, Sendable {
+    /// Preserve the original voice button on the wire, including for older mobile clients.
+    public static let voiceTrigger = Self.keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false)
+
     case hello(clientID: String, clientName: String, protocolVersion: Int, motionV1: Bool? = nil, identityPublicKey: Data? = nil, ephemeralPublicKey: Data? = nil)
     case authProof(signature: Data)
     case microphoneStart(id: UUID, publicKey: Data)
@@ -161,7 +178,7 @@ public enum PadCommand: Codable, Equatable, Sendable {
     case helloAck(accepted: Bool, status: PadHandshakeStatus, hostName: String, protocolVersion: Int, reason: String?, ephemeralPublicKey: Data? = nil, challenge: Data? = nil, hostID: UUID? = nil)
     case ping(id: UUID)
     case pong(id: UUID)
-    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, bracketKeys: Bool? = nil, composerFocus: Bool? = nil, voiceInputActive: Bool? = nil, appSwitcher: Bool? = nil, codexThreads: Bool? = nil, phoneMicrophone: Bool? = nil, codexSelection: Bool? = nil, focusNavigation: Bool? = nil, filePaste: Bool? = nil, codexArchive: Bool? = nil, smartAction: Bool? = nil, dialogPrompts: Bool? = nil, bluetoothReminders: Bool? = nil, wakeDisplay: Bool? = nil, sleepControl: Bool? = nil)
+    case hostState(hostName: String, appName: String, bundleIdentifier: String?, iconPNG: Data? = nil, extendedKeys: Bool? = nil, mediaKeys: Bool? = nil, imagePaste: Bool? = nil, screenCapture: Bool? = nil, liveView: Bool? = nil, bracketKeys: Bool? = nil, composerFocus: Bool? = nil, voiceInputActive: Bool? = nil, appSwitcher: Bool? = nil, codexThreads: Bool? = nil, phoneMicrophone: Bool? = nil, codexSelection: Bool? = nil, focusNavigation: Bool? = nil, filePaste: Bool? = nil, codexArchive: Bool? = nil, smartAction: Bool? = nil, dialogPrompts: Bool? = nil, bluetoothReminders: Bool? = nil, wakeDisplay: Bool? = nil, sleepControl: Bool? = nil, voiceInput: PadVoiceInput? = nil)
     case reminderPair(request: UUID, publicKey: Data)
     case reminderOffer(request: UUID, service: UUID, publicKey: Data)
     case reminderStop(service: UUID)
@@ -241,7 +258,7 @@ public enum PadCommand: Codable, Equatable, Sendable {
         case .pong: return "pong"
         case let .helloAck(accepted, status, hostName, version, _, _, _, _):
             return "helloAck(\(hostName), \(status.rawValue), accepted=\(accepted), v\(version))"
-        case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
+        case let .hostState(hostName, appName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
             return "hostState(\(hostName): \(appName))"
         case .reminderPair: return "reminderPair"
         case .reminderOffer: return "reminderOffer"
@@ -397,14 +414,14 @@ public struct PadDeckButton: Identifiable, Codable, Equatable, Sendable {
 
 /// Curated macro deck profiles shipped with YunPad.
 public enum PadDeckProfile {
-    /// Default layout tuned for TV/couch voice coding with WeType (微信输入法).
+    /// The stable voice button ID is also used by saved layouts and gestures.
     public static let vibeCodingDefault: [PadDeckButton] = [
         PadDeckButton(
             id: "voice-f6",
             title: "语音输入",
             subtitle: "F6",
             systemImage: "mic.fill",
-            command: .keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false),
+            command: .voiceTrigger,
             style: .accent
         ),
         PadDeckButton(

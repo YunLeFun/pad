@@ -52,8 +52,6 @@ private struct PanelMetrics {
     }
 }
 
-let fnConflictHint = "微信和微信输入法都用长按 Fn 启动语音时可能冲突。建议在 Mac 微信设置中关闭 Fn 语音快捷键，微信输入法用 F6。"
-
 struct ContentView: View {
     @Environment(\.scenePhase) var scenePhase
     @FocusState var isInputFocused: Bool
@@ -544,13 +542,19 @@ struct ContentView: View {
                         hostName: env["YUNPAD_PREVIEW_HOST"] ?? "MacBook Pro",
                         appName: previewApp,
                         bundleIdentifier: env["YUNPAD_PREVIEW_BUNDLE_ID"],
-                        iconPNG: iconData
+                        iconPNG: iconData,
+                        voiceInput: env["YUNPAD_PREVIEW_VOICE_NAME"].map {
+                            PadVoiceInput(name: $0, shortcut: env["YUNPAD_PREVIEW_VOICE_SHORTCUT"],
+                                iconPNG: env["YUNPAD_PREVIEW_VOICE_ICON_BASE64"].flatMap { Data(base64Encoded: $0) })
+                        }
                     )
                     updateIdleTimer()
                     if let popover = env["YUNPAD_PREVIEW_POPOVER"], !popover.isEmpty {
                         try? await Task.sleep(for: .milliseconds(450))
                         if popover == "return" {
                             openReturnChoices()
+                        } else if popover == "voice" {
+                            showVoiceChoices = true
                         } else if popover == "copy" {
                             secondarySession = client.activeSessionID
                             secondaryApp = client.hostFrontmostBundleID
@@ -1434,7 +1438,7 @@ struct ContentView: View {
         if editingPanel {
             MainPanelEditor(draft: $panelDraft, catalog: catalog, rows: rows, spacing: metrics.keyGap,
                             smallHeight: metrics.keyHeight(large: false), largeHeight: metrics.keyHeight(large: true),
-                            voiceTitle: phoneDictation ? "手机麦克风" : "微信输入法", returnTitle: currentReturn.displayName,
+                            voiceTitle: phoneDictation ? "手机麦克风" : (client.voiceInput?.name ?? "语音输入"), returnTitle: currentReturn.displayName,
                             fitsFive: width >= 344 && dynamicTypeSize <= .large)
         } else {
             VStack(spacing: metrics.keyGap) {
@@ -1630,9 +1634,23 @@ struct ContentView: View {
         if button.id == "voice-f6" {
             if client.phoneMicrophoneActive { return client.phoneMicrophoneRecording ? "停止录音" : "取消连接" }
             if client.voiceInputActive { return "停止 Mac 听写" }
-            return phoneDictation ? "手机麦克风" : "微信输入法"
+            return phoneDictation ? "手机麦克风" : (client.voiceInput?.name ?? "语音输入")
         }
         return currentReturn.displayName
+    }
+
+    private func voiceButtonHint(phone: Bool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            if !phone {
+                Text("\(client.voiceShortcutLabel) · 长按设置")
+                Text(client.voiceShortcutLabel)
+                Text(client.voiceShortcutLabel.replacingOccurrences(of: " + ", with: "+"))
+            }
+            Text("长按设置")
+        }
+        .font(.caption2)
+        .minimumScaleFactor(1)
+        .foregroundStyle(.secondary)
     }
 
     func deckButtonView(_ item: QuickAction, height: CGFloat, hero: Bool, tallHero: Bool = false) -> some View {
@@ -1642,6 +1660,8 @@ struct ContentView: View {
         let heroIcon = Group {
             if phone {
                 PhoneMicrophoneIcon(recording: listening)
+            } else if button.id == "voice-f6", !listening, let icon = client.voiceInput?.iconPNG {
+                MacAppIcon(data: icon, fallback: "mic.fill", size: tallHero && !dynamicTypeSize.isAccessibilitySize ? 38 : 26)
             } else {
                 Image(systemName: button.id == "voice-f6" ? (listening ? "waveform" : "mic.fill") : (currentReturn == .tab ? "arrow.right.to.line" : "return"))
                     .contentTransition(.symbolEffect(.replace))
@@ -1660,7 +1680,7 @@ struct ContentView: View {
                             Image(systemName: "chevron.down").font(.caption2.bold()).opacity(0.8)
                         }
                         if button.id == "voice-f6", !listening {
-                            Text(phone ? "长按设置" : "F6 · 长按设置").font(.caption2).foregroundStyle(.secondary)
+                            voiceButtonHint(phone: phone)
                         }
                     }
                 }
@@ -1672,7 +1692,7 @@ struct ContentView: View {
                         Text(heroTitle(button)).font(.headline)
                             .contentTransition(.opacity)
                         if button.id == "voice-f6", !listening, !dynamicTypeSize.isAccessibilitySize {
-                            Text(phone ? "长按设置" : "F6 · 长按设置").font(.caption2).foregroundStyle(.secondary)
+                            voiceButtonHint(phone: phone)
                         }
                     }
                     Image(systemName: "chevron.down").font(.caption2.bold()).opacity(0.8)
@@ -1748,7 +1768,7 @@ struct ContentView: View {
                     .accessibilityLabel(voice ? "语音输入，" + heroTitle(button) : heroTitle(button))
                     .accessibilityAction { performHero(button) }
                     .accessibilityAction(named: voice ? "切换语音方式" : "选择快捷键") { open() }
-                    .accessibilityHint(voice ? "长按查看微信输入法 F6 设置和切换麦克风" : "长按选择快捷键")
+                    .accessibilityHint(voice ? "长按查看语音快捷键和切换麦克风" : "长按选择快捷键")
                     .popover(isPresented: voice ? $showVoiceChoices : $showReturnChoices,
                              attachmentAnchor: .rect(.bounds), arrowEdge: verticalSizeClass == .compact ? .trailing : .bottom) {
                         keyMenu(voice: voice)
@@ -2078,7 +2098,7 @@ struct ContentView: View {
         switch action {
         case .macVoice:
             if client.phoneMicrophoneActive { client.stopPhoneMicrophone(); return }
-            let command: PadCommand = .keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false)
+            let command: PadCommand = .voiceTrigger
             guard client.isConnected,
                   client.pendingApprovalRequest == nil,
                   client.supportsKeyCode(in: command) else { return }
@@ -2168,7 +2188,7 @@ struct ContentView: View {
         case .voiceInput:
             phoneDictation
                 ? "在云板前台且已连接 Mac 时，按任意侧边音量键使用 iPhone 麦克风开始或结束 Mac 听写；切到后台、断开连接或输入文字时自动恢复手机原音量。"
-                : "在云板前台且已连接 Mac 时，按任意侧边音量键向 Mac 发送 F6 开始或结束语音输入；切到后台、断开连接或输入文字时自动恢复手机原音量。"
+                : "在云板前台且已连接 Mac 时，按任意侧边音量键开始或结束 Mac 语音输入。切到后台、断开连接或输入文字时自动恢复手机原音量。"
         }
     }
 
@@ -2232,7 +2252,7 @@ struct ContentView: View {
                     showVolumeToast(for: .phoneDictation(stopping: stopping))
                     client.togglePhoneMicrophone()
                 } else {
-                    let command: PadCommand = .keyTap(keyCode: .f6, modifiers: [], emitModifierFlagsChanged: false)
+                    let command: PadCommand = .voiceTrigger
                     guard client.supportsKeyCode(in: command) else { return }
                     let stopping = client.voiceInputActive
                     if client.send(command) {

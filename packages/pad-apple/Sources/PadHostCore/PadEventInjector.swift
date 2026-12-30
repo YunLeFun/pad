@@ -18,6 +18,9 @@ public struct PadCommandExecutionResult: Equatable, Sendable {
 public protocol PadCommandExecutor: Sendable {
     @discardableResult
     func execute(_ command: PadCommand) -> PadCommandExecutionResult
+    #if os(macOS)
+    func executeVoiceShortcut(_ shortcut: MacVoiceShortcut) -> PadCommandExecutionResult
+    #endif
     func releaseTransientInputState()
     func copyPNGToClipboard(_ pngData: Data) -> PadCommandExecutionResult
     func copyTextToClipboard(_ text: String) -> PadCommandExecutionResult
@@ -32,6 +35,12 @@ public protocol PadCommandExecutor: Sendable {
 }
 
 public extension PadCommandExecutor {
+    #if os(macOS)
+    func executeVoiceShortcut(_ shortcut: MacVoiceShortcut) -> PadCommandExecutionResult {
+        guard shortcut == .f6 else { return .init(ok: false, message: "当前执行器不支持该语音快捷键。") }
+        return execute(.voiceTrigger)
+    }
+    #endif
     func releaseTransientInputState() {}
     func copyPNGToClipboard(_ pngData: Data) -> PadCommandExecutionResult {
         PadCommandExecutionResult(ok: false, message: "当前平台不支持写入图片到剪贴板")
@@ -467,6 +476,14 @@ public final class MacCGEventInjector: PadCommandExecutor, @unchecked Sendable {
             mouseButton(button: button, isDown: isDown)
             return PadCommandExecutionResult(ok: true)
         }
+    }
+
+    public func executeVoiceShortcut(_ shortcut: MacVoiceShortcut) -> PadCommandExecutionResult {
+        guard accessibilityProvider() else {
+            return .init(ok: false, message: "请在 Mac「系统设置 → 隐私与安全性 → 辅助功能」中允许云板控制键盘。")
+        }
+        let ok = buildAndPost(shortcut.eventSpecs)
+        return .init(ok: ok, message: ok ? nil : "Mac 语音快捷键事件创建失败")
     }
 
     /// Posts a pre-validated standalone `flagsChanged` press/release pair so IMEs like WeType

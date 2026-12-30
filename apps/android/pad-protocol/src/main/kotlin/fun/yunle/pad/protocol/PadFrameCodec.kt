@@ -431,6 +431,13 @@ object PadFrameCodec {
             command.bracketKeys?.let { put("bracketKeys", it) }
             command.composerFocus?.let { put("composerFocus", it) }
             command.voiceInputActive?.let { put("voiceInputActive", it) }
+            command.voiceInput?.let { input ->
+                put("voiceInput", buildJsonObject {
+                    put("name", input.name)
+                    input.shortcut?.let { put("shortcut", it) }
+                    input.iconPNG?.let { put("iconPNG", b64(it)) }
+                })
+            }
             command.appSwitcher?.let { put("appSwitcher", it) }
             command.codexThreads?.let { put("codexThreads", it) }
             command.phoneMicrophone?.let { put("phoneMicrophone", it) }
@@ -741,6 +748,9 @@ object PadFrameCodec {
                 bracketKeys = b.optBool("bracketKeys"),
                 composerFocus = b.optBool("composerFocus"),
                 voiceInputActive = b.optBool("voiceInputActive"),
+                voiceInput = b.optObj("voiceInput")?.let {
+                    PadVoiceInput(it.reqString("name"), it.optString("shortcut"), it.optBytes("iconPNG"))
+                },
                 appSwitcher = b.optBool("appSwitcher"),
                 codexThreads = b.optBool("codexThreads"),
                 phoneMicrophone = b.optBool("phoneMicrophone"),
