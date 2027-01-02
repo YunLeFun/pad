@@ -108,12 +108,14 @@ pnpm release:mac --notarize-asc
    - **App 隐私营养标签**：选择「不从此 App 收集数据」（与 `apps/ios/Resources/PrivacyInfo.xcprivacy` 一致）
    - **屏幕截图**：准备 iPhone 6.7"/6.9" 真实无隐私数据截图（建议包含主触控板、长按组合键、随身看屏）
 
-4. **App Review 审核备注模板（规避 Guideline 2.1 / 4.2 打回）**
-   > 云板（YunPad）是一款无需登录、纯本地局域网/AWDL 的 iPhone 无线触控板与随身看屏工具，需配合免费的 macOS 菜单栏伴侣端（`YunPadMac`，下载地址：`https://pad.yunle.fun/`）使用。
-   >
-   > 由于审核环境可能无法直接配对局域网 Mac，我们已附上真机实拍操作演示视频（演示首次 6 位设备码配对、单指移动/双指滚动/右键、语音与文本直传、自定义快捷键及按需随身看屏）：`<在此填写视频链接>`。
-   >
-   > 所有网络通信仅在用户个人局域网或 Apple 点对点连接中进行，零账号、零追踪、零云端中转。
+4. **App Review 补充资料（Guideline 2.1）**
+
+   云板 1.0（11）的[英文审核备注与回复正文](app-review-notes.txt)覆盖用途、配对与操作、外部依赖、地区、内容授权和内购。后续版本先核对版本号、伴侣端链接和功能变化。
+
+   - 在最新正式版系统的真机上测试送审构建。Mac 打开空白的「文本编辑」文档，避免录入私人信息。开启勿扰，在主屏幕开始系统录屏，第一步点开云板。展示选择 Mac、首次配对时核对六位码并在 Mac 批准、连接成功、开启看屏并选中文档、移动指针、发送 Hello、看到文字出现、关闭看屏。保留启动过程与操作结果。不得用模拟器或模拟连接代替。
+   - 回放确认清晰、无隐私信息后，上传至审核附件并注明文件名，或提供经未登录验证可播放的链接。在 App Review Information 的 Notes 和原审核对话中都写明视频位置，并附完整英文正文。上传前不要声称已附视频。
+   - 回复开头可用 “Hello App Review, thank you for reviewing YunPad. The physical-device recording starts with app launch and demonstrates pairing and remote control.” 紧接着填入实际附件名或链接和英文正文。确认两处材料一致后再回复。
+
 
 ---
 

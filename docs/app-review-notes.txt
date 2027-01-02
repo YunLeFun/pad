@@ -1,0 +1,21 @@
+YunPad (云板) — iOS 1.0 (11)
+
+Purpose and audience
+YunPad turns an iPhone or iPad into a wireless trackpad and keyboard for the user's own Mac. It is for anyone who wants to control a Mac away from their desk, for example when the Mac is connected to a TV.
+
+Setup and test flow
+1. Install and open the free YunPad Mac menu bar companion from https://pad.yunle.fun/download/ (choose macOS). Direct Mac download:
+https://github.com/YunLeFun/pad/releases/download/macos-v0.1.2/YunPadMac-0.1.2.dmg
+2. On the Mac, enable Accessibility for YunPad in System Settings > Privacy & Security. Connect both devices to the same trusted Wi-Fi network that allows communication between devices.
+3. Launch 云板 on the iPhone or iPad and allow Local Network access. Select the Mac in the upper-right device menu. On first pairing, compare the six-digit codes on both devices and click 允许并记住 (Allow and Remember) on the Mac if they match.
+4. Open a blank TextEdit document on the Mac. In pointer mode, slide one finger in the center of the trackpad to move the pointer and tap to place the cursor. Type “Hello” in the mobile text field and send it. The text appears in TextEdit. Use two fingers to scroll in a long document.
+5. For optional live viewing, grant Screen Recording permission to the companion on the Mac. Tap the screen icon on the trackpad, select the TextEdit window, then close the view to stop streaming.
+
+Dependencies and access
+The Mac companion is required for this workflow. Apple Bonjour and Network framework provide local discovery and direct communication. The Mac uses Accessibility for input and ScreenCaptureKit for optional viewing. The voice shortcut can invoke the user's configured Mac dictation tool. No third-party account, AI service, cloud relay, credentials or sample files are required for the steps above.
+
+Regions and content
+YunPad offers the same functionality in all regions where available. It does not provide a regulated service or distribute licensed third-party content. Users control their own devices. There is no public content feed or sharing community, account registration, login or account deletion flow.
+
+Purchases
+No in-app purchases, subscriptions or paid feature unlocks.
